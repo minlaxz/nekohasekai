@@ -98,6 +98,12 @@
           </td>
           <td class="mono" title="{{ user.last_fetch or '' }}">{{ user.last_fetch | ago }}</td>
           <td style="display: flex; gap: 4px">
+            {% if not user.expired and not user.disabled %}
+            <form method="POST" action="/ssm/reset-usage" onsubmit='return confirm({{ ("Reset usage for " ~ user.username ~ "?") | tojson }})'>
+              <input type="hidden" name="username" value="{{ user.username }}" />
+              <button type="submit">Reset usage</button>
+            </form>
+            {% endif %}
             {% if not (entry and entry.admin) %}
             {% if entry %}
             <form method="POST" action="/ssm/{{ 'enable' if user.disabled else 'disable' }}">

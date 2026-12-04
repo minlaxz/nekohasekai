@@ -2,7 +2,7 @@
 
 Each user is a User record in the API's store: `name`, `password` (the PSK), `admin`, and optional Expiry, Disabled flag, Mesh key and WARP key. The store is `./data/users.db` on the host; back it up with `cp` or with User export.
 
-Every admin route (create, renew, Expiry, Mesh key, WARP key, disable, enable, delete, User export, User import, stats) is in [api.md](api.md). Everything under `/ssm` needs HTTP Basic (`APP_ADMIN_USER` / `APP_ADMIN_PASSWORD`). Every change made through the dashboard or `/ssm/*` takes effect immediately. No restart needed.
+Every admin route (create, renew, Expiry, Mesh key, WARP key, disable, enable, delete, User export, User import, Reset usage, stats) is in [api.md](api.md). Everything under `/ssm` needs HTTP Basic (`APP_ADMIN_USER` / `APP_ADMIN_PASSWORD`). Every change made through the dashboard or `/ssm/*` takes effect immediately. No restart needed.
 
 - Import link: `https://<APP_HOST>/i?j=<name>&k=<password>`
 - Raw profile: `https://<APP_HOST>/c?j=<name>&k=<password>`

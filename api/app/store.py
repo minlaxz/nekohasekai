@@ -5,6 +5,7 @@ import os
 from typing import Any, Dict, List, Optional
 
 from sqlmodel import Field, Session, SQLModel, create_engine, select
+from sqlalchemy import delete as sql_delete
 
 APP_DB_PATH = os.getenv("APP_INTERNAL_DB_PATH", "/data/users.db")
 DB_URL = f"sqlite:///{APP_DB_PATH}"
@@ -25,6 +26,18 @@ class User(SQLModel, table=True):
     last_fetch: Optional[str] = None  # ISO UTC instant of the last Profile config delivered by /c
 
 
+class UsageBaseline(SQLModel, table=True):
+    __tablename__ = "usage_baselines"
+
+    name: str = Field(primary_key=True)  # live ssm-api users can exist before User import
+    uplink: int
+    downlink: int
+    cached_uplink: int
+    cached_downlink: int
+    checkpoint: Optional[str] = None
+    boot_offset: int
+
+
 # check_same_thread: async routes use it on the event loop, sync routes (/c) from the threadpool.
 engine = create_engine(DB_URL, connect_args={"check_same_thread": False})
 
@@ -42,6 +55,32 @@ def get(name: str) -> Optional[Dict[str, Any]]:
 def records() -> List[Dict[str, Any]]:
     with _session() as s:
         return [u.model_dump() for u in s.exec(select(User).order_by(User.name))]
+
+
+def usage_baseline(name: str) -> Optional[UsageBaseline]:
+    with _session() as s:
+        return s.get(UsageBaseline, name)
+
+
+def usage_baselines() -> Dict[str, UsageBaseline]:
+    with _session() as s:
+        return {b.name: b for b in s.exec(select(UsageBaseline))}
+
+
+def save_usage_baseline(baseline: UsageBaseline) -> None:
+    with _session() as s:
+        s.merge(baseline)
+        s.commit()
+
+
+def _delete_baseline(session: Session, name: str) -> None:
+    session.execute(sql_delete(UsageBaseline).where(UsageBaseline.name == name))
+
+
+def forget_usage_baseline(name: str) -> None:
+    with _session() as s:
+        _delete_baseline(s, name)
+        s.commit()
 
 
 def add(**fields: Any) -> None:
@@ -72,7 +111,8 @@ def update(name: str, **fields: Any) -> Optional[Dict[str, Any]]:
 
 def delete(name: str) -> None:
     with _session() as s:
+        _delete_baseline(s, name)
         u = s.get(User, name)
         if u is not None:
             s.delete(u)
-            s.commit()
+        s.commit()
