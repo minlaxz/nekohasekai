@@ -150,7 +150,7 @@ def _help_status(fake_ssm, held=None):
     return TestClient(main.app).get("/help", params={"j": "alice", "k": K}).status_code
 
 
-def test_verify_compares_derived_key(fake_ssm):
+def test_verify_compares_derived_key(fake_ssm, user_store):
     assert _help_status(fake_ssm, ssm_key(K)) == 200
 
 

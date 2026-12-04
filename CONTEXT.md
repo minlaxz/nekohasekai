@@ -35,6 +35,9 @@ Single bounded context. Glossary of domain terms as used in this repo. Mechanics
 - **SSM key** — the SS-2022 user key ssm-api holds, derived from the PSK by the API, never stored (ADR 0002).
 - **Client key** — the 16-byte key a Profile config carries, derived from the SSM key; written as `<Server PSK>:<Client key>` (ADR 0002).
 - **Expiry** — the UTC instant after which a Managed user may no longer connect. None means never.
+- **Quota** — the traffic allowance in bytes. Each Managed user has the same allowance and uses it independently.
+- **Usage** — the sum of one Managed user's uploaded and downloaded bytes since counting began or their most recent reset.
+- **Reset usage** — the administrator starts a fresh count of uploaded and downloaded bytes for one Managed user with live traffic counters, including a user marked as admin. Existing connections stay open and their subsequent traffic counts toward the fresh allowance.
 - **Trial period** — the 3 days added on top of the months chosen at create. 0 months means Trial period only.
 - **Renewal** — pushing Expiry forward by whole months, with no Trial period. Does not enable a Disabled user.
 - **Expired user** — a Managed user past Expiry: out of ssm-api, cannot connect, `/c` refuses them. User record and PSK are kept, so Renewal brings them back with no re-import. Expiry gates Shadowsocks only: a Mesh key stays valid.

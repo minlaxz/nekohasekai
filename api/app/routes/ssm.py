@@ -1,9 +1,8 @@
-import asyncio
 import os
 from datetime import datetime
 from typing import Annotated, Any, Dict, List, Optional
 
-from app import lifecycle, ssm_api, store
+from app import lifecycle, store, usage
 from app.auth import require_admin
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.requests import Request
@@ -94,13 +93,8 @@ def format_packets(v: int) -> str:
 
 async def get_stats() -> List[Dict[str, Any]]:
     """ssm-api's per-user traffic, busiest first, with each user's SSM key and human-readable counters."""
-    stats_data, users_data = await asyncio.gather(ssm_api.client.stats(), ssm_api.client.list_users())
-    keys = {u["username"]: u.get("uPSK") for u in users_data}
-    for stat in stats_data:
-        if stat["username"] in keys:
-            stat["uPSK"] = keys[stat["username"]]
-
-    stats_data.sort(key=lambda x: x.get("downlinkBytes", 0), reverse=True)  # by raw bytes
+    stats_data = await usage.stats()
+    stats_data.sort(key=lambda x: x.get("downlinkBytes", 0), reverse=True)
 
     for row in stats_data:
         extra = {}
@@ -149,6 +143,19 @@ async def proxy_server_users(request: Request):
     if wants_html(request):
         return templates.TemplateResponse(request, "users.html", {"users": stats, "entries": by_name})
     return {"users": stats}
+
+
+@router.post("/reset-usage", summary="Reset one live Managed user's upload and download usage")
+async def reset_usage(request: Request, username: Annotated[str, Form(min_length=1)]):
+    origin = request.headers.get("origin")
+    if (origin is not None and origin != str(request.base_url).rstrip("/")) or request.headers.get(
+        "sec-fetch-site"
+    ) in {"cross-site", "same-site"}:
+        raise HTTPException(status_code=403, detail="Reset usage requires a same-origin request")
+    await lifecycle.reset_usage(username)
+    if wants_html(request):
+        return RedirectResponse("/ssm/server/v1/users", status_code=303)
+    return {"username": username}
 
 
 # --- ssm-api and User records -------------------------------------------------

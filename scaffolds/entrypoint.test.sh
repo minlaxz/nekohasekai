@@ -62,6 +62,8 @@ if (SHADOWSOCKS_PASSWORD=short run "$tmp/badpw" 1111) 2>"$tmp/err"; then echo "e
 grep -q "16 base64-encoded bytes" "$tmp/err" || { echo "entrypoint.test: FAIL wrong error: $(cat "$tmp/err")" >&2; exit 1; }
 
 run "$root" 1111
+digest=$(sha256sum < "$root/cache/ssm-cache.json")
+[ "$(cat "$root/cache/ssm-boots")" = "${digest%% *}" ]
 is "$out" "$(ob shadowtls) | [.server, .server_port, .tls.server_name, .password]" '[1.2.3.4,2222,x.org,pw]'
 is "$out" '[.outbounds[].tag]' '[shadowsocks-uot,shadowtls,direct,All Outbounds,Remote DNS Detour]'
 is "$root/server/inbounds.json" '.inbounds[0] | [.tag, .listen]' '[shadowsocks,127.0.0.1]'
@@ -90,6 +92,7 @@ is "$out" '.outbounds[-1].tag' NEW             # new outbound appended by tag
 is "$out" '.outbounds | length' $((n + 1))
 cp "$out" "$tmp/out2"
 run "$root" 9999
+[ "$(wc -l < "$root/cache/ssm-boots")" -eq 3 ]
 cmp "$out" "$tmp/out2"                         # idempotent
 cmp "$root/server/inbounds.json" "$tmp/in1"    # same password, same port
 cmp "$root/server/route.json" "$tmp/route1"
