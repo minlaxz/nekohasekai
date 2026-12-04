@@ -140,6 +140,62 @@ def test_stats_json(client, monkeypatch):
     assert r.headers["content-type"].startswith("text/html")
 
 
+@pytest.mark.parametrize("kind", ["regular", "admin", "ssm-only"])
+def test_reset_usage(client, monkeypatch, kind):
+    from app import utils
+
+    if kind == "admin":
+        store.update("alice", admin=True)
+    elif kind == "ssm-only":
+        store.delete("alice")
+    monkeypatch.setattr(utils, "APP_DEFAULT_QUOTA_IN_BYTES", 10)
+    alice = client.ssm.users["alice"]
+    alice.update(uplinkBytes=20, downlinkBytes=80, tcpSessions=3)
+    client.ssm.stats_rows = [alice, {"username": "bob", "downlinkBytes": 9}]
+    params = {"j": "alice", "k": "a" * 20 + "=="}
+    action = "/ssm/reset-usage"
+    form = {"username": "alice"}
+
+    assert client.get("/help", params=params).status_code == 404
+    assert client.post(action, data=form).status_code == 401
+    assert "Reset usage for alice?" in client.get("/ssm/server/v1/users", headers=HTML).text
+    response = client.post(action, data=form, headers=HTML, follow_redirects=False)
+    assert response.status_code == 303
+    page = response.headers["location"]
+    assert page == "/ssm/server/v1/users"
+    bob, row = TestClient(app).get(page, headers=JSON).json()["users"]
+    assert bob["downlinkBytes"] == 9
+    assert row["uplinkBytesHuman"] == row["downlinkBytesHuman"] == "0 B"
+    assert row["tcpSessions"] == 3
+    assert (alice["uplinkBytes"], alice["downlinkBytes"]) == (20, 80)
+
+    alice.update(uplinkBytes=22, downlinkBytes=88)
+    row = client.get(page, headers=JSON).json()["users"][1]
+    assert (row["uplinkBytes"], row["downlinkBytes"]) == (2, 8)
+    assert client.get("/help", params=params).status_code == 200
+    alice["uplinkBytes"] += 1
+    assert client.get("/help", params=params).status_code == 404
+    assert client.post(action, data=form, headers=JSON).json() == form
+    assert client.get("/help", params=params).status_code == 200
+
+
+def test_reset_requires_live_user_and_new_counters_after_enable(client):
+    form = {"username": "alice"}
+    client.ssm.users["alice"].update(uplinkBytes=20, downlinkBytes=80)
+    client.ssm.stats_rows = [client.ssm.users["alice"]]
+    assert client.post("/ssm/reset-usage", data=form, headers=JSON).status_code == 200
+    client.ssm.down = True
+    assert client.post("/ssm/reset-usage", data=form, headers=JSON).status_code == 502
+    client.ssm.down = False
+    assert client.post("/ssm/disable", data=form, headers=JSON).status_code == 200
+    assert "/ssm/reset-usage" not in client.get("/ssm/server/v1/users", headers=HTML).text
+    assert client.post("/ssm/reset-usage", data=form, headers=JSON).status_code == 404
+    assert client.post("/ssm/enable", data=form, headers=JSON).status_code == 200
+    client.ssm.stats_rows = [{"username": "alice", "uplinkBytes": 21, "downlinkBytes": 5}]
+    row = client.get("/ssm/server/v1/users", headers=JSON).json()["users"][0]
+    assert (row["uplinkBytes"], row["downlinkBytes"]) == (21, 5)
+
+
 def test_last_fetch_kept_in_user_record(client, monkeypatch, frozen):
     import app.main as main
     from fastapi import HTTPException
@@ -584,3 +640,39 @@ def test_stats_page_shows_mesh_form_above_warp_form(client, monkeypatch):
     assert 'value="test-mesh-key"' in html
     assert html.index('action="/ssm/mesh"') < html.index('action="/ssm/warp"')
     assert "—" in html
+
+
+def test_reset_live_name_and_browser_origin(client):
+    name = "alice.smith"
+    client.ssm.stats_rows = [{"username": name, "uplinkBytes": 10, "downlinkBytes": 30}]
+    form = {"username": name}
+    page = client.get("/ssm/server/v1/users", headers=HTML)
+    assert f"Reset usage for {name}?" in page.text
+    response = client.post("/ssm/reset-usage", data=form, headers={**HTML, "origin": "https://other.example"})
+    assert response.status_code == 403 and store.usage_baseline(name) is None
+    response = client.post("/ssm/reset-usage", data=form, headers={**JSON, "origin": "http://testserver"})
+    assert response.status_code == 200
+    assert store.usage_baseline(name).downlink == 30
+
+
+@pytest.mark.parametrize("restored_checkpoint", [True, False])
+def test_usage_after_restart_with_an_unflushed_reset(client, tmp_path, monkeypatch, restored_checkpoint):
+    import hashlib
+    from app import usage
+
+    cache_path = tmp_path / "ssm-cache.json"
+    monkeypatch.setattr(usage, "SSM_CACHE", cache_path)
+    cache_path.write_text(json.dumps({"endpoints": {"/": {"user_uplink": {"alice": 20}}}}))
+    alice = client.ssm.users["alice"]
+    alice.update(uplinkBytes=100, downlinkBytes=0)
+    client.ssm.stats_rows = [alice]
+    assert client.post("/ssm/reset-usage", data={"username": "alice"}, headers=JSON).status_code == 200
+    if not restored_checkpoint:
+        cache_path.write_text(json.dumps({"endpoints": {"/": {"user_uplink": {"alice": 101}}}}))
+    digest = hashlib.sha256(cache_path.read_bytes()).hexdigest()
+    (tmp_path / "ssm-boots").write_text(digest + "\n")
+    # The first read may happen after the counter already overtook the reset snapshot.
+    alice["uplinkBytes"] = 125
+    rows = client.get("/ssm/server/v1/users", headers=JSON).json()["users"]
+    assert rows[0]["uplinkBytes"] == (105 if restored_checkpoint else 25)
+    assert store.usage_baseline("alice").checkpoint is None

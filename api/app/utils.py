@@ -16,7 +16,7 @@ import anyio
 import httpx
 from fastapi import HTTPException
 
-from app import ssm_api, store
+from app import usage, store
 
 # -------------------------------------------------------------------
 # Environment & Constants
@@ -261,7 +261,7 @@ def verify_user(username: str, psk: str) -> None:
     """Raise 400 unless ssm-api holds `username` under the key derived from `psk` and quota is left."""
     try:
         # Sync routes run in an anyio worker thread; ssm-api is reached from the event loop.
-        data = anyio.from_thread.run(ssm_api.client.get_user, username)
+        data = anyio.from_thread.run(usage.get_user, username)
         if data is None:
             raise ValueError("No such user in ssm-api")
 

@@ -100,4 +100,13 @@ jqi "$CLIENT_OUT" --arg ip "$ip" \
     '(.outbounds[] | select(.tag == "shadowtls")).server = $ip'
 echo "entrypoint: public ip $ip"
 
+# Record the checkpoint this boot restores so the API can recover pending usage resets.
+cache="$ROOT/cache/ssm-cache.json"
+if [ -f "$cache" ]; then
+    digest=$(sha256sum < "$cache")
+else
+    digest=$(printf '' | sha256sum)
+fi
+printf '%s\n' "${digest%% *}" >> "$ROOT/cache/ssm-boots"
+
 exec sing-box run -C "$ROOT/server"

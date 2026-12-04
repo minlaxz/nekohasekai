@@ -13,7 +13,7 @@ import string
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from app import ssm_api, store
+from app import ssm_api, store, usage
 from app.utils import ssm_key
 
 USERNAME_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"
@@ -113,31 +113,53 @@ async def _exists(username: str) -> bool:
     return store.get(username) is not None or username in await _ssm_usernames()
 
 
+async def _add_live(username: str, key: str) -> None:
+    # Clear before adding so a restart between the two operations is safe to retry.
+    store.forget_usage_baseline(username)
+    await ssm_api.client.add_user(username, key)
+
+
+async def reset_usage(username: str) -> None:
+    async with usage.counter_lock:
+        entry = store.get(username)
+        if entry and is_out(entry, now()):
+            raise UserNotFound(username)
+        boot_offset = usage.boot_log_size()
+        rows = await ssm_api.client.stats()
+        for row in rows:
+            if row["username"] == username:
+                usage.save_reset(row, boot_offset)
+                return
+        raise UserNotFound(username)
+
+
 async def create(username: str, months: int) -> Dict[str, Any]:
     """Generates the PSK; Expiry is now plus `months` plus the Trial period. Returns the User record."""
-    if await _exists(username):
-        raise UserExists(username)
-    psk = new_psk()  # what the user holds; ssm-api gets the derived SS-2022 key (#24)
-    expires_at = (add_months(now(), months) + timedelta(days=TRIAL_DAYS)).isoformat()
-    # Record first: a failure in between must not leave an ssm-api user with no Expiry.
-    store.add(name=username, password=psk, expires_at=expires_at)
-    try:
-        await ssm_api.client.add_user(username, ssm_key(psk))
-    except ssm_api.SsmUnavailable:
-        store.delete(username)  # the admin never saw this PSK
-        raise
-    return _get(username)  # UserNotFound when deleted meanwhile
+    async with usage.counter_lock:
+        if await _exists(username):
+            raise UserExists(username)
+        psk = new_psk()  # what the user holds; ssm-api gets the derived SS-2022 key (#24)
+        expires_at = (add_months(now(), months) + timedelta(days=TRIAL_DAYS)).isoformat()
+        # Record first: a failure in between must not leave an ssm-api user with no Expiry.
+        store.add(name=username, password=psk, expires_at=expires_at)
+        try:
+            await _add_live(username, ssm_key(psk))
+        except ssm_api.SsmUnavailable:
+            store.delete(username)  # the admin never saw this PSK
+            raise
+        return _get(username)  # UserNotFound when deleted meanwhile
 
 
 async def delete(username: str) -> None:
     """Also deletes a user who is in ssm-api but has no User record. ssm-api first: when it fails, the record is kept."""
-    entry = store.get(username)
-    if entry is not None and entry.get("admin"):
-        raise AdminEntry(username)
-    if not await _exists(username):
-        raise UserNotFound(username)
-    await ssm_api.client.remove_user(username)
-    store.delete(username)
+    async with usage.counter_lock:
+        entry = store.get(username)
+        if entry is not None and entry.get("admin"):
+            raise AdminEntry(username)
+        if not await _exists(username):
+            raise UserNotFound(username)
+        await ssm_api.client.remove_user(username)
+        store.delete(username)
 
 
 # --- Renewal, Expiry, disable and enable -----------------------------------------
@@ -160,19 +182,30 @@ def _update(username: str, **fields: Any) -> Dict[str, Any]:
 
 async def renew(username: str, months: int) -> Dict[str, Any]:
     """Counts from the current Expiry, or from now when Expired or never expiring. No Trial period; does not enable."""
-    at = now()
-    current = _expiry_of(_get(username))
-    start = current if current is not None and current > at else at
-    entry = _update(username, expires_at=add_months(start, months).isoformat())
-    await reconcile()
+    async with usage.counter_lock:
+        at = now()
+        previous = _get(username)
+        current = _expiry_of(previous)
+        start = current if current is not None and current > at else at
+        return await _set_access(previous, at, expires_at=add_months(start, months).isoformat())
+
+
+async def _set_access(previous: Dict[str, Any], at: datetime, **fields: Any) -> Dict[str, Any]:
+    username = previous["name"]
+    if is_out(previous, at) and not is_out({**previous, **fields}, at):
+        # The last sweep may not yet have removed the expired or disabled identity.
+        await ssm_api.client.remove_user(username)
+    entry = _update(username, **fields)
+    await _reconcile()
     return entry
 
 
 async def set_expiry(username: str, value: str) -> Dict[str, Any]:
-    """Takes effect at once: a past instant takes the user out of ssm-api, a future one or empty puts them back."""
-    entry = _update(username, expires_at=parse_expiry(value))
-    await reconcile()
-    return entry
+    """Set the exact expiry and immediately reconcile access."""
+    expires_at = parse_expiry(value)
+    async with usage.counter_lock:
+        return await _set_access(_get(username), now(), expires_at=expires_at)
+
 
 
 async def disable(username: str) -> Dict[str, Any]:
@@ -186,9 +219,8 @@ async def disable(username: str) -> Dict[str, Any]:
 
 async def enable(username: str) -> Dict[str, Any]:
     """Back into ssm-api, unless Expired."""
-    entry = _update(username, disabled=False)
-    await reconcile()
-    return entry
+    async with usage.counter_lock:
+        return await _set_access(_get(username), now(), disabled=False)
 
 
 # --- WARP key and Mesh key -------------------------------------------------------
@@ -347,6 +379,11 @@ async def _ssm_usernames() -> set[str]:
 async def reconcile() -> None:
     """ssm-api mirrors the User records: Expired and Disabled users out, live users in.
     ssm-api users with no User record are left alone."""
+    async with usage.counter_lock:
+        await _reconcile()
+
+
+async def _reconcile() -> None:
     at = now()
     users = store.records()
     existing = await _ssm_usernames()
@@ -362,7 +399,7 @@ async def reconcile() -> None:
             except ValueError as exc:  # ssm-api keeps a user whose key fails to apply: never post it
                 logging.error(f"reconcile: skipping {u['name']}: {exc}")
                 continue
-            await ssm_api.client.add_user(u["name"], key)
+            await _add_live(u["name"], key)
             added.append(u["name"])
     if added or removed:
         logging.info(f"reconcile: added {added}, removed {removed}")

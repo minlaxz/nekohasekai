@@ -498,3 +498,38 @@ def test_export_then_import_round_trips(ssm):
         store.delete(u["name"])
     assert asyncio.run(lifecycle.import_csv(exported)) == ["alice", "bob", "root"]
     assert lifecycle.export_csv() == exported
+
+
+def test_renew_expired_user_before_sweep_starts_fresh(ssm, frozen):
+    store.update("alice", expires_at="2026-10-05T11:59:59+00:00")
+    ssm.users["alice"].update(uplinkBytes=100, downlinkBytes=200)
+    asyncio.run(lifecycle.renew("alice", 1))
+    assert ssm.users["alice"] == {"username": "alice", "uPSK": ssm_key("a" * 20 + "==")}
+
+
+def test_stats_read_and_reset_use_one_snapshot(ssm, monkeypatch):
+    from app import usage
+
+    async def concurrent_read_and_reset():
+        started = asyncio.Event()
+        resume = asyncio.Event()
+        row = {"username": "alice", "uplinkBytes": 100, "downlinkBytes": 0}
+
+        async def stats():
+            started.set()
+            await resume.wait()
+            return [row.copy()]
+
+        monkeypatch.setattr(ssm, "stats", stats)
+        read = asyncio.create_task(usage.stats())
+        await started.wait()
+        reset = asyncio.create_task(lifecycle.reset_usage("alice"))
+        await asyncio.sleep(0)
+        assert not reset.done()
+        resume.set()
+        assert (await read)[0]["uplinkBytes"] == 100
+        await reset
+        row["uplinkBytes"] += 20
+        assert (await usage.stats())[0]["uplinkBytes"] == 20
+
+    asyncio.run(concurrent_read_and_reset())

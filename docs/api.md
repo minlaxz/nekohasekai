@@ -173,11 +173,15 @@ curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
 
 ### Traffic stats
 
+The dashboard administrator can select **Reset usage** on any live user's row, including an admin entry. The confirmation names the user. The dashboard and quota check then count uploaded and downloaded bytes from that reset. Active connections keep transferring and their subsequent bytes count immediately.
+
+`POST /ssm/reset-usage` takes the form field `username`. It returns `200 {"username": "alice"}` for a JSON client or redirects a browser to the stats page with `303`. An unknown, expired, or disabled username returns `404`. An unavailable ssm-api returns `502`.
+
 ```
 GET /ssm/server/v1/users
 ```
 
-`{"users": [...]}` sorted by download bytes, descending. Each entry is the ssm-api stats object for one user plus their `uPSK`, `expires_at` (`null` = never), `expired` and `disabled`. The HTML table has a per-row form that posts to `/ssm/expiry`, a Keys column (behind Show details) with per-row Mesh and WARP forms, pre-filled in plain text, that post to `/ssm/mesh` and `/ssm/warp` (`—` for users with no User record), plus Disable/Enable and Delete buttons on every non-admin row (users with no User record get Delete only). Expired and Disabled users are no longer in ssm-api, so they are appended from their User records with no traffic fields.
+`{"users": [...]}` sorted by download bytes, descending. Each entry includes the user’s upload and download bytes since their last reset, other ssm-api traffic counters, and their `uPSK`, `expires_at` (`null` = never), `expired` and `disabled`. The HTML table has a per-row form that posts to `/ssm/expiry`, a Keys column (behind Show details) with per-row Mesh and WARP forms, pre-filled in plain text, that post to `/ssm/mesh` and `/ssm/warp` (`—` for users with no User record), plus Disable/Enable and Delete buttons on every non-admin row (users with no User record can also be deleted). Expired and Disabled users are no longer in ssm-api, so they are appended from their User records with no traffic fields.
 
 ## Profile routes
 
