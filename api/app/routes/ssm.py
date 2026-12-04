@@ -2,6 +2,7 @@ import os
 from datetime import datetime
 from typing import Annotated, Any, Dict, List, Optional
 
+from httpx import URL
 from app import lifecycle, store, usage
 from app.auth import require_admin
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
@@ -148,7 +149,9 @@ async def proxy_server_users(request: Request):
 @router.post("/reset-usage", summary="Reset one live Managed user's upload and download usage")
 async def reset_usage(request: Request, username: Annotated[str, Form(min_length=1)]):
     origin = request.headers.get("origin")
-    if (origin is not None and origin != str(request.base_url).rstrip("/")) or request.headers.get(
+    # Caddy terminates TLS, so the API may see HTTP for an HTTPS dashboard request.
+    dashboard_origin = str(URL(f"https://{APP_HOST}")) if APP_HOST else str(request.base_url).rstrip("/")
+    if (origin is not None and origin != dashboard_origin) or request.headers.get(
         "sec-fetch-site"
     ) in {"cross-site", "same-site"}:
         raise HTTPException(status_code=403, detail="Reset usage requires a same-origin request")

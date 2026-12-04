@@ -642,7 +642,8 @@ def test_stats_page_shows_mesh_form_above_warp_form(client, monkeypatch):
     assert "—" in html
 
 
-def test_reset_live_name_and_browser_origin(client):
+def test_reset_live_name_and_browser_origin(client, monkeypatch):
+    monkeypatch.setattr(ssm, "APP_HOST", "")
     name = "alice.smith"
     client.ssm.stats_rows = [{"username": name, "uplinkBytes": 10, "downlinkBytes": 30}]
     form = {"username": name}
@@ -653,6 +654,31 @@ def test_reset_live_name_and_browser_origin(client):
     response = client.post("/ssm/reset-usage", data=form, headers={**JSON, "origin": "http://testserver"})
     assert response.status_code == 200
     assert store.usage_baseline(name).downlink == 30
+
+
+def test_reset_from_dashboard_behind_https_proxy(client):
+    client.ssm.stats_rows = [{"username": "alice", "uplinkBytes": 10, "downlinkBytes": 30}]
+    response = client.post(
+        "/ssm/reset-usage",
+        data={"username": "alice"},
+        headers={**HTML, "host": "vpn.example", "origin": "https://vpn.example", "sec-fetch-site": "same-origin"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+    assert store.usage_baseline("alice").downlink == 30
+
+
+@pytest.mark.parametrize("origin,site", [
+    ("http://vpn.example", "same-origin"),
+    ("https://other.example", "cross-site"),
+    ("https://vpn.example", "same-site"),
+])
+def test_proxied_reset_rejects_foreign_origin_or_site(client, origin, site):
+    response = client.post("/ssm/reset-usage", data={"username": "alice"}, headers={
+        **HTML, "host": "vpn.example", "origin": origin, "sec-fetch-site": site,
+    })
+    assert response.status_code == 403
+    assert store.usage_baseline("alice") is None
 
 
 @pytest.mark.parametrize("restored_checkpoint", [True, False])
