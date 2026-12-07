@@ -1,0 +1,15 @@
+{% extends "admin/base.html" %}
+{% block title %}Admin sign-in{% endblock %}
+{% block content %}
+<section class="panel entry">
+  <header class="contours"><div class="eyebrow">Admin console</div><h1>Sign in</h1></header>
+  <form method="post" action="/ssm/login" class="form">
+    <p>Use your admin credentials to open the workspace.</p>
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <input type="hidden" name="destination" value="{{ destination }}">
+    <label>Username<input name="username" autocomplete="username" required value="{{ username|default('') }}"></label>
+    <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+    <button class="primary">Sign in</button>
+  </form>
+</section>
+{% endblock %}

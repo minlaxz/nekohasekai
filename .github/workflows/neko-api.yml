@@ -9,6 +9,7 @@ on:
     paths:
       - "api/**/*.py"
       - "api/**/*.html"
+      - "api/static/**"
       - "api/Dockerfile"
       - "api/alembic.ini"
       - "api/migrations/**"

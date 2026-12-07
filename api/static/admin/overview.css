@@ -1,0 +1,64 @@
+.metrics, .charts { display: grid; gap: var(--gap); margin-bottom: var(--gap); }
+.metrics { grid-template-columns: 1.4fr 1fr 1fr; }
+.metric h2 { font-size: 14px; letter-spacing: 0; }
+.metric h2 { display: flex; align-items: center; gap: 8px; }
+.metric-icon { width: 17px; height: 17px; fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.contours .metric-icon { stroke: currentColor; }
+.metric em { font-size: .55em; font-weight: 400; font-style: normal; }
+.metric strong { display: block; font-size: clamp(32px,3.4vw,52px); line-height: 1.2; font-weight: 500; letter-spacing: -.06em; }
+.metric small { color: var(--muted); }
+.metric.contours small { color: #fae7d5; }
+.charts { grid-template-columns: 1.85fr 1fr; }
+.legend { display: flex; gap: 16px; font-size: 12px; color: var(--muted); }
+.down { --swatch: var(--download); }
+.up { --swatch: var(--upload); }
+.chart-scroll { overflow-x: auto; }
+.plot { display: flex; gap: 10px; min-width: calc(var(--columns) * 42px + 55px); height: 170px; padding: 14px 2px 30px; }
+.axis { display: flex; flex-direction: column; justify-content: space-between; text-align: right; }
+.axis, .bar-name { color: var(--muted); font: 10px var(--mono); }
+.bars { flex: 1; display: flex; justify-content: space-around; background: repeating-linear-gradient(to top,var(--border) 0 1px, transparent 1px 50%); border-top: 1px solid var(--border); }
+.bar { flex: 1; min-width: 0; display: flex; position: relative; align-items: end; justify-content: center; }
+.stack { display: flex; flex-direction: column; width: min(58%,44px); min-height: 2px; border-radius: 3px 3px 0 0; overflow: hidden; }
+.stack i, .ratio i { background: var(--swatch); }
+.bar:hover .stack { filter: brightness(.85); }
+.bar-name { position: absolute; top: calc(100% + 5px); max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ratio { display: flex; gap: 3px; height: 15px; border-radius: 4px; overflow: hidden; margin: 21px 0 10px; background: var(--paper); }
+.legend-row { display: flex; justify-content: space-between; border-bottom: 1px solid var(--border); padding: 8px 0; font-size: 13px; }
+.legend-row:last-child { border: 0; }
+.empty { padding: 24px 0; }
+.directory { padding: 0; overflow: hidden; }
+.directory-heading, .transfer, .directory > .empty { padding: var(--pad); }
+.directory-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 8px; }
+.directory-heading h2 { margin-bottom: 0; }
+.transfer { padding-block: 8px 16px; font-size: 13px; }
+.transfer > .toolbar { padding-top: 12px; align-items: end; }
+.transfer form { align-items: end; }
+.user-grid { display: grid; grid-template-columns: minmax(100px,1.5fr) repeat(4,minmax(0,1fr)) 1em; align-items: center; gap: 10px; padding: 12px var(--pad); }
+.col-labels { background: var(--paper); color: var(--muted); font: 10px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+.user { border-top: 1px solid var(--border); }
+.user summary::-webkit-details-marker { display: none; }
+.user > summary { font-weight: 400; font-size: 13px; }
+.user > summary:hover, .user[open] > summary { background: var(--paper); }
+.identity { display: flex; align-items: center; gap: 10px; overflow-wrap: anywhere; }
+.avatar { width: 31px; height: 31px; border-radius: 8px; display: grid; place-items: center; flex: none; font: 12px var(--mono); }
+.tone-0 { background: #dfe7cd; } .tone-1 { background: #f5dbc9; } .tone-2 { background: #e0e1f1; } .tone-3 { background: #d8e5e9; }
+.statuses { display: flex; flex-wrap: wrap; gap: 4px; }
+.cell small { display: none; }
+.chevron { font-size: 23px; text-align: center; }
+.user[open] .chevron { transform: rotate(90deg); }
+.user-detail { display: grid; gap: var(--gap); padding: var(--pad); border-top: 1px solid var(--border); }
+.user-detail code { overflow-wrap: anywhere; }
+.record-forms { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: var(--gap); }
+.record-forms form { display: grid; align-content: start; gap: 8px; }
+.record-forms button { justify-self: start; }
+@media(max-width: 720px) {
+  .metrics { grid-template-columns: 1fr 1fr; }
+  .metric:first-child { grid-column: 1/-1; }
+  .charts, .record-forms { grid-template-columns: 1fr; }
+  .col-labels { display: none; }
+  .user > summary { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .identity { grid-column: span 2; }
+  .statuses { justify-self: end; }
+  .cell small { display: block; color: var(--muted); }
+  .chevron { display: none; }
+}

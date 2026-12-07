@@ -1,10 +1,9 @@
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Optional
 
-from httpx import URL
 from app import lifecycle, store, usage
-from app.auth import require_admin
+from app.auth import require_admin, same_origin
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.requests import Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -29,6 +28,16 @@ def _ago(iso: Optional[str]) -> str:
 
 
 templates.env.filters["ago"] = _ago
+
+
+def utc_input(iso: Optional[str]) -> str:
+    if not iso:
+        return ""
+    dt = datetime.fromisoformat(iso)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M") if dt.tzinfo else iso[:16]
+
+
+templates.env.filters["utc_input"] = utc_input
 
 # Invalid names and months fail request validation and surface through main.py's 400 handler.
 Username = Annotated[str, Form(pattern=lifecycle.USERNAME_PATTERN)]
@@ -92,6 +101,29 @@ def format_packets(v: int) -> str:
     return str(v)
 
 
+templates.env.filters["bytes"] = format_bytes
+
+
+def overview(rows: list[dict]) -> dict:
+    access = {"Active": 0, "Expired": 0, "Disabled": 0}
+    traffic = []
+    tcp = udp = total = 0
+    for index, user in enumerate(rows, start=1):
+        state = "Disabled" if user["disabled"] else "Expired" if user["expired"] else "Active"
+        access[state] += 1
+        if state != "Active":
+            continue
+        down = user.get("downlinkBytes") or 0
+        up = user.get("uplinkBytes") or 0
+        total += down + up
+        tcp += user.get("tcpSessions") or 0
+        udp += user.get("udpSessions") or 0
+        if down or up:
+            traffic.append(dict(name=user["username"], index=index, down=down, up=up, total=down + up))
+    traffic.sort(key=lambda bar: bar["total"], reverse=True)
+    return dict(access=access, traffic=traffic[:8], total=total, tcp=tcp, udp=udp)
+
+
 async def get_stats() -> List[Dict[str, Any]]:
     """ssm-api's per-user traffic, busiest first, with each user's SSM key and human-readable counters."""
     stats_data = await usage.stats()
@@ -129,6 +161,7 @@ async def proxy_server_users(request: Request):
         row["disabled"] = bool(entry.get("disabled"))
         row["last_fetch"] = entry.get("last_fetch")
     seen = {row["username"] for row in stats}
+    html = wants_html(request)
     stats += [
         {
             "username": u["name"],
@@ -139,21 +172,20 @@ async def proxy_server_users(request: Request):
             "last_fetch": u.get("last_fetch"),
         }
         for u in by_name.values()
-        if u["name"] not in seen and lifecycle.is_out(u, now)
+        if u["name"] not in seen and (html or lifecycle.is_out(u, now))
     ]
-    if wants_html(request):
-        return templates.TemplateResponse(request, "users.html", {"users": stats, "entries": by_name})
+    if html:
+        return templates.TemplateResponse(
+            request, "users.html",
+            {"users": stats, "entries": by_name, "counter_names": seen, "overview": overview(stats), "as_of": now},
+            headers={"Cache-Control": "no-store"},
+        )
     return {"users": stats}
 
 
 @router.post("/reset-usage", summary="Reset one live Managed user's upload and download usage")
 async def reset_usage(request: Request, username: Annotated[str, Form(min_length=1)]):
-    origin = request.headers.get("origin")
-    # Caddy terminates TLS, so the API may see HTTP for an HTTPS dashboard request.
-    dashboard_origin = str(URL(f"https://{APP_HOST}")) if APP_HOST else str(request.base_url).rstrip("/")
-    if (origin is not None and origin != dashboard_origin) or request.headers.get(
-        "sec-fetch-site"
-    ) in {"cross-site", "same-site"}:
+    if not same_origin(request, APP_HOST):
         raise HTTPException(status_code=403, detail="Reset usage requires a same-origin request")
     await lifecycle.reset_usage(username)
     if wants_html(request):
@@ -241,6 +273,7 @@ async def create_user(request: Request, username: Username, months: Months = 0):
             request,
             "form.html",
             {"import_url": import_url, "config_url": config_url, "expires_at": expires_at},
+            headers={"Cache-Control": "no-store"},
         )
     return CreatedUser(
         username=username, uPSK=psk, expires_at=expires_at, import_url=import_url, config_url=config_url

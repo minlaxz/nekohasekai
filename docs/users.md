@@ -2,7 +2,7 @@
 
 Each user is a User record in the API's store: `name`, `password` (the PSK), `admin`, and optional Expiry, Disabled flag, Mesh key and WARP key. The store is `./data/users.db` on the host; back it up with `cp` or with User export.
 
-Every admin route (create, renew, Expiry, Mesh key, WARP key, disable, enable, delete, User export, User import, Reset usage, stats) is in [api.md](api.md). Everything under `/ssm` needs HTTP Basic (`APP_ADMIN_USER` / `APP_ADMIN_PASSWORD`). Every change made through the dashboard or `/ssm/*` takes effect immediately. No restart needed.
+Every admin route (create, renew, Expiry, Mesh key, WARP key, disable, enable, delete, User export, User import, Reset usage, stats) is in [api.md](api.md). Sign in at `/ssm/server/v1/users` with `APP_ADMIN_USER` and `APP_ADMIN_PASSWORD`. API clients use those same credentials with HTTP Basic. Every change made through the dashboard or `/ssm/*` takes effect immediately. No restart needed.
 
 - Import link: `https://<APP_HOST>/i?j=<name>&k=<password>`
 - Raw profile: `https://<APP_HOST>/c?j=<name>&k=<password>`
@@ -24,7 +24,7 @@ Disabled: the user is kept out of ssm-api like an expired one, whatever the Expi
 headscale preauthkeys create --user alice --reusable --expiration 1y
 ```
 
-A user with a Mesh key gets the `ts-ep` tailscale endpoint (hostname = username, `control_url` from `APP_TS_CONTROL_URL`) and `100.64.0.0/10` routed into it. A user without one gets no endpoint and no such rule. Set, change or clear it in the Keys column of the stats page (Show details), or with `POST /ssm/mesh`. The user's next `/c` fetch joins the Mesh, or leaves it.
+A user with a Mesh key gets the `ts-ep` tailscale endpoint (hostname = username, `control_url` from `APP_TS_CONTROL_URL`) and `100.64.0.0/10` routed into it. A user without one gets no endpoint and no such rule. Set, change or clear it by expanding the user on the dashboard, or with `POST /ssm/mesh`. The user's next `/c` fetch joins the Mesh, or leaves it.
 
 ## WARP key
 
@@ -32,7 +32,7 @@ A user with a Mesh key gets the `ts-ep` tailscale endpoint (hostname = username,
 
 A user with a WARP key who fetches with a WARP rule set (`r6`) gets the `warp-ep` WireGuard endpoint (dialed through `shadowsocks-uot`, since WireGuard and Cloudflare are blocked locally). DNS answers AAAA queries empty except for the WARP domains listed in that rule set (same format and hosts as `r4`, e.g. `ip6only.me`, `test-ipv6.com`), whose DNS rule sits before the AAAA block (AAAA included); every IPv6 connection (`ip_version: 6`) and all traffic to those domains go to `warp-ep`. Without `r6` or without a key, no endpoint and none of these rules.
 
-Set, change or clear it in the Keys column of the stats page (Show details), or with `POST /ssm/warp`; both or neither. The user's next `/c` fetch uses it.
+Set, change or clear it by expanding the user on the dashboard, or with `POST /ssm/warp`; both or neither. The user's next `/c` fetch uses it.
 
 ## Profile DNS
 

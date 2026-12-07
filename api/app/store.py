@@ -116,3 +116,29 @@ def delete(name: str) -> None:
         if u is not None:
             s.delete(u)
         s.commit()
+
+
+class AdminSession(SQLModel, table=True):
+    __tablename__ = "admin_sessions"
+
+    digest: str = Field(primary_key=True)
+    expires: int
+
+
+def start_session(digest: str, now: int, expires: int) -> None:
+    with _session() as s:
+        s.execute(sql_delete(AdminSession).where(AdminSession.expires <= now))
+        s.add(AdminSession(digest=digest, expires=expires))
+        s.commit()
+
+
+def session_valid(digest: str, now: int) -> bool:
+    with _session() as s:
+        session = s.get(AdminSession, digest)
+        return session is not None and session.expires > now
+
+
+def end_session(digest: str) -> None:
+    with _session() as s:
+        s.execute(sql_delete(AdminSession).where(AdminSession.digest == digest))
+        s.commit()
