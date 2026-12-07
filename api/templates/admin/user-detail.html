@@ -1,0 +1,37 @@
+{% macro username() %}<input type="hidden" name="username" value="{{ user.username }}">{% endmacro %}
+<p><b>Sessions</b> &nbsp; {{ user.tcpSessions or 0 }} TCP &middot; {{ user.udpSessions or 0 }} UDP</p>
+<details><summary>View PSK</summary><code>{{ user.uPSK or "—" }}</code></details>
+{% if entry %}
+  <div class="record-forms">
+    <form method="post" action="/ssm/expiry">{{ username() }}
+      <label>Expiry (UTC)<input type="datetime-local" name="expires_at" value="{{ user.expires_at|utc_input }}"></label>
+      <small>Leave empty to never expire.</small><button>Set expiry</button>
+    </form>
+    <form method="post" action="/ssm/mesh">{{ username() }}
+      <label>Mesh key<input type="password" autocomplete="off" name="ts_auth_key" value="{{ entry.ts_auth_key or '' }}"></label>
+      <button>Set Mesh key</button>
+    </form>
+    <form method="post" action="/ssm/warp">{{ username() }}
+      <label>WARP key<input type="password" autocomplete="off" name="warp_key" value="{{ entry.warp_key or '' }}"></label>
+      <label>WARP IPv6/128<input name="warp_ipv6" value="{{ entry.warp_ipv6 or '' }}"></label>
+      <button>Set WARP key</button>
+    </form>
+  </div>
+{% else %}<p>Keys &mdash; no stored user record.</p>{% endif %}
+<div class="toolbar">
+  {% if user.username in counter_names and not user.expired and not user.disabled %}
+    <form method="post" action="/ssm/reset-usage" onsubmit='return confirm({{ ("Reset usage for " ~ user.username ~ "?") | tojson }})'>
+      {{ username() }}<button>Reset usage</button>
+    </form>
+  {% endif %}
+  {% if not (entry and entry.admin) %}
+    {% if entry %}
+      <form method="post" action="/ssm/{{ 'enable' if user.disabled else 'disable' }}">
+        {{ username() }}<button>{{ "Enable" if user.disabled else "Disable" }} user</button>
+      </form>
+    {% endif %}
+    <form method="post" action="/ssm/delete" onsubmit='return confirm({{ ("Delete " ~ user.username ~ "? The PSK is gone for good.") | tojson }})'>
+      {{ username() }}<button class="danger">Delete user</button>
+    </form>
+  {% endif %}
+</div>

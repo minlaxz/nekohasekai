@@ -13,9 +13,10 @@ from fastapi.requests import Request
 from fastapi.responses import JSONResponse, Response, HTMLResponse
 
 # from pydantic import BaseModel
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import lifecycle
+from . import auth, lifecycle
 from .routes.ssm import router as ssm_router
 from .ssm_api import SsmUnavailable
 from .utils import build_profile, load_template, user_entry, verify_user
@@ -74,6 +75,7 @@ def _detail_handler(status: int, detail: Callable[[Any], Any]) -> Callable[[Requ
 
 
 exceptions: Dict[Union[int, Type[Exception]], Callable[[Request, Any], Any]] = {
+    auth.BrowserSignInRequired: auth.sign_in_required,
     404: not_found,
     Exception: internal_error,
     RequestValidationError: validation_error,
@@ -120,6 +122,8 @@ app = FastAPI(
     exception_handlers=exceptions,
     lifespan=lifespan,
 )
+app.mount("/ssm/assets", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "../static/admin")), name="admin-assets")
+app.include_router(auth.router, prefix="/ssm")
 app.include_router(ssm_router, prefix="/ssm")
 
 

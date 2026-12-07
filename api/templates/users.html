@@ -1,139 +1,82 @@
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>User Usage</title>
-    <style>
-      .mono {
-        font-family:
-          ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
-          "Liberation Mono", "Courier New", monospace;
-        font-size: 0.9rem;
-        letter-spacing: 0.02em;
-      }
-
-      .psk {
-        font-family: ui-monospace, monospace;
-        background: #f4f4f4;
-        padding: 2px 6px;
-        border-radius: 4px;
-      }
-
-      .username {
-        max-width: 200px;
-        overflow-x: auto;
-        white-space: nowrap;
-      }
-
-      .username::-webkit-scrollbar {
-        height: 4px;
-      }
-
-      table:not(.expanded) .more {
-        display: none;
-      }
-    </style>
-  </head>
-  <body>
-    <h2>User Usage</h2>
-    <p><a href="/ssm/export">Export users (CSV)</a></p>
-    <form method="post" action="/ssm/import" enctype="multipart/form-data">
-      <label>Import users (CSV, add-only) <input type="file" name="file" accept=".csv,text/csv" required /></label>
-      <button type="submit">Import</button>
-    </form>
-
-    <button type="button" id="toggle-more">Show details</button>
-
-    <table border="1" id="users">
-      <thead>
-        <tr>
-          <th>Username</th>
-          <th class="more">PSK</th>
-          <th>Download</th>
-          <th>Upload</th>
-          <th class="more">TCP Sessions</th>
-          <th class="more">UDP Sessions</th>
-          <th class="more">Expires (UTC, empty = never)</th>
-          <th class="more">Keys</th>
-          <th>Last fetch</th>
-          <th>Actions</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for user in users %}
-        {% set entry = entries.get(user.username) %}
-        <tr>
-          <td class="mono username">
-            {{ user.username }}
-            {% if user.expired %}(expired){% endif %}
-            {% if user.disabled %}(disabled){% endif %}
-          </td>
-          <td class="psk more">{{ user.uPSK }}</td>
-          <td class="mono">{{ user.downlinkBytesHuman or "0 B" }}</td>
-          <td class="mono">{{ user.uplinkBytesHuman or "0 B" }}</td>
-          <td class="mono more">{{ user.tcpSessions or 0 }}</td>
-          <td class="mono more">{{ user.udpSessions or 0 }}</td>
-          <td class="mono more">
-            <form method="POST" action="/ssm/expiry" style="display: flex; gap: 4px">
-              <input type="hidden" name="username" value="{{ user.username }}" />
-              <input type="datetime-local" name="expires_at" value="{{ (user.expires_at or '')[:16] }}" />
-              <button type="submit">Set</button>
-            </form>
-          </td>
-          <td class="mono more">
-            {% if entry %}
-            <form method="POST" action="/ssm/mesh" style="display: flex; gap: 4px">
-              <input type="hidden" name="username" value="{{ user.username }}" />
-              <input type="text" name="ts_auth_key" value="{{ entry.ts_auth_key or '' }}" placeholder="Mesh key" aria-label="Mesh key" />
-              <button type="submit">Set</button>
-            </form>
-            <form method="POST" action="/ssm/warp" style="display: flex; gap: 4px">
-              <input type="hidden" name="username" value="{{ user.username }}" />
-              <input type="text" name="warp_key" value="{{ entry.warp_key or '' }}" placeholder="WARP key (base64)" aria-label="WARP key" />
-              <input type="text" name="warp_ipv6" value="{{ entry.warp_ipv6 or '' }}" placeholder="WARP IPv6/128" aria-label="WARP IPv6 address" />
-              <button type="submit">Set</button>
-            </form>
-            {% else %}—{% endif %}
-          </td>
-          <td class="mono" title="{{ user.last_fetch or '' }}">{{ user.last_fetch | ago }}</td>
-          <td style="display: flex; gap: 4px">
-            {% if not user.expired and not user.disabled %}
-            <form method="POST" action="/ssm/reset-usage" onsubmit='return confirm({{ ("Reset usage for " ~ user.username ~ "?") | tojson }})'>
-              <input type="hidden" name="username" value="{{ user.username }}" />
-              <button type="submit">Reset usage</button>
-            </form>
-            {% endif %}
-            {% if not (entry and entry.admin) %}
-            {% if entry %}
-            <form method="POST" action="/ssm/{{ 'enable' if user.disabled else 'disable' }}">
-              <input type="hidden" name="username" value="{{ user.username }}" />
-              <button type="submit">{{ "Enable" if user.disabled else "Disable" }}</button>
-            </form>
-            {% endif %}
-            <form method="POST" action="/ssm/delete" onsubmit='return confirm({{ ("Delete " ~ user.username ~ "? The PSK is gone for good.") | tojson }})'>
-              <input type="hidden" name="username" value="{{ user.username }}" />
-              <button type="submit">Delete</button>
-            </form>
-            {% endif %}
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    <script>
-      const table = document.getElementById("users");
-      const button = document.getElementById("toggle-more");
-      const show = (on) => {
-        table.classList.toggle("expanded", on);
-        button.textContent = on ? "Hide details" : "Show details";
-      };
-      try { show(localStorage.getItem("users-expanded") === "1"); } catch (e) {}
-      button.addEventListener("click", () => {
-        const on = !table.classList.contains("expanded");
-        show(on);
-        try { localStorage.setItem("users-expanded", on ? "1" : "0"); } catch (e) {}
-      });
-    </script>
-  </body>
-</html>
+{% extends "admin/base.html" %}
+{% macro metric_icon(path) -%}
+<svg aria-hidden="true" viewBox="0 0 24 24" class="metric-icon"><path d="{{ path }}"/></svg>
+{%- endmacro %}
+{% block title %}Network overview{% endblock %}
+{% block head %}<link rel="stylesheet" href="/ssm/assets/overview.css">{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div><div class="eyebrow">Workspace / Overview</div><h1>Network overview</h1><p>Usage and access across your managed users.</p></div>
+  <a class="button primary" href="/ssm/form">+ Create user</a>
+</header>
+<section class="metrics" aria-label="Network totals">
+  <article class="panel metric contours"><h2>{{ metric_icon('m3 8 9-5 9 5-9 5-9-5zm0 5 9 5 9-5m-18 5 9 5 9-5') }} Total traffic</h2>{% set amount, unit = (overview.total|bytes).split() %}<strong>{{ amount }} <em>{{ unit }}</em></strong><small>Download + upload since reset</small></article>
+  <article class="panel metric"><h2>{{ metric_icon('M15 21v-2a5 5 0 0 0-10 0v2m9-17a4 4 0 0 1 0 8m4 3a5 5 0 0 1 3 5 M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0') }} Managed users</h2><strong>{{ users|length }}</strong><small><i class="dot"></i> {{ overview.access.Active }} with active access</small></article>
+  <article class="panel metric"><h2>{{ metric_icon('M2 13h4l3-8 5 14 3-8 2 2h3') }} Sessions</h2><strong>{{ "{:,}".format(overview.tcp + overview.udp) }}</strong><small>{{ overview.tcp }} TCP &middot; {{ overview.udp }} UDP</small></article>
+</section>
+<div class="charts">
+  <section class="panel">
+    <div class="eyebrow">Bandwidth</div><h2>Traffic by user</h2>
+    {% if overview.traffic %}
+      <div class="legend"><span><i class="dot down"></i> Download</span><span><i class="dot up"></i> Upload</span></div>
+      {% set peak = overview.traffic[0].total %}
+      <div class="chart-scroll"><div class="plot" style="--columns: {{ overview.traffic|length }}">
+        <div class="axis"><span>{{ peak|bytes }}</span><span>{{ (peak // 2)|bytes }}</span><span>0 B</span></div>
+        <div class="bars">
+          {% for bar in overview.traffic %}
+            <a class="bar" href="#user-{{ bar.index }}" title="{{ bar.name }} &middot; {{ bar.total|bytes }}" aria-label="Inspect {{ bar.name }}, download {{ bar.down|bytes }}, upload {{ bar.up|bytes }}">
+              <span class="stack" style="height: {{ 100 * bar.total / peak }}%"><i class="up" style="flex: {{ bar.up }}"></i><i class="down" style="flex: {{ bar.down }}"></i></span>
+              <span class="bar-name">{{ bar.name }}</span>
+            </a>
+          {% endfor %}
+        </div>
+      </div></div>
+    {% else %}<p class="empty">Traffic will appear here when a user transfers data.</p>{% endif %}
+  </section>
+  <section class="panel">
+    <div class="eyebrow">User lifecycle</div><h2>Access breakdown</h2>
+    <div class="ratio" aria-hidden="true">{% for state, count in overview.access.items() if count %}<i class="{{ state|lower }}" style="flex: {{ count }}"></i>{% endfor %}</div>
+    {% for state, count in overview.access.items() %}<div class="legend-row {{ state|lower }}"><span><i class="dot"></i> {{ state }}</span><b class="number">{{ count }}</b></div>{% endfor %}
+  </section>
+</div>
+<section class="panel directory">
+  <header class="directory-heading"><div><div class="eyebrow">Directory</div><h2>Managed users</h2></div><a class="button" href="/ssm/form#renew">Renew user</a></header>
+  <details class="transfer"><summary>Import or export CSV</summary>
+    <div class="toolbar"><form method="post" action="/ssm/import" enctype="multipart/form-data" class="toolbar">
+      <label>Import users (add-only)<input type="file" name="file" accept=".csv,text/csv" required></label><button>Import CSV</button>
+    </form><a href="/ssm/export" class="button">Export users (CSV)</a></div>
+  </details>
+  {% if users %}
+    <div class="user-grid col-labels" aria-hidden="true"><span>User</span><span>Access</span><span>Download</span><span>Upload</span><span>Last fetch</span></div>
+    {% for user in users %}
+      {% set entry = entries.get(user.username) %}
+      <details class="user" id="user-{{ loop.index }}">
+        <summary class="user-grid">
+          <span class="identity"><i class="avatar tone-{{ loop.index0 % 4 }}">{{ user.username[:2]|upper }}</i><b>{{ user.username }}</b></span>
+          <span class="statuses">
+            {% for state, enabled in [('Active', not user.disabled and not user.expired), ('Expired', user.expired), ('Disabled', user.disabled)] if enabled %}
+              <span class="pill {{ state|lower }}"><i class="dot"></i>{{ state }}</span>
+            {% endfor %}
+          </span>
+          <span class="cell"><small>Download</small>{{ user.downlinkBytesHuman or "0 B" }}</span>
+          <span class="cell"><small>Upload</small>{{ user.uplinkBytesHuman or "0 B" }}</span>
+          <span class="cell" title="{{ user.last_fetch or '' }}"><small>Last fetch</small>{{ user.last_fetch|ago }}</span>
+          <span class="chevron" aria-hidden="true">&#x203a;</span>
+        </summary>
+        <div class="user-detail">{% include "admin/user-detail.html" %}</div>
+      </details>
+    {% endfor %}
+  {% else %}<p class="empty">No managed users yet. Create a user or import a CSV to get started.</p>{% endif %}
+</section>
+<script>
+  function openLinkedUser() {
+    const record = document.getElementById(location.hash.slice(1));
+    if (record?.matches("details.user")) record.open = true;
+  }
+  window.addEventListener("hashchange", openLinkedUser);
+  document.querySelectorAll(".bar").forEach(link => link.addEventListener("click", () => {
+    document.getElementById(link.hash.slice(1)).open = true;
+  }));
+  openLinkedUser();
+</script>
+{% endblock %}

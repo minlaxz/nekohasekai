@@ -287,7 +287,7 @@ def test_stats_lists_expired_users(client, monkeypatch, frozen):
          "disabled": False, "last_fetch": None},
     ]
     html = client.get("/ssm/server/v1/users", headers=HTML).text
-    assert "old" in html and "(expired)" in html and html.count("(expired)") == 1
+    assert "old" in html and html.count('class="pill expired"') == 1
     assert 'action="/ssm/expiry"' in html and 'value="2026-12-01T00:00"' in html
 
 
@@ -354,7 +354,7 @@ def test_stats_lists_disabled_users_with_buttons(client, monkeypatch, frozen):
         ("alice", False), ("root", False), ("stranger", False), ("bob", True)
     ]
     html = client.get("/ssm/server/v1/users", headers=HTML).text
-    assert "(disabled)" in html
+    assert 'class="pill disabled"' in html
     assert html.count('action="/ssm/disable"') == 1  # alice; not root (admin), not stranger (memory only)
     assert html.count('action="/ssm/enable"') == 1  # bob
     assert html.count('action="/ssm/delete"') == 3  # alice, stranger, bob; not root
@@ -576,10 +576,10 @@ def test_stats_page_shows_prefilled_warp_form(client, monkeypatch):
     json_rows = client.get("/ssm/server/v1/users", headers=JSON).json()["users"]
     assert all("warp_key" not in r for r in json_rows)  # stats JSON unchanged
     html = client.get("/ssm/server/v1/users", headers=HTML).text
-    assert '<th class="more">Keys</th>' in html
+    assert 'type="password" autocomplete="off" name="warp_key"' in html
     assert html.count('action="/ssm/warp"') == 2  # alice, bob; not stranger (no User record)
     assert f'value="{WG_KEY}"' in html and 'value="2606:4700::1/128"' in html
-    assert "—" in html
+    assert "no stored user record" in html
 
 
 # --- Mesh key ---------------------------------------------------------------
@@ -639,7 +639,7 @@ def test_stats_page_shows_mesh_form_above_warp_form(client, monkeypatch):
     assert html.count('action="/ssm/mesh"') == 2  # alice, bob; not stranger (no User record)
     assert 'value="test-mesh-key"' in html
     assert html.index('action="/ssm/mesh"') < html.index('action="/ssm/warp"')
-    assert "—" in html
+    assert "no stored user record" in html
 
 
 def test_reset_live_name_and_browser_origin(client, monkeypatch):
@@ -702,3 +702,67 @@ def test_usage_after_restart_with_an_unflushed_reset(client, tmp_path, monkeypat
     rows = client.get("/ssm/server/v1/users", headers=JSON).json()["users"]
     assert rows[0]["uplinkBytes"] == (105 if restored_checkpoint else 25)
     assert store.usage_baseline("alice").checkpoint is None
+
+
+def test_browser_sign_in_and_sign_out(client, monkeypatch):
+    from app import auth
+
+    browser = TestClient(app, base_url="https://vpn.example")
+    monkeypatch.setenv("APP_HOST", "vpn.example")
+    headers = {"Accept": "text/html", "Origin": "https://vpn.example"}
+    form = {"username": "admin", "password": "secret", "destination": "/ssm/form"}
+    page = browser.get("/ssm/form", headers=headers)
+    assert page.status_code == 401 and "www-authenticate" not in page.headers
+    assert 'name="destination" value="/ssm/form"' in page.text
+    assert browser.get("/ssm/form").headers["www-authenticate"] == "Basic"
+    bad = browser.post("/ssm/login", headers=headers, data={**form, "password": "wrong"})
+    assert bad.status_code == 401 and "set-cookie" not in bad.headers
+    signed_in = browser.post("/ssm/login", headers=headers, data=form, follow_redirects=False)
+    assert signed_in.headers["location"] == "/ssm/form"
+    cookie = signed_in.headers["set-cookie"].lower()
+    assert all(flag in cookie for flag in ("secure", "httponly", "samesite=strict", "path=/ssm"))
+    token = browser.cookies[auth.COOKIE]
+    assert browser.get("/ssm/form", headers=headers).status_code == 200
+    mutation = browser.post("/ssm/create", headers={**headers, "Origin": "https://other.example"},
+                            data={"username": "blocked"})
+    assert mutation.status_code == 403 and "blocked" not in _store_names(client)
+    assert browser.post("/ssm/create", data={"username": "blocked"}).status_code == 403
+    assert browser.post("/ssm/create", headers=headers, data={"username": "permitted"}).status_code == 200
+    assert browser.post("/ssm/logout", headers=headers, follow_redirects=False).status_code == 303
+    assert browser.get("/ssm/form", headers={"Cookie": f"{auth.COOKIE}={token}"}).status_code == 401
+
+
+def test_session_lifetime_and_credential_rotation(client, monkeypatch):
+    from app import auth
+
+    browser = TestClient(app, base_url="https://vpn.example")
+    headers = {"Origin": "https://vpn.example"}
+    form = {"username": "admin", "password": "secret", "destination": "https://other.example"}
+    signed_in = browser.post("/ssm/login", headers=headers, data=form, follow_redirects=False)
+    assert signed_in.headers["location"] == "/ssm/server/v1/users"
+    with monkeypatch.context() as patch:
+        patch.setenv("APP_ADMIN_PASSWORD", "rotated")
+        assert browser.get("/ssm/form").status_code == 401
+        patch.delenv("APP_ADMIN_PASSWORD")
+        assert browser.get("/ssm/form").status_code == 401
+    now = auth.time.time()
+    monkeypatch.setattr(auth.time, "time", lambda: now + auth.SESSION_SECONDS + 1)
+    assert browser.get("/ssm/form").status_code == 401
+
+
+def test_overview_summarizes_and_links_to_highest_total_user(client):
+    client.ssm.stats_rows = [
+        {"username": "alice", "downlinkBytes": 400, "tcpSessions": 3},
+        {"username": "bob", "uplinkBytes": 750, "udpSessions": 2},
+    ]
+    page = client.get("/ssm/server/v1/users", headers=HTML)
+    assert page.status_code == 200
+    assert "Network overview" in page.text and "1.12 <em>KB</em>" in page.text
+    assert "3 TCP &middot; 2 UDP" in page.text
+    assert page.text.index('href="#user-2"') < page.text.index('href="#user-1"')
+    client.ssm.stats_rows = []
+    no_traffic = client.get("/ssm/server/v1/users", headers=HTML).text
+    assert "alice" in no_traffic and "Traffic will appear here" in no_traffic
+    assert "/ssm/reset-usage" not in no_traffic
+    store.delete("alice")
+    assert "No managed users yet" in client.get("/ssm/server/v1/users", headers=HTML).text

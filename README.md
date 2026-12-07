@@ -46,8 +46,8 @@ Edit `.env`:
 | `SHADOWTLS_PASSWORD` | yes | Shared handshake password |
 | `PUBLIC_IP` | no | Skips auto-detection |
 | `APP_HOST` | yes | Public hostname of the API, used in import links and Caddy |
-| `APP_ADMIN_PASSWORD` | yes | HTTP Basic password for `/ssm/*`. Unset = every admin request refused |
-| `APP_ADMIN_USER` | no | HTTP Basic username, default `admin` |
+| `APP_ADMIN_PASSWORD` | yes | Admin password for dashboard sign-in and HTTP Basic. Unset disables admin access |
+| `APP_ADMIN_USER` | no | Admin username, default `admin` |
 | `APP_CORS_ORIGINS` | no | Extra browser origins allowed to call the API, comma-separated |
 | `APP_DEFAULT_*` | no | Defaults for `/c` query parameters |
 

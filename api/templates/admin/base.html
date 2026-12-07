@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="same-origin">
+  <title>{% block title %}Admin console{% endblock %} | Nekohasekai</title>
+  <link rel="stylesheet" href="/ssm/assets/design.css">
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <header class="mast">
+    <div class="wrap mast-inner">
+      <a class="brand" href="/ssm/server/v1/users">
+        <svg viewBox="0 0 40 40" aria-hidden="true"><path fill="currentColor" d="M4 7 15 13h10L36 7v17L26 34H14L4 24z"/><path fill="none" stroke="#fff" stroke-width="2.8" d="m10 20 6 2m14-2-6 2"/><path fill="#fff" d="m17 25 3 4 3-4z"/></svg>
+        <b>nekohasekai</b><span>Admin console</span>
+      </a>
+      <div class="workspace">Workspace
+        {% if as_of %}<time datetime="{{ as_of.isoformat() }}">{{ as_of.strftime('%d %b %Y') }}</time>{% endif %}
+        {% if request.state.browser_session %}<form method="post" action="/ssm/logout"><button>Sign out</button></form>{% endif %}
+      </div>
+    </div>
+  </header>
+  <main class="wrap">{% block content %}{% endblock %}</main>
+</body>
+</html>

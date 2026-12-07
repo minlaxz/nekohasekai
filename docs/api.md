@@ -15,7 +15,9 @@ Terms (`CONTEXT.md`): a **Managed user** is one Shadowsocks identity; the **PSK*
 
 All admin routes take form-encoded bodies (`application/x-www-form-urlencoded`) and answer in JSON when the request carries `Accept: application/json`. A browser form submit (`Accept: text/html`) gets an HTML page instead. Errors are JSON: `400` (missing or invalid field) is `{"message": "..."}`, everything else is `{"detail": "..."}`.
 
-Without a valid Admin credential every admin route answers `401` with `WWW-Authenticate: Basic`. If `APP_ADMIN_PASSWORD` is unset on the server, the admin surface is closed, not open.
+Open `/ssm/server/v1/users` over HTTPS to sign in to the dashboard. The sign-in form uses the same Admin credential as HTTP Basic. A successful sign-in sets a secure, HTTP-only cookie scoped to `/ssm`. Sessions expire after eight hours. Signing out revokes the session, and changing the configured credential invalidates existing sessions.
+
+API clients continue to use HTTP Basic. An unauthenticated API request receives `401` with `WWW-Authenticate: Basic`. With `Accept: text/html`, protected pages return a sign-in form. An unset `APP_ADMIN_PASSWORD` closes admin access.
 
 Browser-facing origins other than `https://<APP_HOST>` must be listed in `APP_CORS_ORIGINS` (comma-separated) or the browser blocks the call before it reaches auth.
 
@@ -181,7 +183,7 @@ The dashboard administrator can select **Reset usage** on any live user's row, i
 GET /ssm/server/v1/users
 ```
 
-`{"users": [...]}` sorted by download bytes, descending. Each entry includes the user’s upload and download bytes since their last reset, other ssm-api traffic counters, and their `uPSK`, `expires_at` (`null` = never), `expired` and `disabled`. The HTML table has a per-row form that posts to `/ssm/expiry`, a Keys column (behind Show details) with per-row Mesh and WARP forms, pre-filled in plain text, that post to `/ssm/mesh` and `/ssm/warp` (`—` for users with no User record), plus Disable/Enable and Delete buttons on every non-admin row (users with no User record can also be deleted). Expired and Disabled users are no longer in ssm-api, so they are appended from their User records with no traffic fields.
+`{"users": [...]}` sorted by download bytes, descending. Each entry includes the user’s upload and download bytes since their last reset, other ssm-api traffic counters, and their `uPSK`, `expires_at` (`null` = never), `expired` and `disabled`. The HTML overview summarizes traffic, sessions and access. Select a traffic bar or expand a user to inspect the counters and PSK, edit expiry and keys, or manage access. Mesh and WARP fields are masked. The directory also offers CSV import and export. Expired and Disabled users are no longer in ssm-api, so they are appended from their User records with no traffic fields.
 
 ## Profile routes
 

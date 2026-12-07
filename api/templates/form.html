@@ -1,45 +1,29 @@
-<!-- Form page -->
-
-<!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SSM Users</title>
-  </head>
-  <body>
-    {% if renewed %}
-    <h2>SSM User Renewed</h2>
-    <hr />
-    <p><b>{{ renewed.username }}</b> now expires at <code>{{ renewed.expires_at }}</code></p>
-    <a href="/ssm/form">Back</a>
-    {% elif config_url and import_url %}
-    <h2>SSM User Created Successfully!</h2>
-    <hr />
-    <p>Expires at <code>{{ expires_at }}</code></p>
-    <h3>Generated Link:</h3>
-    <pre>{{ config_url }}</pre>
-    <a href="{{ import_url }}">Redirect to import link</a>
-    {% else %}
-    <h2>Create SSM User</h2>
-
-    <form method="POST" action="/ssm/create">
-      <label>Username:</label><br />
-      <input type="text" name="username" required pattern="{{ pattern[1:-1] }}" /><br /><br />
-      <label>Months (0 = 3-day trial only):</label><br />
-      <input type="number" name="months" min="0" max="6" value="0" required /><br /><br />
-      <button type="submit">Submit</button>
-    </form>
-
-    <h2>Renew SSM User</h2>
-
-    <form method="POST" action="/ssm/renew">
-      <label>Username:</label><br />
-      <input type="text" name="username" required pattern="{{ pattern[1:-1] }}" /><br /><br />
-      <label>Months:</label><br />
-      <input type="number" name="months" min="1" max="6" value="1" required /><br /><br />
-      <button type="submit">Renew</button>
-    </form>
+{% extends "admin/base.html" %}
+{% block title %}Manage users{% endblock %}
+{% block content %}
+<div class="page-head"><div><a class="eyebrow" href="/ssm/server/v1/users">Workspace / Overview</a>
+  <h1>{% if renewed %}User renewed{% elif config_url %}User created{% else %}Manage users{% endif %}</h1>
+</div></div>
+{% if renewed or config_url %}
+  <section class="panel form result">
+    {% if renewed %}<p><b>{{ renewed.username }}</b> now expires at <time>{{ renewed.expires_at }}</time>.</p>
+    {% else %}<p>Access expires at <time>{{ expires_at }}</time>.</p>
+      <h2>Profile config URL</h2><code>{{ config_url }}</code><a class="button primary" href="{{ import_url }}">Open profile import</a>
     {% endif %}
-  </body>
-</html>
+    <div class="toolbar"><a class="button" href="/ssm/server/v1/users">Back to overview</a><a class="button" href="/ssm/form">Manage another user</a></div>
+  </section>
+{% else %}
+  <div class="two-up">
+    <form class="panel form" method="post" action="/ssm/create">
+      <h2>Create user</h2><label>Username<input name="username" required maxlength="32" pattern="{{ pattern[1:-1]|replace('_-', '_\\-') }}"></label>
+      <label>Months after the 3-day trial<input type="number" name="months" min="0" max="6" value="0" required></label>
+      <button class="primary">Create user</button>
+    </form>
+    <form class="panel form" id="renew" method="post" action="/ssm/renew">
+      <h2>Renew user</h2><label>Username<input name="username" required maxlength="32" pattern="{{ pattern[1:-1]|replace('_-', '_\\-') }}"></label>
+      <label>Renewal months<input type="number" name="months" min="1" max="6" value="1" required></label>
+      <button>Renew user</button>
+    </form>
+  </div>
+{% endif %}
+{% endblock %}
