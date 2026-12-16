@@ -48,6 +48,12 @@ K_PATTERN = re.compile(r"^[A-Za-z0-9+/]{20}==$")
 SS_METHOD = "2022-blake3-aes-128-gcm"
 
 
+def profile_url(host: str, path: str, username: str, psk: str) -> str:
+    # Preserve the familiar == padding, but escape + in imported PSKs.
+    query = urllib.parse.urlencode({"j": username, "k": psk}, safe="=")
+    return f"https://{host}{path}?{query}"
+
+
 def ssm_key(k: str) -> str:
     """The SS-2022 user key for a `k` (#24): drop `==`, append the first 4 characters.
     24 base64 characters, 18 bytes; sing-box hashes keys longer than 16 bytes down to 16.

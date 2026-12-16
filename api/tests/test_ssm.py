@@ -3,6 +3,8 @@ import json
 import os
 import subprocess
 import sys
+from html import unescape
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -138,6 +140,46 @@ def test_stats_json(client, monkeypatch):
     }]}
     r = client.get("/ssm/server/v1/users", headers=HTML)
     assert r.headers["content-type"].startswith("text/html")
+
+
+def test_dashboard_import_links_use_stored_psks(client, frozen):
+    store.update("alice", admin=True)
+    _add_entry(client, "old", expires_at="2026-01-01T00:00:00+00:00")
+    _add_entry(client, "bob", disabled=True)
+    client.ssm.stats_rows = [{"username": "alice"}, {"username": "live-only", "uPSK": "live-key"}]
+    response = client.get("/ssm/server/v1/users", headers=HTML)
+    assert response.headers["cache-control"] == "no-store"
+    html = response.text
+    for name in ("alice", "old", "bob"):
+        psk = name[0] * 20 + "=="
+        assert f'data-import-url="https://vpn.example/i?j={name}&amp;k={psk}"' in html
+        assert f"<summary>View PSK</summary><code>{psk}</code>" in html
+    assert ssm_key("a" * 20 + "==") not in html
+    assert "live-key" not in html
+    assert 'disabled title="No stored user record"' in html
+    assert html.count("data-import-url=") == 3
+
+
+def test_dashboard_import_link_preserves_base64_characters(client, monkeypatch):
+    from app import main
+
+    monkeypatch.setattr(main, "APP_HOST", "vpn.example")
+    psk = "+/" * 10 + "=="
+    store.update("alice", password=psk)
+    html = client.get("/ssm/server/v1/users", headers=HTML).text
+    link = unescape(html.split('data-import-url="')[1].split('"')[0])
+    page = client.get(link)
+    deep_link = unescape(page.text.split('href="')[1].split('"')[0])
+    config = urlsplit(parse_qs(urlsplit(deep_link).query)["url"][0])
+    assert (config.scheme, config.netloc, config.path) == ("https", "vpn.example", "/c")
+    assert parse_qs(config.query) == {"j": ["alice"], "k": [psk]}
+
+
+def test_dashboard_does_not_copy_without_public_host(client, monkeypatch):
+    monkeypatch.setattr(ssm, "APP_HOST", "")
+    html = client.get("/ssm/server/v1/users", headers=HTML).text
+    assert 'disabled title="Public host unavailable"' in html
+    assert "data-import-url=" not in html
 
 
 @pytest.mark.parametrize("kind", ["regular", "admin", "ssm-only"])

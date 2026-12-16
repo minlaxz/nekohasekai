@@ -8,5 +8,5 @@ The admin console uses the Overview layout selected from the dashboard prototype
 | Typography | Use the locally hosted DM Sans for headings and controls. Use monospace for chart scales, timestamps and keys. |
 | Accent | Use terracotta for the total traffic card and sign-in header. Download and upload use separate, labeled colors. |
 | Status | Pair each colored dot with a text label. Show both conditions on a user who is disabled and expired. Count that user once under Disabled in the access breakdown. |
-| Actions | Use one dark primary action per form. Place account actions inside the expanded user record. Confirm resets and deletion. |
+| Actions | Use one dark primary action per form. Keep **Copy import link** beside the username so copying leaves the row open or closed as it was. Place account changes inside the expanded user record. Confirm resets and deletion. |
 | Small screens | Stack panels, keep labels beside each user's values and allow the chart to scroll within its panel. Keep controls reachable by keyboard and show focus on interactive elements. |

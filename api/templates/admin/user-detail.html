@@ -1,7 +1,7 @@
 {% macro username() %}<input type="hidden" name="username" value="{{ user.username }}">{% endmacro %}
 <p><b>Sessions</b> &nbsp; {{ user.tcpSessions or 0 }} TCP &middot; {{ user.udpSessions or 0 }} UDP</p>
-<details><summary>View PSK</summary><code>{{ user.uPSK or "—" }}</code></details>
 {% if entry %}
+  <details><summary>View PSK</summary><code>{{ entry.password }}</code></details>
   <div class="record-forms">
     <form method="post" action="/ssm/expiry">{{ username() }}
       <label>Expiry (UTC)<input type="datetime-local" name="expires_at" value="{{ user.expires_at|utc_input }}"></label>
