@@ -58,6 +58,8 @@
 .record-forms { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: var(--gap); }
 .record-forms form { display: grid; align-content: start; gap: 8px; }
 .record-forms button { justify-self: start; }
+.key-field { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 5px 8px; }
+.key-field label { grid-column: 1/-1; }
 @media(max-width: 720px) {
   .metrics { grid-template-columns: 1fr 1fr; }
   .metric:first-child { grid-column: 1/-1; }

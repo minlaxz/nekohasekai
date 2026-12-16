@@ -1,4 +1,11 @@
 {% macro username() %}<input type="hidden" name="username" value="{{ user.username }}">{% endmacro %}
+{% macro key_field(name, label, value, field_id) %}
+  <div class="key-field">
+    <label for="{{ field_id }}">{{ label }}</label>
+    <input type="password" autocomplete="off" name="{{ name }}" id="{{ field_id }}" value="{{ value or '' }}" spellcheck="false" autocapitalize="off">
+    <button type="button" data-key-label="{{ label }}" aria-controls="{{ field_id }}">Show {{ label }}</button>
+  </div>
+{% endmacro %}
 <p><b>Sessions</b> &nbsp; {{ user.tcpSessions or 0 }} TCP &middot; {{ user.udpSessions or 0 }} UDP</p>
 {% if entry %}
   <details><summary>View PSK</summary><code>{{ entry.password }}</code></details>
@@ -8,11 +15,11 @@
       <small>Leave empty to never expire.</small><button>Set expiry</button>
     </form>
     <form method="post" action="/ssm/mesh">{{ username() }}
-      <label>Mesh key<input type="password" autocomplete="off" name="ts_auth_key" value="{{ entry.ts_auth_key or '' }}"></label>
+      {{ key_field('ts_auth_key', 'Mesh key', entry.ts_auth_key, 'mesh-key-' ~ loop.index) }}
       <button>Set Mesh key</button>
     </form>
     <form method="post" action="/ssm/warp">{{ username() }}
-      <label>WARP key<input type="password" autocomplete="off" name="warp_key" value="{{ entry.warp_key or '' }}"></label>
+      {{ key_field('warp_key', 'WARP key', entry.warp_key, 'warp-key-' ~ loop.index) }}
       <label>WARP IPv6/128<input name="warp_ipv6" value="{{ entry.warp_ipv6 or '' }}"></label>
       <button>Set WARP key</button>
     </form>
