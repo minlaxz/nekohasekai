@@ -8,6 +8,10 @@ Every admin route (create, renew, Expiry, Mesh key, WARP key, disable, enable, d
 - Raw profile: `https://<APP_HOST>/c?j=<name>&k=<password>`
 - Help page for end users: `https://<APP_HOST>/help?j=<name>&k=<password>`
 
+In **Managed users**, select **Copy import link** beside a username. A checkmark confirms the copy. If the browser blocks clipboard access, a prompt lets you copy the link manually. Share it only with that user because it contains their PSK.
+
+The button works for expired and disabled users, who can fetch their profile once access resumes. Copying requires a stored User record and a configured `APP_HOST`.
+
 ## Password, Expiry, Disabled
 
 Passwords must be unique per user; a shared one makes sing-box treat the entries as one user.

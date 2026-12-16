@@ -4,6 +4,7 @@ from typing import Annotated, Any, Dict, List, Optional
 
 from app import lifecycle, store, usage
 from app.auth import require_admin, same_origin
+from app.utils import profile_url
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.requests import Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -175,6 +176,9 @@ async def proxy_server_users(request: Request):
         if u["name"] not in seen and (html or lifecycle.is_out(u, now))
     ]
     if html:
+        for name, entry in by_name.items():
+            if APP_HOST and entry["password"]:
+                entry["import_url"] = profile_url(APP_HOST, "/i", name, entry["password"])
         return templates.TemplateResponse(
             request, "users.html",
             {"users": stats, "entries": by_name, "counter_names": seen, "overview": overview(stats), "as_of": now},
@@ -266,8 +270,8 @@ async def get_form(request: Request):
 async def create_user(request: Request, username: Username, months: Months = 0):
     entry = await lifecycle.create(username, months)
     psk, expires_at = entry["password"], entry["expires_at"]
-    import_url = f"https://{APP_HOST}/i?j={username}&k={psk}"
-    config_url = f"https://{APP_HOST}/c?j={username}&k={psk}"
+    import_url = profile_url(APP_HOST, "/i", username, psk)
+    config_url = profile_url(APP_HOST, "/c", username, psk)
     if wants_html(request):
         return templates.TemplateResponse(
             request,

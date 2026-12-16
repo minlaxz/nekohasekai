@@ -19,7 +19,7 @@ from fastapi.templating import Jinja2Templates
 from . import auth, lifecycle
 from .routes.ssm import router as ssm_router
 from .ssm_api import SsmUnavailable
-from .utils import build_profile, load_template, user_entry, verify_user
+from .utils import build_profile, load_template, profile_url, user_entry, verify_user
 
 scheduler: AsyncIOScheduler = AsyncIOScheduler()
 
@@ -279,8 +279,8 @@ def read_config(
     description="Wraps the `/c` URL for `j`/`k` in a `sing-box://import-remote-profile` link. Unknown params (e.g. `p`/`v` from old links) are ignored.",
 )
 def read_user(request: Request, j: str = "", k: str = ""):
-    url = "https://" + APP_HOST + f"/c?j={j}&k={k}"
-    encoded_url = f"sing-box://import-remote-profile?url={urllib.parse.quote(url)}#{j}"
+    url = profile_url(APP_HOST, "/c", j, k)
+    encoded_url = f"sing-box://import-remote-profile?url={urllib.parse.quote(url)}#{urllib.parse.quote(j)}"
     return templates.TemplateResponse(
         request, "render.html", {"j": j, "k": k, "encoded_url": encoded_url}
     )

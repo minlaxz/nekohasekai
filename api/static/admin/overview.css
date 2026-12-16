@@ -40,6 +40,13 @@
 .user > summary { font-weight: 400; font-size: 13px; }
 .user > summary:hover, .user[open] > summary { background: var(--paper); }
 .identity { display: flex; align-items: center; gap: 10px; overflow-wrap: anywhere; }
+.copy-link { flex: none; width: 32px; height: 32px; padding: 0; color: var(--muted); }
+.copy-link:hover:enabled { color: var(--accent); border-color: currentColor; }
+.copy-link:disabled { opacity: .45; cursor: not-allowed; }
+.copy-link svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.copy-link .check, .copy-link.copied g { display: none; }
+.copy-link.copied .check { display: inline; stroke: var(--active); stroke-width: 3; }
+.copy-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .avatar { width: 31px; height: 31px; border-radius: 8px; display: grid; place-items: center; flex: none; font: 12px var(--mono); }
 .tone-0 { background: #dfe7cd; } .tone-1 { background: #f5dbc9; } .tone-2 { background: #e0e1f1; } .tone-3 { background: #d8e5e9; }
 .statuses { display: flex; flex-wrap: wrap; gap: 4px; }

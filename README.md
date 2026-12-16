@@ -14,7 +14,7 @@ The repository name comes from the author of sing-box. Please consider supportin
 | `docker-compose.yaml` | Runs both, optionally behind Caddy | |
 | `CONTEXT.md` | Glossary of domain terms | |
 
-Images are built by GitHub Actions on push to `master`.
+GitHub Actions builds development images on relevant pushes to `dev` and release images on relevant pushes to `master`.
 
 ## How it works
 
@@ -97,6 +97,15 @@ cd api && uv run --with 'fastapi[standard]' --with httpx --with apscheduler --wi
 ```
 
 Validate a config inside the image: `sing-box check -C /sing-box/server`.
+
+### Pull request flows
+
+Choose the flow by the scope of the change. Both flows release through a pull request (PR) from `dev` to `master`, the repository’s default branch.
+
+1. **Large changes** such as a dashboard redesign or a database migration need a separate review before they reach `dev`. Create a `feat/<name>` branch from `dev`, commit and push the changes, then open and merge a PR from `feat/<name>` to `dev`. Next, open and merge a PR from `dev` to `master`.
+2. **Small changes** such as adding a copy button to an existing user row can go straight to `dev`. Commit and push the changes to `dev`, then open and merge a PR from `dev` to `master`.
+
+The release PR includes everything on `dev` that has yet to reach `master`. Check the full diff before merging.
 
 ## VPS tuning
 

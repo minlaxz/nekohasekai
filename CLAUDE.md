@@ -4,6 +4,10 @@
 
 Issues are tracked as GitHub Issues on `minlaxz/nekohasekai` via the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
+### Pull requests
+
+Follow the [pull request flows](README.md#pull-request-flows) for large and small changes.
+
 ### Triage labels
 
 Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.

@@ -49,6 +49,7 @@ Single bounded context. Glossary of domain terms as used in this repo. Mechanics
 
 - **Profile config** — the full sing-box client config `/c` returns for one user, built from the Client template plus per-user values.
 - **Profile import** — the `/i` page that wraps a Profile config URL in a `sing-box://import-remote-profile` link.
+- **Import link** — a personal link to **Profile import** that contains the **Managed user**'s name and **PSK**. Anyone with the link can fetch the **Profile config** while the user has access.
 - **Help page** — the `/help` page listing every Profile config query param and its default. Visible only with a valid `j`/`k`.
 - **User rule set** — a rule-set file the user hosts and passes by URL (`r4`); its domains are proxied in Partial mode.
 - **User IP list** — single IPv4 addresses the user passes (`rr.ip_cidr`), proxied in Partial mode. Earlier route rules still win: an address in Myanmar stays direct.

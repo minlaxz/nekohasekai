@@ -8,7 +8,7 @@
 <body>
     <h3> Information </h3>
     <pre>Username: {{ j }}</pre>
-    <a href={{ encoded_url }}>Click to import your VPN profile</a>
+    <a href="{{ encoded_url }}">Click to import your VPN profile</a>
     <p><a href="/help?j={{ j|urlencode }}&k={{ k|urlencode }}">Help: config options</a></p>
 </body>
 </html>

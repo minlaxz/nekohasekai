@@ -52,7 +52,17 @@
       {% set entry = entries.get(user.username) %}
       <details class="user" id="user-{{ loop.index }}">
         <summary class="user-grid">
-          <span class="identity"><i class="avatar tone-{{ loop.index0 % 4 }}">{{ user.username[:2]|upper }}</i><b>{{ user.username }}</b></span>
+          <span class="identity">
+            <i class="avatar tone-{{ loop.index0 % 4 }}">{{ user.username[:2]|upper }}</i><b>{{ user.username }}</b>
+            <button type="button" class="copy-link" aria-label="Copy import link for {{ user.username }}"
+              {% if entry and entry.import_url %}title="Copy import link" data-import-url="{{ entry.import_url }}"
+              {% else %}disabled title="{{ 'Public host unavailable' if entry else 'No stored user record' }}"{% endif %}>
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <g><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></g>
+                <path class="check" d="m4 12 5 5L20 6"/>
+              </svg>
+            </button>
+          </span>
           <span class="statuses">
             {% for state, enabled in [('Active', not user.disabled and not user.expired), ('Expired', user.expired), ('Disabled', user.disabled)] if enabled %}
               <span class="pill {{ state|lower }}"><i class="dot"></i>{{ state }}</span>
@@ -68,6 +78,7 @@
     {% endfor %}
   {% else %}<p class="empty">No managed users yet. Create a user or import a CSV to get started.</p>{% endif %}
 </section>
+<span class="copy-status" role="status"></span>
 <script>
   function openLinkedUser() {
     const record = document.getElementById(location.hash.slice(1));
@@ -77,6 +88,26 @@
   document.querySelectorAll(".bar").forEach(link => link.addEventListener("click", () => {
     document.getElementById(link.hash.slice(1)).open = true;
   }));
+  const copyStatus = document.querySelector(".copy-status");
+  document.querySelectorAll("[data-import-url]").forEach(button => {
+    let reset;
+    button.addEventListener("click", async event => {
+      event.preventDefault();
+      clearTimeout(reset);
+      button.classList.remove("copied");
+      copyStatus.textContent = "";
+      const url = button.dataset.importUrl;
+      try {
+        await navigator.clipboard.writeText(url);
+      } catch {
+        window.prompt("Clipboard unavailable. Copy this private import link manually.", url);
+        return;
+      }
+      button.classList.add("copied");
+      copyStatus.textContent = "Import link copied";
+      reset = setTimeout(() => button.classList.remove("copied"), 2000);
+    });
+  });
   openLinkedUser();
 </script>
 {% endblock %}
