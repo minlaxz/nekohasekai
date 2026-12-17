@@ -3,7 +3,13 @@
   <div class="key-field">
     <label for="{{ field_id }}">{{ label }}</label>
     <input type="password" autocomplete="off" name="{{ name }}" id="{{ field_id }}" value="{{ value or '' }}" spellcheck="false" autocapitalize="off">
-    <button type="button" data-key-label="{{ label }}" aria-controls="{{ field_id }}">Show {{ label }}</button>
+    <button type="button" class="key-toggle" data-key-label="{{ label }}" aria-controls="{{ field_id }}"
+            aria-label="Show {{ label }}" title="Show {{ label }}">
+      <svg aria-hidden="true" viewBox="0 0 24 24">
+        <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/>
+        <circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3l18 18"/>
+      </svg>
+    </button>
   </div>
 {% endmacro %}
 <p><b>Sessions</b> &nbsp; {{ user.tcpSessions or 0 }} TCP &middot; {{ user.udpSessions or 0 }} UDP</p>
@@ -20,7 +26,10 @@
     </form>
     <form method="post" action="/ssm/warp">{{ username() }}
       {{ key_field('warp_key', 'WARP key', entry.warp_key, 'warp-key-' ~ loop.index) }}
-      <label>WARP IPv6/128<input name="warp_ipv6" value="{{ entry.warp_ipv6 or '' }}"></label>
+      <label>WARP IPv6/128
+        <input name="warp_ipv6" value="{{ entry.warp_ipv6 or '' }}" spellcheck="false" aria-describedby="warp-error-{{ loop.index }}">
+      </label>
+      <small class="error" id="warp-error-{{ loop.index }}" role="alert"></small>
       <button>Set WARP key</button>
     </form>
   </div>
@@ -31,12 +40,19 @@
       {{ username() }}<button>Reset usage</button>
     </form>
   {% endif %}
-  {% if not (entry and entry.admin) %}
-    {% if entry %}
+  {% if entry %}
+    {% if entry.admin or not user.disabled %}
+      <form method="post" action="/ssm/admin">
+        {{ username() }}<button name="admin" value="{{ 'false' if entry.admin else 'true' }}">{{ "Remove admin" if entry.admin else "Make admin" }}</button>
+      </form>
+    {% endif %}
+    {% if user.disabled or not entry.admin %}
       <form method="post" action="/ssm/{{ 'enable' if user.disabled else 'disable' }}">
         {{ username() }}<button>{{ "Enable" if user.disabled else "Disable" }} user</button>
       </form>
     {% endif %}
+  {% endif %}
+  {% if not (entry and entry.admin) %}
     <form method="post" action="/ssm/delete" onsubmit='return confirm({{ ("Delete " ~ user.username ~ "? The PSK is gone for good.") | tojson }})'>
       {{ username() }}<button class="danger">Delete user</button>
     </form>

@@ -28,9 +28,8 @@ def _next_boot(offset: int) -> str:
         return ""
 
 
-def save_reset(row: dict, boot_offset: int) -> None:
-    name = row["username"]
-    up, down = row["uplinkBytes"], row["downlinkBytes"]
+def save_resets(rows: list[dict], boot_offset: int) -> None:
+    """Pair one stats snapshot with one checkpoint and commit all baselines together."""
     try:
         snapshot = SSM_CACHE.read_bytes()
         cache = json.loads(snapshot)["endpoints"]["/"]
@@ -40,20 +39,26 @@ def save_reset(row: dict, boot_offset: int) -> None:
         raise ssm_api.SsmUnavailable("Cannot read the ssm-api traffic checkpoint") from exc
     if boot_log_size() != boot_offset:
         raise ssm_api.SsmUnavailable("sing-box restarted during reset; retry")
-    cached_up = min(up, cache.get("user_uplink", {}).get(name, 0))
-    cached_down = min(down, cache.get("user_downlink", {}).get(name, 0))
-    pending = (up, down) != (cached_up, cached_down)
-    store.save_usage_baseline(store.UsageBaseline(
-        name=name, uplink=up, downlink=down,
-        cached_uplink=cached_up, cached_downlink=cached_down,
-        checkpoint=hashlib.sha256(snapshot).hexdigest() if pending else None, boot_offset=boot_offset,
-    ))
+    checkpoint = hashlib.sha256(snapshot).hexdigest()
+    baselines = []
+    for row in rows:
+        name = row["username"]
+        up, down = row.get("uplinkBytes", 0), row.get("downlinkBytes", 0)
+        cached_up = min(up, cache.get("user_uplink", {}).get(name, 0))
+        cached_down = min(down, cache.get("user_downlink", {}).get(name, 0))
+        pending = (up, down) != (cached_up, cached_down)
+        baselines.append(store.UsageBaseline(
+            name=name, uplink=up, downlink=down,
+            cached_uplink=cached_up, cached_downlink=cached_down,
+            checkpoint=checkpoint if pending else None, boot_offset=boot_offset,
+        ))
+    store.save_usage_baselines(baselines)
 
 
 def _adjust(row: dict, baseline: store.UsageBaseline | None) -> dict:
     if baseline is None:
         return row
-    up, down = row["uplinkBytes"], row["downlinkBytes"]
+    up, down = row.get("uplinkBytes", 0), row.get("downlinkBytes", 0)
     restored = _next_boot(baseline.boot_offset) if baseline.checkpoint else ""
     rewind = up < baseline.uplink or down < baseline.downlink
     if rewind or (restored and restored == baseline.checkpoint):
@@ -62,7 +67,7 @@ def _adjust(row: dict, baseline: store.UsageBaseline | None) -> dict:
         baseline.downlink = min(down, baseline.cached_downlink)
     if rewind or restored:
         baseline.checkpoint = None
-        store.save_usage_baseline(baseline)
+        store.save_usage_baselines([baseline])
     return {**row, "uplinkBytes": up - baseline.uplink, "downlinkBytes": down - baseline.downlink}
 
 

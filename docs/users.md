@@ -2,15 +2,23 @@
 
 Each user is a User record in the API's store: `name`, `password` (the PSK), `admin`, and optional Expiry, Disabled flag, Mesh key and WARP key. The store is `./data/users.db` on the host; back it up with `cp` or with User export.
 
-Every admin route (create, renew, Expiry, Mesh key, WARP key, disable, enable, delete, User export, User import, Reset usage, stats) is in [api.md](api.md). Sign in at `/ssm/server/v1/users` with `APP_ADMIN_USER` and `APP_ADMIN_PASSWORD`. API clients use those same credentials with HTTP Basic. Every change made through the dashboard or `/ssm/*` takes effect immediately. No restart needed.
+Every admin route (create, renew, Expiry, Mesh key, WARP key, Admin flag, disable, enable, delete, User export, User import, Reset usage, Reset all usage, stats) is in [api.md](api.md). Sign in at `/ssm/server/v1/users` with `APP_ADMIN_USER` and `APP_ADMIN_PASSWORD`. API clients use those same credentials with HTTP Basic. Every change made through the dashboard or `/ssm/*` takes effect immediately. No restart needed.
 
 - Import link: `https://<APP_HOST>/i?j=<name>&k=<password>`
 - Raw profile: `https://<APP_HOST>/c?j=<name>&k=<password>`
 - Help page for end users: `https://<APP_HOST>/help?j=<name>&k=<password>`
 
-In **Managed users**, select **Copy import link** beside a username. A checkmark confirms the copy. If the browser blocks clipboard access, a prompt lets you copy the link manually. Share it only with that user because it contains their PSK.
+In **Managed users**, select **Copy import link** at the right end of the user’s row. A checkmark confirms the copy. If the browser blocks clipboard access, a prompt lets you copy the link manually. Share it only with that user because it contains their PSK.
 
 The button works for expired and disabled users, who can fetch their profile once access resumes. Copying requires a stored User record and a configured `APP_HOST`.
+
+## Admin flag
+
+Expand a user and choose **Make admin** or **Remove admin**. The **Admin** badge marks users who receive Full mode on their next profile fetch. They cannot be disabled or deleted while the flag is set. Enable a disabled user before making them an admin. Dashboard sign-in always uses the separate Admin credential, even if no user has the Admin flag.
+
+## Reset usage
+
+Choose **Reset usage** in one user’s row or **Reset all usage** beside **Renew user**. Confirm to start a fresh upload and download count for the dashboard and quota. The bulk action includes all live users with counters, including admins and users awaiting import. It skips disabled and expired users. Connections stay open, and the next bytes transferred count toward the new allowance. Expiry stays the same.
 
 ## Password, Expiry, Disabled
 
@@ -19,6 +27,8 @@ Passwords must be unique per user; a shared one makes sing-box treat the entries
 Expiry (`expires_at`, ISO 8601, no zone = UTC): past it the user is removed from ssm-api within a minute and can no longer connect or fetch a profile; the record, name and password stay. No Expiry means never. Created users get the months chosen at create plus a 3-day Trial period; `/ssm/renew` pushes it forward.
 
 Disabled: the user is kept out of ssm-api like an expired one, whatever the Expiry; `/ssm/enable` clears it.
+
+Use the eye icon inside a Mesh or WARP key field to reveal or hide just that key.
 
 ## Mesh key
 
@@ -36,7 +46,7 @@ A user with a Mesh key gets the `ts-ep` tailscale endpoint (hostname = username,
 
 A user with a WARP key who fetches with a WARP rule set (`r6`) gets the `warp-ep` WireGuard endpoint (dialed through `shadowsocks-uot`, since WireGuard and Cloudflare are blocked locally). DNS answers AAAA queries empty except for the WARP domains listed in that rule set (same format and hosts as `r4`, e.g. `ip6only.me`, `test-ipv6.com`), whose DNS rule sits before the AAAA block (AAAA included); every IPv6 connection (`ip_version: 6`) and all traffic to those domains go to `warp-ep`. Without `r6` or without a key, no endpoint and none of these rules.
 
-Set, change or clear it by expanding the user on the dashboard, or with `POST /ssm/warp`; both or neither. The user's next `/c` fetch uses it.
+Set both fields or clear both in the dashboard or through `POST /ssm/warp`. Enter a bare IPv6 address or include `/128`. The dashboard shows format errors under the field. The server checks the address again and stores it with `/128`. The user's next `/c` fetch uses it.
 
 ## Profile DNS
 

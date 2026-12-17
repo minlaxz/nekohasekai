@@ -128,9 +128,22 @@ async def reset_usage(username: str) -> None:
         rows = await ssm_api.client.stats()
         for row in rows:
             if row["username"] == username:
-                usage.save_reset(row, boot_offset)
+                usage.save_resets([row], boot_offset)
                 return
         raise UserNotFound(username)
+
+
+async def reset_all_usage() -> int:
+    """Reset everyone eligible for the individual action, including live users awaiting import."""
+    async with usage.counter_lock:
+        boot_offset = usage.boot_log_size()
+        rows = await ssm_api.client.stats()
+        at = now()
+        excluded = {u["name"] for u in store.records() if is_out(u, at)}
+        live = [row for row in rows if row["username"] not in excluded]
+        if live:
+            usage.save_resets(live, boot_offset)
+        return len(live)
 
 
 async def create(username: str, months: int) -> Dict[str, Any]:
@@ -207,14 +220,21 @@ async def set_expiry(username: str, value: str) -> Dict[str, Any]:
         return await _set_access(_get(username), now(), expires_at=expires_at)
 
 
+async def set_admin(username: str, admin: bool) -> Dict[str, Any]:
+    """Serialize with disable and delete so their protection checks stay valid."""
+    async with usage.counter_lock:
+        if admin and _get(username)["disabled"]:
+            raise InvalidField("admin", "enable the user before making them an admin")
+        return _update(username, admin=admin)
+
 
 async def disable(username: str) -> Dict[str, Any]:
     """Out of ssm-api until enabled; the User record, PSK and Expiry are kept."""
-    if _get(username).get("admin"):
-        raise AdminEntry(username)
-    entry = _update(username, disabled=True)
-    await reconcile()
-    return entry
+    async with usage.counter_lock:
+        previous = _get(username)
+        if previous["admin"]:
+            raise AdminEntry(username)
+        return await _set_access(previous, now(), disabled=True)
 
 
 async def enable(username: str) -> Dict[str, Any]:
@@ -310,12 +330,16 @@ def _parse_row(row: Dict[str, str]) -> Dict[str, Any]:
         warp_key, warp_ipv6 = parse_warp_key(row["warp_key"], row["warp_ipv6"])
     except InvalidField as exc:
         raise ValueError(f"bad {exc.field}: {exc.msg}") from None
+    admin = _parse_bool(row["admin"], "admin")
+    disabled = _parse_bool(row["disabled"], "disabled")
+    if admin and disabled:
+        raise ValueError("an admin cannot be disabled")
     return {
         "name": row["name"],
         "password": row["password"],
-        "admin": _parse_bool(row["admin"], "admin"),
+        "admin": admin,
         "expires_at": expires_at,
-        "disabled": _parse_bool(row["disabled"], "disabled"),
+        "disabled": disabled,
         "ts_auth_key": row["ts_auth_key"] or None,
         "warp_key": warp_key,
         "warp_ipv6": warp_ipv6,
