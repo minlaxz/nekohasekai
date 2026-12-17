@@ -31,6 +31,7 @@ Single bounded context. Glossary of domain terms as used in this repo. Mechanics
 - **User import** — the admin adding User records from CSV. Add-only and all-or-nothing (`docs/api.md`).
 - **User export** — the admin downloading every User record as CSV in the User import shape. Holds every secret in plain text; treat it like `.env`.
 - **Admin credential** — the single username/password pair that gates every admin route. Unset means the admin surface is closed, not open.
+- **Admin flag** — a setting on a **User record** that gives the **Managed user** Full mode in their next **Profile config** and protects them from being disabled or deleted. Dashboard access still requires the **Admin credential**.
 - **PSK** — the user's Shadowsocks password (`k`): 20 base64 characters plus `==`. Must be unique: SS-2022 identifies a user by key, so two Managed users with one PSK are one user to sing-box (last name wins, stats merge, Expiry on one does nothing).
 - **SSM key** — the SS-2022 user key ssm-api holds, derived from the PSK by the API, never stored (ADR 0002).
 - **Client key** — the 16-byte key a Profile config carries, derived from the SSM key; written as `<Server PSK>:<Client key>` (ADR 0002).
@@ -38,6 +39,7 @@ Single bounded context. Glossary of domain terms as used in this repo. Mechanics
 - **Quota** — the traffic allowance in bytes. Each Managed user has the same allowance and uses it independently.
 - **Usage** — the sum of one Managed user's uploaded and downloaded bytes since counting began or their most recent reset.
 - **Reset usage** — the administrator starts a fresh count of uploaded and downloaded bytes for one Managed user with live traffic counters, including a user marked as admin. Existing connections stay open and their subsequent traffic counts toward the fresh allowance.
+- **Reset all usage** — a single **Reset usage** for everyone with live counters, including admins and users awaiting **User import**. **Disabled users** and **Expired users** are excluded.
 - **Trial period** — the 3 days added on top of the months chosen at create. 0 months means Trial period only.
 - **Renewal** — pushing Expiry forward by whole months, with no Trial period. Does not enable a Disabled user.
 - **Expired user** — a Managed user past Expiry: out of ssm-api, cannot connect, `/c` refuses them. User record and PSK are kept, so Renewal brings them back with no re-import. Expiry gates Shadowsocks only: a Mesh key stays valid.
@@ -55,5 +57,5 @@ Single bounded context. Glossary of domain terms as used in this repo. Mechanics
 - **User IP list** — single IPv4 addresses the user passes (`rr.ip_cidr`), proxied in Partial mode. Earlier route rules still win: an address in Myanmar stays direct.
 - **Mesh** — the headscale tailnet users' devices join. A separate deployment; the VPS is not in the Mesh path.
 - **Mesh key** — a per-user headscale pre-auth key. Optional: with one, the Profile config joins the Mesh; without one, no Mesh sections (`docs/users.md`).
-- **WARP key** — a per-user Cloudflare WARP private key plus its IPv6 address, both or neither. Optional (`docs/users.md`).
+- **WARP key** — an optional pair consisting of a Cloudflare WARP private key and the account's single IPv6 address. The address can be written bare or with `/128` (`docs/users.md`).
 - **WARP rule set** — a rule-set file passed by URL (`r6`) listing WARP domains. Turns WARP on only for a user with a WARP key; otherwise ignored.

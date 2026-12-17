@@ -67,9 +67,10 @@ def usage_baselines() -> Dict[str, UsageBaseline]:
         return {b.name: b for b in s.exec(select(UsageBaseline))}
 
 
-def save_usage_baseline(baseline: UsageBaseline) -> None:
+def save_usage_baselines(baselines: list[UsageBaseline]) -> None:
     with _session() as s:
-        s.merge(baseline)
+        for baseline in baselines:
+            s.merge(baseline)
         s.commit()
 
 

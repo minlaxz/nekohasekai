@@ -442,6 +442,7 @@ def test_import_adds_every_row_and_live_ones_reach_ssm_api(ssm, frozen):
         ([HEADER, BOB.replace("b" * 20, "b" * 19)], "row 2: bad PSK"),
         ([HEADER, BOB.replace(",,false", ",tomorrow,false")], "row 2: bad Expiry 'tomorrow'"),
         ([HEADER, BOB.replace("false", "yes", 1)], "row 2: bad admin 'yes', use true or false"),
+        ([HEADER, BOB, f"carol,{'c' * 20}==,true,,true,,,"], "row 3: an admin cannot be disabled"),
         ([HEADER, f"bob,{'b' * 20}==,false,,maybe,,,"], "row 2: bad disabled 'maybe', use true or false"),
         ([HEADER, BOB, BOB.replace("bob,", "bobby,")], "row 3: PSK repeats row 2"),
         ([HEADER, BOB, BOB.replace("b" * 20, "c" * 20)], "row 3: name 'bob' repeats row 2"),

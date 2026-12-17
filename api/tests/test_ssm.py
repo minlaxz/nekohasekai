@@ -221,6 +221,57 @@ def test_reset_usage(client, monkeypatch, kind):
     assert client.get("/help", params=params).status_code == 200
 
 
+def test_reset_all_usage_includes_admins_and_live_users_awaiting_import(client, frozen):
+    _add_entry(client, "root", admin=True)
+    _add_entry(client, "old", expires_at="2026-01-01T00:00:00+00:00")
+    _add_entry(client, "bob", disabled=True)
+    _add_entry(client, "waiting")
+    alice = client.ssm.users["alice"]
+    alice.update(uplinkBytes=20, downlinkBytes=30, tcpSessions=2)
+    client.ssm.stats_rows = [
+        alice, {"username": "root", "uplinkBytes": 25}, {"username": "live", "downlinkBytes": 10},
+        {"username": "old", "downlinkBytes": 50}, {"username": "bob", "downlinkBytes": 15},
+    ]
+    before = store.records()
+    action = "/ssm/reset-all-usage"
+    page = client.get("/ssm/server/v1/users", headers=HTML).text
+    assert page.index("Renew user") < page.index("Reset all usage") < page.index("Import or export CSV")
+    assert "confirm('Reset upload and download usage for all live users" in page
+    assert client.post(action, headers=JSON).json() == {"reset": 3}
+    assert set(store.usage_baselines()) == {"alice", "root", "live"}
+    assert store.records() == before
+    alice["uplinkBytes"] += 3
+    rows = {r["username"]: r for r in client.get("/ssm/server/v1/users", headers=JSON).json()["users"]}
+    assert rows["alice"]["tcpSessions"] == 2
+    assert (rows["alice"]["uplinkBytes"], rows["alice"]["downlinkBytes"]) == (3, 0)
+    assert rows["root"]["uplinkBytes"] == rows["live"]["downlinkBytes"] == 0
+    assert rows["old"]["downlinkBytes"] == 50 and rows["bob"]["downlinkBytes"] == 15
+    response = client.post(action, headers=HTML, follow_redirects=False)
+    assert response.status_code == 303 and response.headers["location"] == "/ssm/server/v1/users"
+    assert store.usage_baseline("alice").uplink == 23
+
+
+def test_reset_all_usage_empty_and_unavailable(client):
+    assert client.post("/ssm/reset-all-usage", headers=JSON).json() == {"reset": 0}
+    client.ssm.down = True
+    assert client.post("/ssm/reset-all-usage", headers=JSON).status_code == 502
+    assert not store.usage_baselines()
+
+
+def test_bulk_reset_rolls_back_on_write_failure(client):
+    from sqlalchemy.exc import IntegrityError
+
+    client.ssm.stats_rows = [{"username": "alice", "downlinkBytes": 5}, {"username": "bob", "uplinkBytes": 3}]
+    with store.engine.begin() as db:
+        db.exec_driver_sql("""
+            CREATE TRIGGER fail_second BEFORE INSERT ON usage_baselines WHEN NEW.name = 'bob'
+            BEGIN SELECT RAISE(ABORT, 'failed second write'); END
+        """)
+    with pytest.raises(IntegrityError, match="failed second write"):
+        client.post("/ssm/reset-all-usage", headers=JSON)
+    assert not store.usage_baselines()
+
+
 def test_reset_requires_live_user_and_new_counters_after_enable(client):
     form = {"username": "alice"}
     client.ssm.users["alice"].update(uplinkBytes=20, downlinkBytes=80)
@@ -360,6 +411,46 @@ def test_set_expiry_html_redirects_to_stats(client, frozen):
     )
     assert r.status_code == 303 and r.headers["location"] == "/ssm/server/v1/users"
     assert _entry(client, "alice")["expires_at"] == "2027-01-01T00:00:00+00:00"
+
+
+@pytest.mark.parametrize("action", ["/ssm/admin", "/ssm/reset-all-usage"])
+def test_admin_actions_require_auth_and_same_origin(client, action):
+    data = {"username": "alice", "admin": "true"} if action == "/ssm/admin" else {}
+    assert client.post(action, data=data).status_code == 401
+    assert client.post(action, data=data, headers={**HTML, "origin": "https://other.example"}).status_code == 403
+
+
+def test_admin_flag_and_protections_follow_dashboard_changes(client):
+    before = store.get("alice")
+    action = "/ssm/admin"
+    page = "/ssm/server/v1/users"
+    assert "Make admin" in client.get(page, headers=HTML).text
+    for _ in range(2):
+        response = client.post(action, data={"username": "alice", "admin": "true"}, headers=JSON)
+        assert response.json() == {"username": "alice", "admin": True}
+    assert store.get("alice") == {**before, "admin": True}
+    html = client.get(page, headers=HTML).text
+    assert '<span class="pill admin">Admin</span>' in html and "Remove admin" in html
+    for path in ("/ssm/disable", "/ssm/delete"):
+        assert path not in html
+        assert client.post(path, data={"username": "alice"}, headers=JSON).status_code == 403
+    response = client.post(action, data={"username": "alice", "admin": "false"}, headers=HTML, follow_redirects=False)
+    assert response.status_code == 303 and response.headers["location"] == page
+    assert store.get("alice") == before
+    assert client.post("/ssm/disable", data={"username": "alice"}, headers=JSON).status_code == 200
+
+
+def test_admin_flag_requires_an_enabled_record_and_explicit_state(client):
+    store.update("alice", disabled=True)
+    client.ssm.stats_rows = [{"username": "live"}]
+    html = client.get("/ssm/server/v1/users", headers=HTML).text
+    assert 'action="/ssm/admin"' not in html
+    for user, state, status in [("alice", "true", 400), ("live", "true", 404), ("alice", "unknown", 400)]:
+        assert client.post("/ssm/admin", data={"username": user, "admin": state}, headers=JSON).status_code == status
+    assert not store.get("alice")["admin"]
+    store.update("alice", admin=True)  # A disabled admin imported before the new CSV rule.
+    html = client.get("/ssm/server/v1/users", headers=HTML).text
+    assert "Enable user" in html and "Remove admin" in html
 
 
 # --- disable / enable -------------------------------------------------------
@@ -619,6 +710,8 @@ def test_stats_page_shows_prefilled_warp_form(client, monkeypatch):
     assert all("warp_key" not in r for r in json_rows)  # stats JSON unchanged
     html = client.get("/ssm/server/v1/users", headers=HTML).text
     assert 'type="password" autocomplete="off" name="warp_key"' in html
+    assert 'aria-label="Show WARP key"' in html and 'aria-label="Show Mesh key"' in html
+    assert 'aria-describedby="warp-error-1"' in html and 'id="warp-error-1" role="alert"' in html
     assert html.count('action="/ssm/warp"') == 2  # alice, bob; not stranger (no User record)
     assert f'value="{WG_KEY}"' in html and 'value="2606:4700::1/128"' in html
     assert "no stored user record" in html

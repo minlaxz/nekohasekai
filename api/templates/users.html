@@ -40,7 +40,16 @@
   </section>
 </div>
 <section class="panel directory">
-  <header class="directory-heading"><div><div class="eyebrow">Directory</div><h2>Managed users</h2></div><a class="button" href="/ssm/form#renew">Renew user</a></header>
+  <header class="directory-heading">
+    <div><div class="eyebrow">Directory</div><h2>Managed users</h2></div>
+    <div class="toolbar">
+      <a class="button" href="/ssm/form#renew">Renew user</a>
+      <form method="post" action="/ssm/reset-all-usage"
+            onsubmit="return confirm('Reset upload and download usage for all live users, including admins? This cannot be undone.')">
+        <button class="danger">Reset all usage</button>
+      </form>
+    </div>
+  </header>
   <details class="transfer"><summary>Import or export CSV</summary>
     <div class="toolbar"><form method="post" action="/ssm/import" enctype="multipart/form-data" class="toolbar">
       <label>Import users (add-only)<input type="file" name="file" accept=".csv,text/csv" required></label><button>Import CSV</button>
@@ -54,23 +63,26 @@
         <summary class="user-grid">
           <span class="identity">
             <i class="avatar tone-{{ loop.index0 % 4 }}">{{ user.username[:2]|upper }}</i><b>{{ user.username }}</b>
-            <button type="button" class="copy-link" aria-label="Copy import link for {{ user.username }}"
-              {% if entry and entry.import_url %}title="Copy import link" data-import-url="{{ entry.import_url }}"
-              {% else %}disabled title="{{ 'Public host unavailable' if entry else 'No stored user record' }}"{% endif %}>
-              <svg aria-hidden="true" viewBox="0 0 24 24">
-                <g><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></g>
-                <path class="check" d="m4 12 5 5L20 6"/>
-              </svg>
-            </button>
           </span>
           <span class="statuses">
+            {% if entry and entry.admin %}<span class="pill admin">Admin</span>{% endif %}
             {% for state, enabled in [('Active', not user.disabled and not user.expired), ('Expired', user.expired), ('Disabled', user.disabled)] if enabled %}
               <span class="pill {{ state|lower }}"><i class="dot"></i>{{ state }}</span>
             {% endfor %}
           </span>
-          <span class="cell"><small>Download</small>{{ user.downlinkBytesHuman or "0 B" }}</span>
-          <span class="cell"><small>Upload</small>{{ user.uplinkBytesHuman or "0 B" }}</span>
-          <span class="cell" title="{{ user.last_fetch or '' }}"><small>Last fetch</small>{{ user.last_fetch|ago }}</span>
+          <span class="user-stats">
+            <span class="cell"><small>Download</small>{{ user.downlinkBytesHuman or "0 B" }}</span>
+            <span class="cell"><small>Upload</small>{{ user.uplinkBytesHuman or "0 B" }}</span>
+            <span class="cell" title="{{ user.last_fetch or '' }}"><small>Last fetch</small>{{ user.last_fetch|ago }}</span>
+          </span>
+          <button type="button" class="copy-link" aria-label="Copy import link for {{ user.username }}"
+            {% if entry and entry.import_url %}title="Copy import link" data-import-url="{{ entry.import_url }}"
+            {% else %}disabled title="{{ 'Public host unavailable' if entry else 'No stored user record' }}"{% endif %}>
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <g><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></g>
+              <path class="check" d="m4 12 5 5L20 6"/>
+            </svg>
+          </button>
           <span class="chevron" aria-hidden="true">&#x203a;</span>
         </summary>
         <div class="user-detail">{% include "admin/user-detail.html" %}</div>
@@ -113,7 +125,46 @@
     button.addEventListener("click", () => {
       const show = input.type === "password";
       input.type = show ? "text" : "password";
-      button.textContent = `${show ? "Hide" : "Show"} ${button.dataset.keyLabel}`;
+      button.title = `${show ? "Hide" : "Show"} ${button.dataset.keyLabel}`;
+      button.setAttribute("aria-label", button.title);
+    });
+  });
+  function validWarpAddress(value) {
+    const address = value.replace(/\/128$/, "");
+    if (!/^[a-f\d:.]+$/i.test(address)) return false;
+    try {
+      // Bracketed URL hosts are parsed as IPv6, including compressed addresses.
+      new URL(`https://[${address}]/`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  document.querySelectorAll('input[name="warp_ipv6"]').forEach(input => {
+    const form = input.form;
+    const key = form.elements.warp_key;
+    const error = document.getElementById(input.getAttribute("aria-describedby"));
+    function validate() {
+      const address = input.value.trim();
+      let message = "";
+      if (address && !validWarpAddress(address)) {
+        message = "Enter a valid IPv6 address, with or without /128.";
+      } else if (Boolean(address) !== Boolean(key.value.trim())) {
+        message = "Enter both the WARP key and IPv6 address, or clear both.";
+      }
+      error.textContent = message;
+      input.setAttribute("aria-invalid", String(Boolean(message)));
+      return !message;
+    }
+    input.addEventListener("blur", validate);
+    form.addEventListener("input", () => {
+      if (error.textContent) validate();
+    });
+    form.addEventListener("submit", event => {
+      if (!validate()) {
+        event.preventDefault();
+        input.focus();
+      }
     });
   });
   openLinkedUser();

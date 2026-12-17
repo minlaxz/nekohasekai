@@ -1,6 +1,6 @@
 import os
 from datetime import datetime, timezone
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from app import lifecycle, store, usage
 from app.auth import require_admin, same_origin
@@ -187,14 +187,27 @@ async def proxy_server_users(request: Request):
     return {"users": stats}
 
 
+def require_same_origin(request: Request) -> None:
+    if not same_origin(request, APP_HOST):
+        raise HTTPException(status_code=403, detail="Admin actions require a same-origin request")
+
+
 @router.post("/reset-usage", summary="Reset one live Managed user's upload and download usage")
 async def reset_usage(request: Request, username: Annotated[str, Form(min_length=1)]):
-    if not same_origin(request, APP_HOST):
-        raise HTTPException(status_code=403, detail="Reset usage requires a same-origin request")
+    require_same_origin(request)
     await lifecycle.reset_usage(username)
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return {"username": username}
+
+
+@router.post("/reset-all-usage", summary="Reset upload and download usage for all live users")
+async def reset_all_usage(request: Request):
+    require_same_origin(request)
+    count = await lifecycle.reset_all_usage()
+    if wants_html(request):
+        return RedirectResponse("/ssm/server/v1/users", status_code=303)
+    return {"reset": count}
 
 
 # --- ssm-api and User records -------------------------------------------------
@@ -373,6 +386,15 @@ async def set_mesh(request: Request, username: Username, ts_auth_key: Annotated[
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return MeshSet(username=username, ts_auth_key=entry["ts_auth_key"])
+
+
+@router.post("/admin", summary="Set or clear a Managed user's admin flag")
+async def set_admin(request: Request, username: Username, admin: Annotated[Literal["true", "false"], Form()]):
+    require_same_origin(request)
+    entry = await lifecycle.set_admin(username, admin == "true")
+    if wants_html(request):
+        return RedirectResponse("/ssm/server/v1/users", status_code=303)
+    return {"username": username, "admin": entry["admin"]}
 
 
 def _disabled_set(request: Request, entry: Dict[str, Any]):

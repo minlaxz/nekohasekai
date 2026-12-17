@@ -7,7 +7,7 @@ Two surfaces:
 | Surface | Routes | Auth |
 |---|---|---|
 | Profile | `GET /c`, `GET /i` | per-user: `j` username + `k` PSK |
-| Admin | `POST /ssm/create`, `POST /ssm/renew`, `POST /ssm/expiry`, `POST /ssm/mesh`, `POST /ssm/warp`, `POST /ssm/disable`, `POST /ssm/enable`, `POST /ssm/delete`, `GET /ssm/server/v1/users` | HTTP Basic: `APP_ADMIN_USER` (default `admin`) / `APP_ADMIN_PASSWORD` |
+| Admin | `POST /ssm/create`, `POST /ssm/renew`, `POST /ssm/expiry`, `POST /ssm/mesh`, `POST /ssm/warp`, `POST /ssm/admin`, `POST /ssm/reset-usage`, `POST /ssm/reset-all-usage`, `POST /ssm/disable`, `POST /ssm/enable`, `POST /ssm/delete`, `GET /ssm/server/v1/users` | HTTP Basic: `APP_ADMIN_USER` (default `admin`) / `APP_ADMIN_PASSWORD` |
 
 Terms (`CONTEXT.md`): a **Managed user** is one Shadowsocks identity; the **PSK** is their password; the **Admin credential** gates every admin route. The PSK is what users hold and what `k` carries; ssm-api itself holds the derived **SSM key** (so the raw ssm-api proxy and stats show `uPSK` in that form, not `k`). **Expiry** is when access ends, enforced by the API within a minute (ADR 0003).
 
@@ -118,6 +118,18 @@ curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
 
 `200 {"username": "alice", "warp_key": "<PrivateKey>", "warp_ipv6": "2606:4700:110:8000::1/128"}`. Both or neither: both empty clears the WARP key (`null`, `null`). `warp_key` must be base64 of exactly 32 bytes; `warp_ipv6` must be an IPv6 address, stored with `/128` added when bare. The user's next Profile config fetch uses it; no restart. Admin entries allowed. A browser form submit (the stats page has one per row with a User record) is answered with `303` to `/ssm/server/v1/users`. `400` only one of the two, bad key, bad address or a prefix other than `/128`; `404` if the name has no User record.
 
+### Set or clear the Admin flag
+
+```
+POST /ssm/admin
+username=<name>
+admin=true|false
+```
+
+The response is `200 {"username": "alice", "admin": true}` or a `303` redirect to the dashboard. Repeating the same request leaves the flag unchanged. The API returns `404` for a missing User record and `400` for an invalid flag or an attempt to promote a Disabled user.
+
+The flag controls Full mode on the next Profile config fetch. While set, it blocks disable and delete. Expiry and quota still apply. Dashboard access always requires the separate Admin credential.
+
 ### Disable or enable a Managed user
 
 ```
@@ -173,11 +185,15 @@ curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
 
 `200 {"added": ["alice", "bob"]}`. Add-only and all-or-nothing. Every row is checked first: unknown, missing or repeated column, wrong number of cells, bad username, bad PSK, bad `expires_at`, `admin` / `disabled` not `true`, `false` or empty, a WARP key that `/ssm/warp` would reject, a name or PSK that repeats an earlier row or already exists in the store. Any failure adds nothing and returns `400 {"detail": ["row 2: bad username '-x'", "row 4: name 'alice' already exists"]}` with every bad row (the header is row 1). On success all rows are added in one transaction, and live users are in ssm-api before the response returns; Expired and Disabled users stay out. A browser form submit (the stats page has one) is answered with `303` to `/ssm/server/v1/users`. To change an existing user through import, delete them first.
 
+A row with both `admin=true` and `disabled=true` rejects the entire import. For a legacy record with both flags, enable the user or remove the Admin flag before exporting it for reimport.
+
 ### Traffic stats
 
 The dashboard administrator can select **Reset usage** on any live user's row, including an admin entry. The confirmation names the user. The dashboard and quota check then count uploaded and downloaded bytes from that reset. Active connections keep transferring and their subsequent bytes count immediately.
 
 `POST /ssm/reset-usage` takes the form field `username`. It returns `200 {"username": "alice"}` for a JSON client or redirects a browser to the stats page with `303`. An unknown, expired, or disabled username returns `404`. An unavailable ssm-api returns `502`.
+
+`POST /ssm/reset-all-usage` takes no fields. It applies the same reset to every live user with counters, including admins and users awaiting import. It skips disabled and expired users. The API takes one traffic snapshot and saves all resets in one transaction. It returns the number of users reset, for example `200 {"reset": 3}`, or redirects a browser to the dashboard with `303`. If ssm-api is unavailable, the request returns `502` and usage stays unchanged.
 
 ```
 GET /ssm/server/v1/users
