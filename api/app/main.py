@@ -19,7 +19,7 @@ from fastapi.templating import Jinja2Templates
 from . import auth, lifecycle
 from .routes.ssm import router as ssm_router
 from .ssm_api import SsmUnavailable
-from .utils import build_profile, load_template, profile_url, user_entry, verify_user
+from .utils import MeshOptions, build_profile, load_template, parse_mesh_routes, profile_url, user_entry, verify_user
 
 scheduler: AsyncIOScheduler = AsyncIOScheduler()
 
@@ -175,7 +175,8 @@ def read_root(request: Request):
         "Full sing-box client config for one user. `j` username, `k` PSK (both required, "
         "checked against ssm-api). Other params override the `APP_DEFAULT_*` values; "
         "`r4` is an optional User rule set URL; `r6` the WARP rule set URL (turns WARP on for a user with a WARP key); "
-        "`rr.ip_cidr` an optional User IP list (comma-separated bare IPv4 addresses)."
+        "`rr.ip_cidr` an optional User IP list (comma-separated bare IPv4 addresses). "
+        "`ts.*` configures the Mesh endpoint for users with a Mesh key."
     ),
 )
 def read_config(
@@ -196,10 +197,17 @@ def read_config(
     r4: str = "",
     # WARP rule set URL (optional, turns WARP on for a user with a WARP key)
     r6: str = "",
-    # Rule set download HTTP client tag: `proxy` (default) or `direct` (optional)
-    rd: str = "",
+    # HTTP client for rule set downloads.
+    rd: str = "proxy",
     # User IP list: comma-separated bare IPv4 addresses (optional)
     rr_ip_cidr: list[str] = Query(default=[], alias="rr.ip_cidr"),
+    ts_ephemeral: bool = Query(False, alias="ts.ephemeral"),
+    ts_hostname: str = Query("", alias="ts.hostname"),
+    ts_accept_routes: bool = Query(False, alias="ts.accept_routes"),
+    ts_exit_node: str = Query("", alias="ts.exit_node"),
+    ts_exit_node_allow_lan_access: bool = Query(False, alias="ts.exit_node_allow_lan_access"),
+    ts_advertise_routes: list[str] = Query(default=[], alias="ts.advertise_routes"),
+    ts_advertise_exit_node: bool = Query(False, alias="ts.advertise_exit_node"),
 ) -> dict[str, Any]:
 
     # Nothing to check if `j` and `k` aren't provided.
@@ -222,8 +230,22 @@ def read_config(
             }
         ])
 
-    # A dropped route rule field would look like a working profile with the rule missing.
+    mesh_options: MeshOptions = {
+        "ephemeral": ts_ephemeral,
+        "hostname": ts_hostname.strip(),
+        "accept_routes": ts_accept_routes,
+        "exit_node": ts_exit_node.strip(),
+        "exit_node_allow_lan_access": ts_exit_node_allow_lan_access,
+        "advertise_routes": parse_mesh_routes(ts_advertise_routes),
+        "advertise_exit_node": ts_advertise_exit_node,
+    }
+    if mesh_options["exit_node"] and ts_advertise_exit_node:
+        raise HTTPException(status_code=400, detail="ts.exit_node cannot be used with ts.advertise_exit_node=true")
+
+    # A dropped field would look like a working profile with the requested route missing.
     for param in request.query_params:
+        if param.startswith("ts.") and param[3:] not in mesh_options:
+            raise HTTPException(status_code=400, detail=f"{param}: unknown Mesh field")
         if param.startswith("rr.") and param != "rr.ip_cidr":
             raise RequestValidationError([
                 {
@@ -266,6 +288,7 @@ def read_config(
         rules_detour=rd,
         rules_v6_url=r6,
         user_ips=",".join(rr_ip_cidr),
+        mesh_options=mesh_options,
     )
     lifecycle.record_fetch(j)
     return config

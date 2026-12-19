@@ -30,11 +30,25 @@
         <tr><td><code>df</code></td><td>DNS server used when no DNS rule matches.</td><td>{{ defaults.df or "(none)" }}</td></tr>
         <tr><td><code>r4</code></td><td>URL of your own rule set (domains to proxy). GitHub raw or gist URLs only.</td><td>(none)</td></tr>
         <tr><td><code>r6</code></td><td>URL of a rule set listing domains to reach over WARP IPv6. Same format as <code>r4</code>. Turns on WARP (IPv6) if your account has a WARP key. Without it the profile is IPv4 only.</td><td>(none)</td></tr>
-        <tr><td><code>rd</code></td><td>How remote rule sets are downloaded: <code>proxy</code> or <code>direct</code>. Try <code>direct</code> if downloads fail.</td><td>proxy</td></tr>
-        <tr><td><code>rr.ip_cidr</code></td><td>IPv4 addresses to proxy, comma-separated, e.g. <code>1.2.3.4,1.2.3.5</code>. Single addresses only, no <code>/24</code>-style ranges. Addresses in Myanmar stay direct.</td><td>(none)</td></tr>
+        <tr><td><code>rd</code></td><td>Download remote rule sets through <code>proxy</code> or <code>direct</code>. Try <code>direct</code> if downloads fail.</td><td>{{ defaults.rd }}</td></tr>
+        <tr><td><code>rr.ip_cidr</code></td><td>IPv4 addresses to proxy, comma-separated, e.g. <code>1.2.3.4,1.2.3.5</code>. Single addresses only, no <code>/24</code>-style ranges. Addresses in Myanmar stay direct unless a Mesh route takes priority.</td><td>(none)</td></tr>
     </table>
 
-    <h3>Example</h3>
+    <h3>Mesh (Tailscale)</h3>
+    <p>These options apply only if your account has a Mesh key. Use <code>true</code> or <code>false</code> for switches.</p>
+    <table border="1" cellpadding="4">
+        <tr><th>Param</th><th>Meaning</th><th>Default</th></tr>
+        <tr><td><code>ts.ephemeral</code></td><td>Register a temporary device that the Mesh can remove after it goes offline.</td><td>false</td></tr>
+        <tr><td><code>ts.hostname</code></td><td>Device name on the Mesh.</td><td>Your username</td></tr>
+        <tr><td><code>ts.accept_routes</code></td><td>Use subnets advertised by other Mesh devices.</td><td>false</td></tr>
+        <tr><td><code>ts.exit_node</code></td><td>Name or IP of a Mesh exit node. It takes priority over ordinary proxy, direct and WARP rules.</td><td>(none)</td></tr>
+        <tr><td><code>ts.exit_node_allow_lan_access</code></td><td>With an exit node, reach private IPs directly unless a Mesh peer or accepted route matches first. Use the IP address for LAN access through SOCKS or HTTP.</td><td>false</td></tr>
+        <tr><td><code>ts.advertise_routes</code></td><td>Offer subnets through this device. Repeat the parameter or separate CIDRs with commas, e.g. <code>192.168.1.0/24,10.0.0.0/8</code>.</td><td>[]</td></tr>
+        <tr><td><code>ts.advertise_exit_node</code></td><td>Offer this device as an exit node. Leave <code>ts.exit_node</code> unset.</td><td>false</td></tr>
+    </table>
+
+    <h3>Examples</h3>
     <pre>{{ config_url }}&amp;r6=https://gist.githubusercontent.com/you/id/raw/rules-v6.json</pre>
+    <pre>{{ config_url }}&amp;ts.hostname=laptop&amp;ts.accept_routes=true</pre>
 </body>
 </html>

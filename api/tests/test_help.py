@@ -36,6 +36,9 @@ def test_help_renders_for_valid_user(monkeypatch):
     r = TestClient(main.app).get("/help?j=alice&k=a%2Bb==")
     assert r.status_code == 200
     assert "j=alice&amp;k=a%2Bb%3D%3D" in r.text
+    rd = next(line for line in r.text.splitlines() if "<code>rd</code>" in line)
+    assert "<td>proxy</td>" in rd and "shadowsocks-uot" not in rd
+    assert "<code>ts.hostname</code>" in r.text and "<td>Your username</td>" in r.text
 
 
 def test_schema_is_off():
