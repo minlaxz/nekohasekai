@@ -129,6 +129,39 @@
       button.setAttribute("aria-label", button.title);
     });
   });
+  document.querySelectorAll(".mesh-routing").forEach(form => {
+    const status = form.querySelector('[role="status"]');
+    const fields = form.querySelector("fieldset");
+    const button = form.querySelector("button");
+    const exit = form.elements["ts.exit_node"];
+    form.addEventListener("input", () => {
+      status.textContent = "";
+      const conflict = exit.value.trim() && form.elements["ts.advertise_exit_node"].checked;
+      exit.setCustomValidity(conflict ? "Clear the exit node or uncheck Advertise as exit node." : "");
+    });
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const body = new FormData(form);
+      fields.disabled = button.disabled = true;
+      status.classList.remove("error");
+      status.textContent = "Saving…";
+      try {
+        const response = await fetch(form.action, {
+          method: "POST", body, headers: {Accept: "application/json"}
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message || result.detail || "Could not save Mesh routing.");
+        form.elements["ts.advertise_routes"].value = result.advertise_routes.join(", ");
+        exit.value = result.exit_node;
+        status.textContent = "Mesh routing saved.";
+      } catch (error) {
+        status.classList.add("error");
+        status.textContent = error.message;
+      } finally {
+        fields.disabled = button.disabled = false;
+      }
+    });
+  });
   function validWarpAddress(value) {
     const address = value.replace(/\/128$/, "");
     if (!/^[a-f\d:.]+$/i.test(address)) return false;

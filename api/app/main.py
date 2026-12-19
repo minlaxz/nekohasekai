@@ -19,7 +19,10 @@ from fastapi.templating import Jinja2Templates
 from . import auth, lifecycle
 from .routes.ssm import router as ssm_router
 from .ssm_api import SsmUnavailable
-from .utils import MeshOptions, build_profile, load_template, parse_mesh_routes, profile_url, user_entry, verify_user
+from .utils import (
+    MeshOptions, build_profile, load_template, mesh_defaults, parse_mesh_exit_node, parse_mesh_routes,
+    profile_url, user_entry, verify_user,
+)
 
 scheduler: AsyncIOScheduler = AsyncIOScheduler()
 
@@ -230,21 +233,9 @@ def read_config(
             }
         ])
 
-    mesh_options: MeshOptions = {
-        "ephemeral": ts_ephemeral,
-        "hostname": ts_hostname.strip(),
-        "accept_routes": ts_accept_routes,
-        "exit_node": ts_exit_node.strip(),
-        "exit_node_allow_lan_access": ts_exit_node_allow_lan_access,
-        "advertise_routes": parse_mesh_routes(ts_advertise_routes),
-        "advertise_exit_node": ts_advertise_exit_node,
-    }
-    if mesh_options["exit_node"] and ts_advertise_exit_node:
-        raise HTTPException(status_code=400, detail="ts.exit_node cannot be used with ts.advertise_exit_node=true")
-
     # A dropped field would look like a working profile with the requested route missing.
     for param in request.query_params:
-        if param.startswith("ts.") and param[3:] not in mesh_options:
+        if param.startswith("ts.") and param[3:] not in MeshOptions.__annotations__:
             raise HTTPException(status_code=400, detail=f"{param}: unknown Mesh field")
         if param.startswith("rr.") and param != "rr.ip_cidr":
             raise RequestValidationError([
@@ -254,6 +245,24 @@ def read_config(
                     "type": "value_error.invalid",
                 }
             ])
+
+    # Omitted fields inherit the user's defaults. Explicit false and empty values override them.
+    mesh_options: MeshOptions = {
+        "ephemeral": ts_ephemeral,
+        "hostname": ts_hostname.strip(),
+        "exit_node_allow_lan_access": ts_exit_node_allow_lan_access,
+    }
+    if "ts.accept_routes" in request.query_params:
+        mesh_options["accept_routes"] = ts_accept_routes
+    if "ts.advertise_exit_node" in request.query_params:
+        mesh_options["advertise_exit_node"] = ts_advertise_exit_node
+    try:
+        if "ts.exit_node" in request.query_params:
+            mesh_options["exit_node"] = parse_mesh_exit_node(ts_exit_node, ts_advertise_exit_node)
+        if "ts.advertise_routes" in request.query_params:
+            mesh_options["advertise_routes"] = parse_mesh_routes(ts_advertise_routes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
     if not dp.startswith("/"):
         raise RequestValidationError([
@@ -324,5 +333,5 @@ def read_help(request: Request, j: str = "", k: str = ""):
     }
     config_url = f"https://{APP_HOST}/c?" + urllib.parse.urlencode({"j": j, "k": k})
     return templates.TemplateResponse(
-        request, "help.html", {"defaults": defaults, "config_url": config_url}
+        request, "help.html", {"defaults": defaults, "mesh": mesh_defaults(user_entry(j)), "config_url": config_url}
     )

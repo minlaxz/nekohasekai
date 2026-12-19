@@ -97,7 +97,7 @@ def apply_rules_detour(route: Dict[str, Any], http_client: str) -> None:
     route["default_http_client"] = http_client
 
 
-class MeshOptions(TypedDict):
+class MeshOptions(TypedDict, total=False):
     ephemeral: bool
     hostname: str
     accept_routes: bool
@@ -109,21 +109,39 @@ class MeshOptions(TypedDict):
 
 def parse_mesh_routes(values: list[str]) -> list[str]:
     """Accept repeated or comma-separated CIDRs. Tailscale requires masked prefixes."""
-    if values == [""]:
+    if len(values) == 1 and not values[0].strip():
         return []
     routes = []
     for value in values:
         for cidr in value.split(","):
+            cidr = cidr.strip()
             try:
                 if not cidr.partition("/")[2].isdigit() or "%" in cidr:
                     raise ValueError
                 network = ipaddress.ip_network(cidr, strict=False)
             except ValueError:
-                raise HTTPException(status_code=400, detail=f"ts.advertise_routes: invalid CIDR {cidr!r}")
+                raise ValueError(f"ts.advertise_routes: invalid CIDR {cidr!r}") from None
             if network.prefixlen == 0:
-                raise HTTPException(status_code=400, detail="ts.advertise_routes: use ts.advertise_exit_node for default routes")
+                raise ValueError("ts.advertise_routes: use ts.advertise_exit_node for default routes")
             routes.append(str(network))
     return routes
+
+
+def parse_mesh_exit_node(value: str, advertise: bool) -> str:
+    node = value.strip()
+    if node and advertise:
+        raise ValueError("ts.exit_node cannot be used with ts.advertise_exit_node=true")
+    return node
+
+
+def mesh_defaults(user: Dict[str, Any]) -> MeshOptions:
+    routes = user.get("ts_advertise_routes")
+    return {
+        "advertise_routes": routes.split(",") if routes else [],
+        "advertise_exit_node": bool(user.get("ts_advertise_exit_node")),
+        "accept_routes": bool(user.get("ts_accept_routes")),
+        "exit_node": user.get("ts_exit_node") or "",
+    }
 
 
 def apply_mesh_routes(route: Dict[str, Any], endpoint: Dict[str, Any]) -> None:
@@ -433,7 +451,15 @@ def build_profile(
     if key and not control_url:
         logger.error("User %s has a Mesh key but APP_TS_CONTROL_URL is empty", username)
         raise HTTPException(status_code=500, detail="APP_TS_CONTROL_URL is not set.")
-    endpoints = apply_mesh(endpoints, config["route"], dns, username, key, control_url, mesh_options)
+    options = mesh_defaults(user)
+    if mesh_options:
+        # A device can switch exit roles without also having to clear the opposite default.
+        if mesh_options.get("exit_node"):
+            options["advertise_exit_node"] = False
+        if mesh_options.get("advertise_exit_node"):
+            options["exit_node"] = ""
+        options.update(mesh_options)
+    endpoints = apply_mesh(endpoints, config["route"], dns, username, key, control_url, options)
     # A WARP rule set (r6) turns WARP on: its domains get AAAA answers and IPv6 goes to warp-ep.
     warp_key = (user.get("warp_key") or "") if rules_v6_url else ""
     warp_domains = fetch_rules(rules_v6_url) if warp_key else {}

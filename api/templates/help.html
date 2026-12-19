@@ -40,11 +40,11 @@
         <tr><th>Param</th><th>Meaning</th><th>Default</th></tr>
         <tr><td><code>ts.ephemeral</code></td><td>Register a temporary device that the Mesh can remove after it goes offline.</td><td>false</td></tr>
         <tr><td><code>ts.hostname</code></td><td>Device name on the Mesh.</td><td>Your username</td></tr>
-        <tr><td><code>ts.accept_routes</code></td><td>Use subnets advertised by other Mesh devices.</td><td>false</td></tr>
-        <tr><td><code>ts.exit_node</code></td><td>Name or IP of a Mesh exit node. It takes priority over ordinary proxy, direct and WARP rules.</td><td>(none)</td></tr>
+        <tr><td><code>ts.accept_routes</code></td><td>Use subnets advertised by other Mesh devices.</td><td>{{ mesh.accept_routes|lower }}</td></tr>
+        <tr><td><code>ts.exit_node</code></td><td>Name or IP of a Mesh exit node. It takes priority over ordinary proxy, direct and WARP rules.</td><td>{{ mesh.exit_node or "(none)" }}</td></tr>
         <tr><td><code>ts.exit_node_allow_lan_access</code></td><td>With an exit node, reach private IPs directly unless a Mesh peer or accepted route matches first. Use the IP address for LAN access through SOCKS or HTTP.</td><td>false</td></tr>
-        <tr><td><code>ts.advertise_routes</code></td><td>Offer subnets through this device. Repeat the parameter or separate CIDRs with commas, e.g. <code>192.168.1.0/24,10.0.0.0/8</code>.</td><td>[]</td></tr>
-        <tr><td><code>ts.advertise_exit_node</code></td><td>Offer this device as an exit node. Leave <code>ts.exit_node</code> unset.</td><td>false</td></tr>
+        <tr><td><code>ts.advertise_routes</code></td><td>Offer subnets through this device. Repeat the parameter or separate CIDRs with commas, e.g. <code>192.168.1.0/24,10.0.0.0/8</code>.</td><td>{{ mesh.advertise_routes|join(", ") or "[]" }}</td></tr>
+        <tr><td><code>ts.advertise_exit_node</code></td><td>Offer this device as an exit node. Leave <code>ts.exit_node</code> unset.</td><td>{{ mesh.advertise_exit_node|lower }}</td></tr>
     </table>
 
     <h3>Examples</h3>

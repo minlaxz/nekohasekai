@@ -68,6 +68,11 @@
 .key-toggle:focus-visible { outline-offset: -2px; }
 .key-field input[type="password"] + button .slash, .record-forms .error:empty { display: none; }
 .record-forms input[aria-invalid="true"] { border-color: var(--accent); }
+.mesh-routing { border-block: 1px solid var(--border); padding-block: var(--gap); }
+.mesh-routing fieldset { min-width: 0; border: 0; padding: 0; margin: 12px 0; align-items: start; }
+.mesh-routing small { font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
+.mesh-switches { display: grid; gap: 8px; align-self: center; }
+.mesh-switches input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 @media(max-width: 720px) {
   .metrics { grid-template-columns: 1fr 1fr; }
   .metric:first-child { grid-column: 1/-1; }

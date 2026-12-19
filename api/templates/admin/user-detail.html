@@ -33,6 +33,31 @@
       <button>Set WARP key</button>
     </form>
   </div>
+  <form method="post" action="/ssm/mesh-routing" class="mesh-routing" aria-labelledby="mesh-title-{{ loop.index }}">
+    {{ username() }}
+    <h3 id="mesh-title-{{ loop.index }}">Mesh routing</h3>
+    <small class="muted">
+      {% if not entry.ts_auth_key %}Set a Mesh key to activate these settings. {% endif %}
+      Defaults apply to all of this user’s devices on the next refresh. Profile URL options override them.
+    </small>
+    <fieldset class="record-forms" aria-labelledby="mesh-title-{{ loop.index }}">
+      <label>Advertise routes
+        <input name="ts.advertise_routes" value="{{ entry.ts_advertise_routes or '' }}" spellcheck="false"
+               placeholder="192.168.1.0/24, fd00::/64" aria-describedby="mesh-routes-{{ loop.index }}">
+        <small class="muted" id="mesh-routes-{{ loop.index }}">Separate IPv4 or IPv6 CIDRs with commas.</small>
+      </label>
+      <label>Use exit node
+        <input name="ts.exit_node" value="{{ entry.ts_exit_node or '' }}" spellcheck="false" autocapitalize="off"
+               placeholder="Device name or IP address">
+        <small class="muted">Leave blank if this device will act as an exit node.</small>
+      </label>
+      <div class="mesh-switches">
+        <label class="row"><input type="checkbox" name="ts.accept_routes" value="true"{% if entry.ts_accept_routes %} checked{% endif %}>Accept routes</label>
+        <label class="row"><input type="checkbox" name="ts.advertise_exit_node" value="true"{% if entry.ts_advertise_exit_node %} checked{% endif %}>Advertise as exit node</label>
+      </div>
+    </fieldset>
+    <div class="toolbar"><button class="primary">Save Mesh routing</button><small role="status"></small></div>
+  </form>
 {% else %}<p>Keys &mdash; no stored user record.</p>{% endif %}
 <div class="toolbar">
   {% if user.username in counter_names and not user.expired and not user.disabled %}

@@ -7,7 +7,7 @@ Two surfaces:
 | Surface | Routes | Auth |
 |---|---|---|
 | Profile | `GET /c`, `GET /i` | per-user: `j` username + `k` PSK |
-| Admin | `POST /ssm/create`, `POST /ssm/renew`, `POST /ssm/expiry`, `POST /ssm/mesh`, `POST /ssm/warp`, `POST /ssm/admin`, `POST /ssm/reset-usage`, `POST /ssm/reset-all-usage`, `POST /ssm/disable`, `POST /ssm/enable`, `POST /ssm/delete`, `GET /ssm/server/v1/users` | HTTP Basic: `APP_ADMIN_USER` (default `admin`) / `APP_ADMIN_PASSWORD` |
+| Admin | `POST /ssm/create`, `POST /ssm/renew`, `POST /ssm/expiry`, `POST /ssm/mesh`, `POST /ssm/mesh-routing`, `POST /ssm/warp`, `POST /ssm/admin`, `POST /ssm/reset-usage`, `POST /ssm/reset-all-usage`, `POST /ssm/disable`, `POST /ssm/enable`, `POST /ssm/delete`, `GET /ssm/server/v1/users` | HTTP Basic: `APP_ADMIN_USER` (default `admin`) / `APP_ADMIN_PASSWORD` |
 
 Terms (`CONTEXT.md`): a **Managed user** is one Shadowsocks identity; the **PSK** is their password; the **Admin credential** gates every admin route. The PSK is what users hold and what `k` carries; ssm-api itself holds the derived **SSM key** (so the raw ssm-api proxy and stats show `uPSK` in that form, not `k`). **Expiry** is when access ends, enforced by the API within a minute (ADR 0003).
 
@@ -101,6 +101,20 @@ curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
 
 `200 {"username": "alice", "ts_auth_key": "<key>"}`. Spaces at the ends are trimmed; empty clears the Mesh key (`null`). The check is loose because headscale's key format changes between versions: only whitespace inside the key is refused. The user's next Profile config fetch joins the Mesh, or has no Mesh sections once cleared; no restart. Admin entries allowed. A browser form submit (the stats page has one per row with a User record) is answered with `303` to `/ssm/server/v1/users`. `400` whitespace inside the key, `404` if the name has no User record.
 
+### Set a Managed user's Mesh routing defaults
+
+```sh
+curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
+  -d 'username=alice' -d 'ts.accept_routes=true' \
+  -d 'ts.advertise_routes=192.168.1.0/24,fd00::/64' \
+  -d 'ts.advertise_exit_node=false' -d 'ts.exit_node=gateway' \
+  https://$APP_HOST/ssm/mesh-routing
+```
+
+`POST /ssm/mesh-routing` replaces all four defaults for one user. Omitted switches become `false` and omitted text fields become empty. Sending only `username` resets routing. The Mesh key is managed separately. Saved defaults apply whenever the user has a Mesh key.
+
+A JSON client receives the normalized settings, for example `{"username":"alice","accept_routes":true,"advertise_routes":["192.168.1.0/24","fd00::/64"],"advertise_exit_node":false,"exit_node":"gateway"}`. The same [Mesh option validation](#mesh-options) applies as on `/c`. Invalid input returns `400` and leaves all four settings unchanged. A missing user returns `404`.
+
 ### Set a Managed user's WARP key
 
 ```
@@ -171,6 +185,8 @@ curl -u admin:$APP_ADMIN_PASSWORD -o users.csv https://$APP_HOST/ssm/export
 
 `200` CSV download (`users.csv`, `Cache-Control: no-store`): header `name,password,admin,expires_at,disabled,ts_auth_key,warp_key,warp_ipv6`, then one row per User record, sorted by name. Booleans are `true` / `false`; an empty cell means not set. Last fetch is not exported. Holds every PSK, Mesh key and WARP key in plain text.
 
+If any user has Mesh routing defaults set, the export appends `ts_advertise_routes,ts_advertise_exit_node,ts_accept_routes,ts_exit_node`. The routes cell contains comma-separated CIDRs. Import accepts the original eight columns or all twelve and checks the routing settings before adding any users.
+
 ### User import
 
 ```
@@ -199,7 +215,7 @@ The dashboard administrator can select **Reset usage** on any live user's row, i
 GET /ssm/server/v1/users
 ```
 
-`{"users": [...]}` sorted by download bytes, descending. Each entry includes the user’s upload and download bytes since their last reset, other ssm-api traffic counters, and their `uPSK`, `expires_at` (`null` = never), `expired` and `disabled`. The HTML overview summarizes traffic, sessions and access. Select a traffic bar or expand a user to inspect the counters and PSK, edit expiry and keys, or manage access. Mesh and WARP fields are masked. The directory also offers CSV import and export. Expired and Disabled users are no longer in ssm-api, so they are appended from their User records with no traffic fields.
+`{"users": [...]}` sorted by download bytes, descending. Each entry includes the user’s upload and download bytes since their last reset, other ssm-api traffic counters, and their `uPSK`, `expires_at` (`null` = never), `expired` and `disabled`. The HTML overview summarizes traffic, sessions and access. Select a traffic bar or expand a user to inspect the counters and PSK, edit expiry, keys and Mesh routing, or manage access. Mesh and WARP keys are masked. The directory also offers CSV import and export. Expired and Disabled users are no longer in ssm-api, so they are appended from their User records with no traffic fields.
 
 ## Profile routes
 
@@ -226,6 +242,8 @@ The old `r` parameter returns HTTP 400 because it was renamed to `r4`. The API i
 ### Mesh options
 
 These options configure the [sing-box Tailscale endpoint](https://sing-box.sagernet.org/en/docs/configuration/endpoint/tailscale/) for one Profile config. Without a [Mesh key](users.md#mesh-key), valid options have no effect. The API keeps the key and control URL under server control.
+
+The table shows initial defaults. [Saved routing defaults](#set-a-managed-users-mesh-routing-defaults) apply when a parameter is missing. An explicit `false`, `ts.exit_node=` or `ts.advertise_routes=` clears that setting for this fetch. Choosing an exit node in the URL turns off saved exit-node advertising for that device. Advertising one in the URL overrides a saved exit node.
 
 | Parameter | Type | Default | Meaning |
 | --- | --- | --- | --- |

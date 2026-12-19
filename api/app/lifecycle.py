@@ -13,8 +13,10 @@ import string
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from pydantic import BaseModel, Field
+
 from app import ssm_api, store, usage
-from app.utils import ssm_key
+from app.utils import parse_mesh_exit_node, parse_mesh_routes, ssm_key
 
 USERNAME_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"
 # Whole calendar months of access, (least, most).
@@ -284,10 +286,31 @@ def set_mesh_key(username: str, key: str) -> Dict[str, Any]:
     return _update(username, ts_auth_key=key or None)
 
 
+class MeshRouting(BaseModel):
+    advertise_routes: list[str] = Field(default_factory=list)
+    advertise_exit_node: bool = False
+    accept_routes: bool = False
+    exit_node: str = ""
+
+    def record_fields(self) -> Dict[str, Any]:
+        return {
+            "ts_advertise_routes": ",".join(parse_mesh_routes(self.advertise_routes)) or None,
+            "ts_advertise_exit_node": self.advertise_exit_node,
+            "ts_accept_routes": self.accept_routes,
+            "ts_exit_node": parse_mesh_exit_node(self.exit_node, self.advertise_exit_node) or None,
+        }
+
+
+def set_mesh_routing(username: str, routing: MeshRouting) -> Dict[str, Any]:
+    return _update(username, **routing.record_fields())
+
+
 # --- User import and User export --------------------------------------------------
-# One CSV shape for both (ADR 0006); Last fetch is runtime data, not exported.
+# Both CSV shapes round-trip (ADR 0006). Last fetch is runtime data, not exported.
 
 CSV_FIELDS = ["name", "password", "admin", "expires_at", "disabled", "ts_auth_key", "warp_key", "warp_ipv6"]
+MESH_CSV_FIELDS = ["ts_advertise_routes", "ts_advertise_exit_node", "ts_accept_routes", "ts_exit_node"]
+CSV_WITH_MESH = CSV_FIELDS + MESH_CSV_FIELDS
 
 
 def _csv_cell(v: Any) -> str:
@@ -300,9 +323,14 @@ def export_csv() -> str:
     """Every User record, booleans as true/false, empty for none."""
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
-    w.writerow(CSV_FIELDS)
-    for u in store.records():
-        w.writerow([_csv_cell(u[f]) for f in CSV_FIELDS])
+    records = store.records()
+    # Preserve the original eight-column format until someone sets routing defaults.
+    fields = CSV_FIELDS
+    if any(u[f] for u in records for f in MESH_CSV_FIELDS):
+        fields = CSV_WITH_MESH
+    w.writerow(fields)
+    for u in records:
+        w.writerow([_csv_cell(u[f]) for f in fields])
     return buf.getvalue()
 
 
@@ -314,8 +342,6 @@ def _parse_bool(value: str, column: str) -> bool:
 
 def _parse_row(row: Dict[str, str]) -> Dict[str, Any]:
     """One CSV row as a User record; ValueError says what is wrong."""
-    if None in row or None in row.values():
-        raise ValueError(f"wrong number of cells, expected {len(CSV_FIELDS)}")
     if not re.fullmatch(USERNAME_PATTERN, row["name"]):
         raise ValueError(f"bad username '{row['name']}'")
     try:
@@ -334,6 +360,12 @@ def _parse_row(row: Dict[str, str]) -> Dict[str, Any]:
     disabled = _parse_bool(row["disabled"], "disabled")
     if admin and disabled:
         raise ValueError("an admin cannot be disabled")
+    routing = MeshRouting(
+        advertise_routes=[row.get("ts_advertise_routes", "")],
+        advertise_exit_node=_parse_bool(row.get("ts_advertise_exit_node", ""), "ts_advertise_exit_node"),
+        accept_routes=_parse_bool(row.get("ts_accept_routes", ""), "ts_accept_routes"),
+        exit_node=row.get("ts_exit_node", ""),
+    )
     return {
         "name": row["name"],
         "password": row["password"],
@@ -341,6 +373,7 @@ def _parse_row(row: Dict[str, str]) -> Dict[str, Any]:
         "expires_at": expires_at,
         "disabled": disabled,
         "ts_auth_key": row["ts_auth_key"] or None,
+        **routing.record_fields(),
         "warp_key": warp_key,
         "warp_ipv6": warp_ipv6,
     }
@@ -350,9 +383,10 @@ def _parse_csv(text: str) -> tuple[List[Dict[str, Any]], List[str]]:
     """User records and `row N: reason` errors; the header is row 1."""
     reader = csv.DictReader(io.StringIO(text))
     header = reader.fieldnames or []
-    errors = [f"row 1: unknown column '{c}'" for c in header if c not in CSV_FIELDS]
-    errors += [f"row 1: missing column '{c}'" for c in CSV_FIELDS if c not in header]
-    errors += [f"row 1: repeated column '{c}'" for c in CSV_FIELDS if header.count(c) > 1]
+    fields = CSV_WITH_MESH if any(c in header for c in MESH_CSV_FIELDS) else CSV_FIELDS
+    errors = [f"row 1: unknown column '{c}'" for c in header if c not in fields]
+    errors += [f"row 1: missing column '{c}'" for c in fields if c not in header]
+    errors += [f"row 1: repeated column '{c}'" for c in fields if header.count(c) > 1]
     if errors:
         return [], errors
     # Store only, not ssm-api: on upgrade ssm-api already holds every user being imported (ADR 0006).
@@ -363,6 +397,8 @@ def _parse_csv(text: str) -> tuple[List[Dict[str, Any]], List[str]]:
     for n, raw in enumerate(reader, start=2):
         name, psk = raw["name"], raw["password"]
         try:
+            if None in raw or None in raw.values():
+                raise ValueError(f"wrong number of cells, expected {len(header)}")
             if name in name_taken:
                 raise ValueError(f"name '{name}' {name_taken[name]}")
             if psk in psk_taken:

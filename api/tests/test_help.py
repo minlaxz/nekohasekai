@@ -31,7 +31,7 @@ def test_help_is_404_without_valid_user(monkeypatch):
     assert r.json() == TestClient(main.app).get("/no-such-path").json()
 
 
-def test_help_renders_for_valid_user(monkeypatch):
+def test_help_renders_for_valid_user(monkeypatch, user_store):
     monkeypatch.setattr(main, "verify_user", lambda j, k: None)
     r = TestClient(main.app).get("/help?j=alice&k=a%2Bb==")
     assert r.status_code == 200

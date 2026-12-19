@@ -4,12 +4,12 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from app import lifecycle, store, usage
 from app.auth import require_admin, same_origin
-from app.utils import profile_url
+from app.utils import mesh_defaults, profile_url
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.requests import Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 router = APIRouter(dependencies=[Depends(require_admin)], tags=["admin"])
 
@@ -386,6 +386,24 @@ async def set_mesh(request: Request, username: Username, ts_auth_key: Annotated[
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return MeshSet(username=username, ts_auth_key=entry["ts_auth_key"])
+
+
+class MeshRoutingForm(lifecycle.MeshRouting):
+    # A misspelled option must not silently clear the user's saved defaults.
+    model_config = ConfigDict(extra="forbid", alias_generator=lambda field: f"ts.{field}")
+    username: str = Field(alias="username", pattern=lifecycle.USERNAME_PATTERN)
+
+
+@router.post("/mesh-routing", summary="Replace a Managed user's Mesh routing defaults")
+async def set_mesh_routing(request: Request, form: Annotated[MeshRoutingForm, Form()]):
+    require_same_origin(request)
+    try:
+        entry = lifecycle.set_mesh_routing(form.username, form)
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"message": str(exc)})
+    if wants_html(request):
+        return RedirectResponse("/ssm/server/v1/users", status_code=303)
+    return {"username": form.username, **mesh_defaults(entry)}
 
 
 @router.post("/admin", summary="Set or clear a Managed user's admin flag")

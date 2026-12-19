@@ -174,6 +174,25 @@ def test_mesh_accept_and_exit_are_independent(profile):
     assert exiting["inbounds"] == fetch()["inbounds"]
 
 
+def test_mesh_url_overrides_saved_defaults_for_one_device(profile):
+    fetch, user = profile
+    original = fetch()
+    user.update(ts_accept_routes=True, ts_advertise_routes="10.0.0.0/8", ts_advertise_exit_node=True)
+    saved = fetch()
+    assert saved["endpoints"][0]["advertise_routes"] == ["10.0.0.0/8"]
+    assert saved["endpoints"][0]["advertise_exit_node"] is True
+    assert fetch("ts.accept_routes=false&ts.advertise_routes=&ts.advertise_exit_node=false") == original
+    ep = fetch("ts.exit_node=gateway&ts.advertise_routes=fd00::/64")["endpoints"][0]
+    assert ep["accept_routes"] and ep["advertise_routes"] == ["fd00::/64"]
+    assert ep["exit_node"] == "gateway" and not ep["advertise_exit_node"]
+    assert fetch() == saved
+
+    user.update(ts_advertise_exit_node=False, ts_exit_node="gateway")
+    assert fetch()["endpoints"][0]["exit_node"] == "gateway"
+    assert "exit_node" not in fetch("ts.exit_node=")["endpoints"][0]
+    assert fetch("ts.advertise_exit_node=true") == saved
+
+
 def test_mesh_options_do_nothing_without_a_key(profile):
     fetch, user = profile
     user.clear()
