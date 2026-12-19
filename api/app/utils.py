@@ -10,7 +10,7 @@ import logging
 import os
 import time
 import urllib.parse
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, TypedDict
 
 import anyio
 import httpx
@@ -93,9 +93,75 @@ def apply_full_mode(route: Dict[str, Any], admin: bool) -> None:
 
 
 def apply_rules_detour(route: Dict[str, Any], http_client: str) -> None:
-    """Download every remote rule set through the top-level HTTP client tagged
-    `http_client` (`proxy` or `direct` in the template). Mutates `route`."""
+    """Download every remote rule set through the selected HTTP client."""
     route["default_http_client"] = http_client
+
+
+class MeshOptions(TypedDict):
+    ephemeral: bool
+    hostname: str
+    accept_routes: bool
+    exit_node: str
+    exit_node_allow_lan_access: bool
+    advertise_routes: list[str]
+    advertise_exit_node: bool
+
+
+def parse_mesh_routes(values: list[str]) -> list[str]:
+    """Accept repeated or comma-separated CIDRs. Tailscale requires masked prefixes."""
+    if values == [""]:
+        return []
+    routes = []
+    for value in values:
+        for cidr in value.split(","):
+            try:
+                if not cidr.partition("/")[2].isdigit() or "%" in cidr:
+                    raise ValueError
+                network = ipaddress.ip_network(cidr, strict=False)
+            except ValueError:
+                raise HTTPException(status_code=400, detail=f"ts.advertise_routes: invalid CIDR {cidr!r}")
+            if network.prefixlen == 0:
+                raise HTTPException(status_code=400, detail="ts.advertise_routes: use ts.advertise_exit_node for default routes")
+            routes.append(str(network))
+    return routes
+
+
+def apply_mesh_routes(route: Dict[str, Any], endpoint: Dict[str, Any]) -> None:
+    """Route device traffic only. Traffic arriving from Mesh must not loop back into it."""
+    accept = endpoint.get("accept_routes")
+    exit_node = endpoint.get("exit_node")
+    if not accept and not exit_node:
+        return
+
+    # Resolve proxy hostnames after DNS interception so the existing IP blocks
+    # see the answers before any device traffic can leave through Mesh.
+    rules = route["rules"]
+    after_dns = next((i + 1 for i, rule in enumerate(rules) if rule.get("action") == "hijack-dns"), 0)
+    rules.insert(after_dns, {"inbound": "mixed-in", "action": "resolve"})
+
+    device_inbounds = ["tun-in", "mixed-in"]
+    bypass_lan = exit_node and endpoint.get("exit_node_allow_lan_access")
+    mesh_rules: list[dict[str, Any]] = []
+    if accept or bypass_lan:
+        # Mesh peers include private IPv6 addresses even with subnet acceptance off.
+        mesh_rules.append({"inbound": device_inbounds, "preferred_by": MESH_ENDPOINT_TAG, "outbound": MESH_ENDPOINT_TAG})
+    if bypass_lan:
+        # ip_is_private alone matches a hostname with ANY private answer, which
+        # could also send a public answer direct. Match IP destinations only.
+        for version in (4, 6):
+            mesh_rules.append({
+                "inbound": device_inbounds, "ip_version": version, "ip_is_private": True, "outbound": "direct",
+            })
+    if exit_node:
+        # preferred_by excludes the exit node's default routes.
+        mesh_rules.append({"inbound": device_inbounds, "outbound": MESH_ENDPOINT_TAG})
+
+    # Keep the Mesh /10, DNS hijack and rejection rules ahead of device routing.
+    first_outbound = next(
+        (i for i, rule in enumerate(rules) if rule.get("outbound") not in (None, MESH_ENDPOINT_TAG)),
+        len(rules),
+    )
+    rules[first_outbound:first_outbound] = mesh_rules
 
 
 def apply_mesh(
@@ -105,6 +171,7 @@ def apply_mesh(
     username: str,
     key: str,
     control_url: str,
+    mesh_options: MeshOptions | None = None,
 ) -> List[Dict[str, Any]]:
     """Fill the Mesh endpoint for a user with a Mesh key; strip it (and every
     route rule, DNS server and DNS rule pointing at it) for a user without one.
@@ -119,9 +186,13 @@ def apply_mesh(
         return [ep for ep in endpoints if ep.get("tag") != MESH_ENDPOINT_TAG]
     for ep in endpoints:
         if ep.get("tag") == MESH_ENDPOINT_TAG:
+            ep.update(mesh_options or {})
             ep["auth_key"] = key
-            ep["hostname"] = username
+            ep["hostname"] = ep.get("hostname") or username
             ep["control_url"] = control_url
+            if not ep.get("exit_node"):
+                ep.pop("exit_node", None)
+            apply_mesh_routes(route, ep)
     return endpoints
 
 
@@ -313,6 +384,7 @@ def build_profile(
     rules_detour: str = "",
     rules_v6_url: str = "",
     user_ips: str = "",
+    mesh_options: MeshOptions | None = None,
     control_url: str = APP_TS_CONTROL_URL,
     fetch_rules: Callable[[str], Dict[str, List[str]]] = fetch_user_rules,
 ) -> Dict[str, Any]:
@@ -361,7 +433,7 @@ def build_profile(
     if key and not control_url:
         logger.error("User %s has a Mesh key but APP_TS_CONTROL_URL is empty", username)
         raise HTTPException(status_code=500, detail="APP_TS_CONTROL_URL is not set.")
-    endpoints = apply_mesh(endpoints, config["route"], dns, username, key, control_url)
+    endpoints = apply_mesh(endpoints, config["route"], dns, username, key, control_url, mesh_options)
     # A WARP rule set (r6) turns WARP on: its domains get AAAA answers and IPv6 goes to warp-ep.
     warp_key = (user.get("warp_key") or "") if rules_v6_url else ""
     warp_domains = fetch_rules(rules_v6_url) if warp_key else {}

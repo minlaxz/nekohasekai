@@ -54,8 +54,11 @@ Single bounded context. Glossary of domain terms as used in this repo. Mechanics
 - **Import link** — a personal link to **Profile import** that contains the **Managed user**'s name and **PSK**. Anyone with the link can fetch the **Profile config** while the user has access.
 - **Help page** — the `/help` page listing every Profile config query param and its default. Visible only with a valid `j`/`k`.
 - **User rule set** — a rule-set file the user hosts and passes by URL (`r4`); its domains are proxied in Partial mode.
-- **User IP list** — single IPv4 addresses the user passes (`rr.ip_cidr`), proxied in Partial mode. Earlier route rules still win: an address in Myanmar stays direct.
+- **User IP list** — single IPv4 addresses the user passes (`rr.ip_cidr`), proxied in Partial mode. Earlier rules such as **Mesh** routes and the Myanmar direct rule still win.
 - **Mesh** — the headscale tailnet users' devices join. A separate deployment; the VPS is not in the Mesh path.
 - **Mesh key** — a per-user headscale pre-auth key. Optional: with one, the Profile config joins the Mesh; without one, no Mesh sections (`docs/users.md`).
+- **Mesh hostname** — the name a device requests when it joins the **Mesh**. Devices belonging to one **Managed user** can have different names.
+- **Advertised route** — a subnet a device offers to other devices on the **Mesh**. Peers that accept the route can reach that subnet through the advertising device.
+- **Exit node** — a device that offers internet access to other devices on the **Mesh**. A device can use an exit node or offer to be one.
 - **WARP key** — an optional pair consisting of a Cloudflare WARP private key and the account's single IPv6 address. The address can be written bare or with `/128` (`docs/users.md`).
 - **WARP rule set** — a rule-set file passed by URL (`r6`) listing WARP domains. Turns WARP on only for a user with a WARP key; otherwise ignored.

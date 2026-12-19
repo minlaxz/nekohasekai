@@ -38,16 +38,18 @@ Use the eye icon inside a Mesh or WARP key field to reveal or hide just that key
 headscale preauthkeys create --user alice --reusable --expiration 1y
 ```
 
-A user with a Mesh key gets the `ts-ep` tailscale endpoint (hostname = username, `control_url` from `APP_TS_CONTROL_URL`) and `100.64.0.0/10` routed into it. A user without one gets no endpoint and no such rule. Set, change or clear it by expanding the user on the dashboard, or with `POST /ssm/mesh`. The user's next `/c` fetch joins the Mesh, or leaves it.
+A user with a Mesh key gets the `ts-ep` Tailscale endpoint and a route to `100.64.0.0/10`. The hostname defaults to the username. The server sets `control_url` from `APP_TS_CONTROL_URL`. Set, change or clear the key by expanding the user on the dashboard or with `POST /ssm/mesh`. Clearing it removes Mesh routing and DNS from the next Profile config.
+
+Append [Mesh options](api.md#mesh-options) to the raw `/c` URL for each device. For example, `&ts.hostname=laptop&ts.accept_routes=true` names the device and lets it use subnets advertised by peers. Selecting an exit node with `&ts.exit_node=gateway` sends device traffic through that peer ahead of the usual direct, proxy and WARP rules. Add `&ts.exit_node_allow_lan_access=true` to reach other private IPs directly. Headscale may require approval before peers can use advertised routes or exit nodes.
 
 ## WARP key
 
 `warp_key` and `warp_ipv6`: the `PrivateKey` and the IPv6 `Address` of a Cloudflare WARP account, e.g. from `wgcf register && wgcf generate`.
 
-A user with a WARP key who fetches with a WARP rule set (`r6`) gets the `warp-ep` WireGuard endpoint (dialed through `shadowsocks-uot`, since WireGuard and Cloudflare are blocked locally). DNS answers AAAA queries empty except for the WARP domains listed in that rule set (same format and hosts as `r4`, e.g. `ip6only.me`, `test-ipv6.com`), whose DNS rule sits before the AAAA block (AAAA included); every IPv6 connection (`ip_version: 6`) and all traffic to those domains go to `warp-ep`. Without `r6` or without a key, no endpoint and none of these rules.
+A user with a WARP key who fetches with a WARP rule set (`r6`) gets the `warp-ep` WireGuard endpoint (dialed through `shadowsocks-uot`, since WireGuard and Cloudflare are blocked locally). DNS answers AAAA queries empty except for the WARP domains listed in that rule set (same format and hosts as `r4`, e.g. `ip6only.me`, `test-ipv6.com`). Their DNS rule sits before the AAAA block. WARP rules send IPv6 connections and traffic to those domains to `warp-ep` unless an earlier rule, including a Mesh route, matches. Without `r6` or without a key, no WARP endpoint and none of these rules.
 
 Set both fields or clear both in the dashboard or through `POST /ssm/warp`. Enter a bare IPv6 address or include `/128`. The dashboard shows format errors under the field. The server checks the address again and stores it with `/128`. The user's next `/c` fetch uses it.
 
 ## Profile DNS
 
-`/c` query parameters are listed in [api.md](api.md#profile-routes); each falls back to its `APP_DEFAULT_*`. DNS answers no AAAA (a `query_type: AAAA` rule returns empty `NOERROR`; sing-box 1.14 deprecates the DNS rule `strategy`), except WARP domains (see WARP key). Proxy server names resolve `ipv4_only` through `route.default_domain_resolver`.
+The [DNS parameters](api.md#profile-options) on `/c` fall back to their `APP_DEFAULT_*` values. DNS answers no AAAA (a `query_type: AAAA` rule returns empty `NOERROR`; sing-box 1.14 deprecates the DNS rule `strategy`), except WARP domains (see WARP key). Proxy server names resolve `ipv4_only` through `route.default_domain_resolver`.

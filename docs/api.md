@@ -205,9 +205,50 @@ GET /ssm/server/v1/users
 
 No admin credential. Identity is the `j`/`k` pair from the create response.
 
-- `GET /c?j=<name>&k=<psk>`: full sing-box client config as JSON. `k` is verified against ssm-api; a wrong pair fails. Optional overrides: `ll` log level, `dh` DoH host or IP, `dn` DoH TLS server name (when `dh` is an IP), `dp` DoH path prefix (username is appended), `dr` resolver IP, `dd` resolver detour, `df` DNS final, `r4` User rule set URL (only `domain_suffix`, `domain_keyword` and `domain_regex`; a bad or unreachable file fails the request), `r6` WARP rule set URL (same format as `r4`; turns WARP on for a user with a WARP key, ignored otherwise), `rr.ip_cidr` User IP list (comma-separated bare IPv4 addresses, each proxied in Partial mode as a `/32`; a prefix length, IPv6, or any other `rr.*` param is a 400), `rd` HTTP client the remote rule sets are downloaded through: `proxy` (default) or `direct` (when the proxy stream dies mid-download). The old `r` param fails with 400 (renamed to `r4`); the old `dv` param is ignored.
-- `GET /i?j=<name>&k=<psk>`: HTML page with a `sing-box://import-remote-profile` link that points at `/c`. `p` and `v` from old links are ignored (both on `/i` and `/c`). Links to `/help`.
-- `GET /help?j=<name>&k=<psk>`: HTML Help page listing every `/c` param, its meaning, and this server's default. A wrong pair gets the same 404 as an unknown path. Add every new `/c` param here and to `api/templates/help.html`; `tests/test_help.py` fails otherwise.
+- `GET /c?j=<name>&k=<psk>` returns the full sing-box Profile config as JSON. The API checks `k` against ssm-api. Append optional settings to this URL.
+- `GET /i?j=<name>&k=<psk>` returns an HTML page with a `sing-box://import-remote-profile` link to `/c`. It forwards only `j` and `k` and links to `/help`.
+- `GET /help?j=<name>&k=<psk>` lists each `/c` parameter and its default. A wrong pair gets the same 404 as an unknown path. Add new parameters here and in `api/templates/help.html`. The test in `api/tests/test_help.py` checks coverage.
+
+### Profile options
+
+| Parameter | Meaning |
+| --- | --- |
+| `ll` | Log level |
+| `dh`, `dn`, `dp` | DoH host or IP, TLS server name when using an IP, and path prefix. The API appends the username to the path. |
+| `dr`, `dd`, `df` | Resolver IP, resolver detour and final DNS server |
+| `r4` | User rule set URL. Only `domain_suffix`, `domain_keyword` and `domain_regex` are supported. A bad or unreachable file fails the request. |
+| `r6` | WARP rule set URL in the same format as `r4`. Enables WARP for users with a WARP key. Ignored without a key. |
+| `rr.ip_cidr` | User IP list of comma-separated bare IPv4 addresses, each proxied in Partial mode as a `/32`. A prefix length, IPv6 or any other `rr.*` field returns HTTP 400. |
+| `rd` | Download remote rule sets through the `proxy` HTTP client (default) or `direct`. The `proxy` client uses the `shadowsocks-uot` outbound. Try `direct` if a download fails. |
+
+The old `r` parameter returns HTTP 400 because it was renamed to `r4`. The API ignores `dv`, `p` and `v`.
+
+### Mesh options
+
+These options configure the [sing-box Tailscale endpoint](https://sing-box.sagernet.org/en/docs/configuration/endpoint/tailscale/) for one Profile config. Without a [Mesh key](users.md#mesh-key), valid options have no effect. The API keeps the key and control URL under server control.
+
+| Parameter | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `ts.ephemeral` | boolean | `false` | Register a temporary device that the Mesh can remove after it goes offline. |
+| `ts.hostname` | string | Username | Request this device name on the Mesh. |
+| `ts.accept_routes` | boolean | `false` | Use subnets advertised by other Mesh devices. |
+| `ts.exit_node` | string | Omitted | Send device traffic through this exit node by name or IP. |
+| `ts.exit_node_allow_lan_access` | boolean | `false` | With an exit node, send remaining private IPs directly, including private networks beyond the local LAN. |
+| `ts.advertise_routes` | string array | `[]` | Offer these IPv4 or IPv6 subnets to other Mesh devices. |
+| `ts.advertise_exit_node` | boolean | `false` | Offer this device as an exit node. |
+
+Use `true` or `false` for switches. Repeat `ts.advertise_routes` or separate CIDRs with commas. The API clears host bits so Tailscale accepts the network prefixes. For example, the second URL produces `"advertise_routes": ["192.168.1.0/24", "10.0.0.0/8"]`.
+
+```text
+/c?j=alice&k=<psk>&ts.hostname=laptop&ts.accept_routes=true&ts.exit_node=gateway&ts.exit_node_allow_lan_access=true
+/c?j=alice&k=<psk>&ts.advertise_routes=192.168.1.1/24,10.0.0.0/8
+```
+
+Unknown `ts.*` names, invalid booleans or CIDRs, and advertising a default route (`/0`) return HTTP 400. Use `ts.advertise_exit_node=true` to advertise default routes. Selecting and advertising an exit node together also returns HTTP 400.
+
+**Routing priority.** The existing Mesh range (`100.64.0.0/10`), DNS handling and explicit blocks stay first. For TUN and mixed proxy traffic, Mesh peers and accepted routes take priority, followed by the optional private IP bypass and then the selected exit node. The exit node takes precedence over Tor, WARP, Myanmar direct and Full or Partial mode rules. Advertising alone leaves this device’s routing unchanged. IPv6 capture and AAAA responses still follow the [existing WARP and DNS settings](users.md#profile-dns).
+
+For LAN access through SOCKS or HTTP, supply a private IP address. Names passed to the proxy stay on Mesh because a name can resolve to both public and private addresses. This prevents a public connection from bypassing the exit node.
 
 ## Integration flow
 
