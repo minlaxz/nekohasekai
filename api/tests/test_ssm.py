@@ -777,6 +777,83 @@ def test_stats_page_shows_mesh_form_above_warp_form(client, monkeypatch):
     assert "no stored user record" in html
 
 
+def test_mesh_routing_defaults_reach_dashboard_and_next_profile(client):
+    action = "/ssm/mesh-routing"
+    page = "/ssm/server/v1/users"
+    _add_entry(client, "bob")
+    before = store.get("bob")
+    data = {
+        "username": "alice", "ts.advertise_routes": "192.168.1.9/24, fd00::1/64",
+        "ts.advertise_exit_node": "true", "ts.accept_routes": "true", "ts.exit_node": "",
+    }
+    response = client.post(action, files={k: (None, v) for k, v in data.items()}, headers=JSON)
+    assert response.json() == {
+        "username": "alice", "advertise_routes": ["192.168.1.0/24", "fd00::/64"],
+        "advertise_exit_node": True, "accept_routes": True, "exit_node": "",
+    }
+    assert not _profile_has_mesh()
+    _set_mesh(client, "test-mesh-key")
+    config = _profile(control_url="https://hs.example")
+    endpoint = config["endpoints"][0]
+    assert endpoint["advertise_routes"] == ["192.168.1.0/24", "fd00::/64"]
+    assert endpoint["advertise_exit_node"] and endpoint["accept_routes"]
+    assert any(r.get("preferred_by") == "ts-ep" for r in config["route"]["rules"])
+    html = client.get(page, headers=HTML).text
+    assert html.count(f'action="{action}"') == 2
+    assert '<button class="primary">Save Mesh routing</button>' in html
+    assert 'name="ts.advertise_routes" value="192.168.1.0/24,fd00::/64"' in html
+    for field in ("ts.accept_routes", "ts.advertise_exit_node"):
+        assert html.count(f'name="{field}" value="true" checked') == 1
+
+    response = client.post(action, data={"username": "alice", "ts.exit_node": " gateway "},
+                           headers=HTML, follow_redirects=False)
+    assert response.status_code == 303 and response.headers["location"] == page
+    assert 'name="ts.exit_node" value="gateway"' in client.get(page, headers=HTML).text
+    assert "<td>gateway</td>" in client.get(f"/help?j=alice&k={'a' * 20}==").text
+    ep = _profile(control_url="https://hs.example")["endpoints"][0]
+    assert ep["exit_node"] == "gateway" and not ep["advertise_exit_node"]
+    assert ep["advertise_routes"] == [] and not ep["accept_routes"]
+    client.post(action, data={"username": "alice", "ts.exit_node": "", "ts.advertise_routes": ""}, headers=JSON)
+    assert "exit_node" not in _profile(control_url="https://hs.example")["endpoints"][0]
+    assert store.get("bob") == before
+
+
+@pytest.mark.parametrize("fields", [
+    {"ts.advertise_routes": "10.0.0.0/8,invalid"},
+    {"ts.advertise_routes": "::/0"},
+    {"ts.advertise_exit_node": "true", "ts.exit_node": "gateway"},
+    {"ts.accept_routes": "typo"},
+    {"ts.accept_route": "true"},
+    {"ts.accept_routes": ""},
+    {"ts.advertise_exit_node": ""},
+    {"ts.auth_key": "unexpected"},
+])
+def test_mesh_routing_rejects_invalid_edits_atomically(client, fields):
+    before = store.update("alice", ts_exit_node="old", ts_accept_routes=True)
+    response = client.post("/ssm/mesh-routing", data={"username": "alice", **fields}, headers=JSON)
+    assert response.status_code == 400
+    assert any(field in response.json()["message"] for field in fields)
+    assert store.get("alice") == before
+
+
+def test_mesh_routing_accepts_repeated_routes_and_omitted_checkboxes(client):
+    data = {"username": "alice", "ts.advertise_routes": ["10.1.2.3/8", "fd00::1/64"], "ts.accept_routes": "true"}
+    response = client.post("/ssm/mesh-routing", data=data, headers=JSON)
+    assert response.json() == {
+        "username": "alice", "advertise_routes": ["10.0.0.0/8", "fd00::/64"],
+        "advertise_exit_node": False, "accept_routes": True, "exit_node": "",
+    }
+
+
+def test_mesh_routing_requires_admin_same_origin_and_record(client):
+    action = "/ssm/mesh-routing"
+    data = {"username": "alice", "ts.accept_routes": "true"}
+    assert client.post(action, data=data).status_code == 401
+    assert client.post(action, data=data, headers={**HTML, "origin": "https://other.example"}).status_code == 403
+    assert client.post(action, data={"username": "missing"}, headers=JSON).status_code == 404
+    assert not store.get("alice")["ts_accept_routes"]
+
+
 def test_reset_live_name_and_browser_origin(client, monkeypatch):
     monkeypatch.setattr(ssm, "APP_HOST", "")
     name = "alice.smith"

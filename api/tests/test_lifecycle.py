@@ -501,6 +501,21 @@ def test_export_then_import_round_trips(ssm):
     assert lifecycle.export_csv() == exported
 
 
+def test_mesh_routing_csv_round_trip_and_validation(ssm):
+    lifecycle.set_mesh_routing("alice", lifecycle.MeshRouting(
+        advertise_routes=["10.0.0.0/8,fd00::/64"], advertise_exit_node=True, accept_routes=True,
+    ))
+    _add("bob", ts_exit_node="gateway")
+    exported = lifecycle.export_csv()
+    before = store.records()
+    for user in before:
+        store.delete(user["name"])
+    assert "ts.exit_node" in _rejected(exported.replace("true,true,\n", "true,true,gateway\n"))[0]
+    assert "ts.advertise_routes" in _rejected(exported.replace("fd00::/64", "::/0"))[0]
+    assert _import(exported) == ["alice", "bob"]
+    assert store.records() == before
+
+
 def test_renew_expired_user_before_sweep_starts_fresh(ssm, frozen):
     store.update("alice", expires_at="2026-10-05T11:59:59+00:00")
     ssm.users["alice"].update(uplinkBytes=100, downlinkBytes=200)
