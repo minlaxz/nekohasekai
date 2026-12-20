@@ -113,7 +113,8 @@ class MeshValidationError(ValueError):
     def __init__(self, field: str, message: str, row: int | None = None):
         self.field = field
         self.row = row
-        super().__init__(f"{field} row {row}: {message}" if row is not None else message)
+        self.public_message = f"{field} row {row}: {message}" if row is not None else message
+        super().__init__(self.public_message)
 
 
 def parse_mesh_routes(values: list[str]) -> list[str]:
@@ -204,13 +205,13 @@ class HostAlias(NamedTuple):
 _RFC1918 = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 
 
-def _private_host(value: str, field: str) -> ipaddress.IPv4Address:
+def _private_host(value: str, field: str, row: int) -> ipaddress.IPv4Address:
     try:
         address = ipaddress.IPv4Address(value)
     except ValueError:
-        raise ValueError(f"{field} must be a bare IPv4 address") from None
+        raise MeshValidationError("ts.via", f"{field} must be a bare IPv4 address", row) from None
     if not any(address in network for network in _RFC1918):
-        raise ValueError(f"{field} must be an RFC 1918 address")
+        raise MeshValidationError("ts.via", f"{field} must be an RFC 1918 address", row)
     return address
 
 
@@ -229,12 +230,7 @@ def parse_host_aliases(values: list[str]) -> list[HostAlias] | None:
 
 def parse_host_alias_rows(values: list[str]) -> list[HostAlias]:
     """A saved list or a complete replacement contains only full rows."""
-    aliases = []
-    for row, value in enumerate(values, 1):
-        try:
-            aliases.append(_parse_host_alias(value))
-        except ValueError as exc:
-            raise MeshValidationError("ts.via", str(exc), row) from None
+    aliases = [_parse_host_alias(value, row) for row, value in enumerate(values, 1)]
 
     real_rows = {host.real: row for row, host in enumerate(aliases, 1)}
     alias_rows = {}
@@ -247,16 +243,16 @@ def parse_host_alias_rows(values: list[str]) -> list[HostAlias]:
     return aliases
 
 
-def _parse_host_alias(value: str) -> HostAlias:
+def _parse_host_alias(value: str, row: int) -> HostAlias:
     parts = value.split(",")
     if len(parts) != 3:
-        raise ValueError("expected Site ID, real IPv4, alias IPv4")
+        raise MeshValidationError("ts.via", "expected Site ID, real IPv4, alias IPv4", row)
     # Bound the conversion even for an arbitrarily long decimal query value.
     site = parts[0].lstrip("0") or "0"
     if not re.fullmatch(r"[0-9]+", parts[0]) or len(site) > 5 or int(site) > 65535:
-        raise ValueError("Site ID must be a decimal integer from 0 through 65535")
-    real = _private_host(parts[1], "real IPv4")
-    alias = _private_host(parts[2], "alias IPv4")
+        raise MeshValidationError("ts.via", "Site ID must be a decimal integer from 0 through 65535", row)
+    real = _private_host(parts[1], "real IPv4", row)
+    alias = _private_host(parts[2], "alias IPv4", row)
     return HostAlias(int(site), real, alias)
 
 
@@ -594,10 +590,10 @@ def build_profile(
             via = parse_host_alias_rows(user.get("ts_via", []))
         if via:
             if not key:
-                raise ValueError("ts.via requires a Mesh key")
+                raise MeshValidationError("ts.via", "ts.via requires a Mesh key")
             validate_host_aliases(via, template, options, ip_cidrs)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except MeshValidationError as exc:
+        raise HTTPException(status_code=400, detail=exc.public_message) from None
     if key and not control_url:
         logger.error("User %s has a Mesh key but APP_TS_CONTROL_URL is empty", username)
         raise HTTPException(status_code=500, detail="APP_TS_CONTROL_URL is not set.")

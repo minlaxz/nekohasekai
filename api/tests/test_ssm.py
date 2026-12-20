@@ -16,7 +16,7 @@ from app.main import app  # noqa: E402
 from app import lifecycle, main, store  # noqa: E402
 from app import ssm_api  # noqa: E402
 from app.routes import ssm  # noqa: E402
-from app.utils import ssm_key  # noqa: E402
+from app.utils import MeshValidationError, ssm_key  # noqa: E402
 
 ADMIN = {"Authorization": "Basic " + base64.b64encode(b"admin:secret").decode()}
 JSON = {**ADMIN, "Accept": "application/json"}
@@ -1097,6 +1097,18 @@ def test_mesh_edit_identifies_inline_error_target(mesh_client, changes, field, r
     assert response.status_code == 400
     error = response.json()
     assert error["message"] and error["field"] == field and error.get("row") == row
+
+
+def test_mesh_edit_returns_only_public_validation_message(mesh_client, monkeypatch):
+    monkeypatch.setattr(MeshValidationError, "__str__", lambda self: "private diagnostics")
+    data = {"username": "alice", "ts.via": [ALIASES[0], "bad"]}
+    response = mesh_client.post("/ssm/mesh-routing", data=data, headers=JSON)
+    assert response.status_code == 400
+    assert response.json() == {
+        "message": "ts.via row 2: expected Site ID, real IPv4, alias IPv4",
+        "field": "ts.via",
+        "row": 2,
+    }
 
 
 def test_mesh_edit_identifies_non_text_alias_in_multipart_form(mesh_client):

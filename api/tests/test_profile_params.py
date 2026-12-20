@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app import main  # noqa: E402
+from app.utils import MeshValidationError  # noqa: E402
 
 
 @pytest.fixture
@@ -282,6 +283,17 @@ def test_alias_routes_literal_device_traffic_only_through_its_mesh_route(profile
         {"domain_suffix": ["alias.invalid"], "action": "predefined", "rcode": "NXDOMAIN"},
         *baseline["dns"]["rules"],
     ]
+
+
+@pytest.mark.parametrize("query, message", [
+    ("ts.via=bad", "ts.via row 1: expected Site ID, real IPv4, alias IPv4"),
+    (VIA, "ts.via requires ts.accept_routes=true"),
+])
+def test_profile_returns_only_public_mesh_message(profile, monkeypatch, query, message):
+    monkeypatch.setattr(MeshValidationError, "__str__", lambda self: "private diagnostics")
+    response = get(query)
+    assert response.status_code == 400
+    assert response.json() == {"detail": message}
 
 
 def test_invalid_aliases_take_precedence_over_missing_control_url(profile, monkeypatch):
