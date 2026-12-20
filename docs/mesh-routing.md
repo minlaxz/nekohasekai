@@ -203,6 +203,9 @@ sing-box matches just the alias `/32` and uses a private lookup to reach
 `fd7a:115c:a1e0:b1a:0:2:c0a8:65` through Mesh while preserving the port.
 B keeps the same 4via6 advertisement. Never advertise the alias.
 
+For a diagram of how `route.rules` calls `local-map` and what happens if
+the route disappears, see [IPv4 host aliases in sing-box](concepts/ipv4-host-alias.md).
+
 Mesh IPv6, route approval and access policy still apply. A can use an
 IPv4-only TUN without WARP. The API cannot check route availability, peer
 health or policy at fetch time. If sing-box captures a new connection to

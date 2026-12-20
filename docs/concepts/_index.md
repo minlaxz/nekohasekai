@@ -16,5 +16,6 @@ Built over time. Add a line when a new file lands.
 9. [subnet-router](subnet-router.md) — how to reach a device behind a peer and why advertising, approving, accepting and allowing a route are separate decisions.
 10. [exit-node](exit-node.md) — how a peer can carry internet traffic and what happens to local devices when you select it.
 11. [4via6](4via6.md) — how to reach two devices with the same IPv4 address on different networks, decode a site ID, and choose an optional IPv4 alias.
+12. [ipv4-host-alias](ipv4-host-alias.md) — how sing-box uses a private DNS lookup and five route rules to take an IPv4 connection to the right site.
 
-For a worked example using all four Mesh concepts, follow the [Mesh routing walkthrough](../mesh-routing.md).
+For a worked example using these Mesh concepts, follow the [Mesh routing walkthrough](../mesh-routing.md).

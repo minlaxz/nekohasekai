@@ -152,8 +152,9 @@ rule above it has looked up the addresses.
  rule: ip_cidr 93.184.0.0/16 ──▶ x   matches now
 ```
 
-On a TUN without fake-ip, `resolve` does nothing: the destination is already
-an IP.
+On a TUN without fake-ip, `resolve` skips the lookup while the destination
+is still an IP. An earlier `route-options` rule can replace that IP with a
+name. See [IPv4 host aliases](ipv4-host-alias.md) for an example.
 
 ## `port: 53` vs `protocol: dns`
 
@@ -240,7 +241,7 @@ A safe default order, top to bottom:
                                           reject/drop of known-bad IPs
                                           (cheaper: no sniff wait for these)
  2. { action: sniff }                     fills protocol and domain
- 3. (resolve, only for domain inbounds)   fills IPs for later ip_cidr rules
+ 3. (resolve, for a destination name)     fills IPs for later ip_cidr rules
  4. protocol / domain / rule_set rules    now see real values
  5. route.final                           explicit, never left empty
 ```

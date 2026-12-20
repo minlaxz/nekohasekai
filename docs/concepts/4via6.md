@@ -145,6 +145,9 @@ This shortcut works only for traffic that reaches A's rule. B advertises
 the encoded route and never sees the alias. Other clients need their own
 rule to use the shortcut. The mesh still carries IPv6.
 
+See [IPv4 host aliases in sing-box](ipv4-host-alias.md) to follow a single
+connection through the private DNS lookup and the route rules.
+
 ## How can you tell which printer answered?
 
 Give each printer a different name. Check that the original address returns
