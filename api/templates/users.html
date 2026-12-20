@@ -61,6 +61,7 @@
     <div class="user-grid col-labels" aria-hidden="true"><span>User</span><span>Access</span><span>Download</span><span>Upload</span><span>Last fetch</span></div>
     {% for user in users %}
       {% set entry = entries.get(user.username) %}
+      {% set routes = entry.ts_advertise_routes.split(',') if entry and entry.ts_advertise_routes else [] %}
       <details class="user" id="user-{{ loop.index }}">
         <summary class="user-grid">
           <span class="identity">
@@ -86,6 +87,20 @@
             </svg>
           </button>
           <span class="chevron" aria-hidden="true">&#x203a;</span>
+          <span class="mesh-summary">
+            {% if entry %}
+              {% if entry.ts_auth_key %}<span class="pill active">Mesh key set</span>
+              {% else %}<span class="pill disabled">No Mesh key · inactive</span>{% endif %}
+              <span class="route-count">Advertised routes {{ routes|length }}</span>
+              <span class="alias-count">IPv4 host aliases {{ entry.ts_via|length }}</span>
+              <span class="accept-routes">{% if entry.ts_accept_routes %}Accept routes{% endif %}</span>
+              <span class="advertise-exit">{% if entry.ts_advertise_exit_node %}Advertise as exit node{% endif %}</span>
+              <span class="use-exit">{% if entry.ts_exit_node %}Use exit node {{ entry.ts_exit_node }}{% endif %}</span>
+              {% if not entry.ts_auth_key %}
+                <span class="error alias-warning"{% if not entry.ts_via %} hidden{% endif %}>Inherited aliases block delivery (HTTP 400)</span>
+              {% endif %}
+            {% else %}Mesh unavailable · no stored user record{% endif %}
+          </span>
         </summary>
         <div class="user-detail">{% include "admin/user-detail.html" %}</div>
       </details>
@@ -138,7 +153,34 @@
     const exit = form.elements["ts.exit_node"];
     const rows = form.querySelector(".alias-rows");
     const add = form.querySelector(".add-alias");
-    const warning = form.querySelector(".alias-warning");
+    const user = form.closest(".user");
+    function showSavedMesh(result) {
+      const routes = result.advertise_routes;
+      const aliases = result.via;
+      const summary = user.querySelector(".mesh-summary");
+      summary.querySelector(".route-count").textContent = `Advertised routes ${routes.length}`;
+      summary.querySelector(".alias-count").textContent = `IPv4 host aliases ${aliases.length}`;
+      summary.querySelector(".accept-routes").textContent = result.accept_routes ? "Accept routes" : "";
+      summary.querySelector(".advertise-exit").textContent = result.advertise_exit_node ? "Advertise as exit node" : "";
+      summary.querySelector(".use-exit").textContent = result.exit_node ? `Use exit node ${result.exit_node}` : "";
+      user.querySelectorAll(".alias-warning").forEach(warning => warning.hidden = !aliases.length);
+
+      const saved = user.querySelector(".mesh-saved");
+      saved.hidden = !routes.length && !aliases.length;
+      saved.querySelector(".saved-routes").hidden = !routes.length;
+      saved.querySelector(".saved-aliases").hidden = !aliases.length;
+      saved.querySelector("ul").replaceChildren(...routes.map(route => {
+        const item = document.createElement("li");
+        item.textContent = route;
+        return item;
+      }));
+      const table = saved.querySelector("tbody");
+      table.replaceChildren();
+      for (const alias of aliases) {
+        const row = table.insertRow();
+        for (const value of alias.split(",")) row.insertCell().textContent = value;
+      }
+    }
     function clearErrors() {
       status.textContent = "";
       form.querySelectorAll('[role="alert"]').forEach(error => error.textContent = "");
@@ -174,7 +216,7 @@
         if (!response.ok) throw new Error(result.message || result.detail || "Could not save Mesh routing.");
         form.elements["ts.advertise_routes"].value = result.advertise_routes.join(", ");
         exit.value = result.exit_node;
-        if (warning) warning.hidden = !result.via.length;
+        showSavedMesh(result);
         status.textContent = "Mesh routing saved.";
       } catch (error) {
         const row = error.message.match(/^ts\.via row (\d+):/);

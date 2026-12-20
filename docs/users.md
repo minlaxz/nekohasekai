@@ -48,7 +48,9 @@ Without a key, routing defaults are inactive. Requests that inherit IPv4 host al
 
 See the [Mesh routing walkthrough](mesh-routing.md) for examples with two devices, an exit node and overlapping subnets.
 
-In **Managed users**, expand a user and find **Mesh routing**. Enter comma-separated IPv4 or IPv6 subnets under **Advertise routes**. Check **Accept routes** to use subnets offered by other devices. To send traffic through a peer, enter its name or IP under **Use exit node**. To offer this device as an exit node, leave that field empty and check **Advertise as exit node**.
+In **Managed users**, each row shows whether a Mesh key is set, the enabled switches, any selected exit node and counts of saved routes and aliases. Expand a user to inspect each advertised route and IPv4 host alias. Device URL overrides leave this summary and the editor unchanged.
+
+Under **Mesh routing**, enter comma-separated IPv4 or IPv6 subnets under **Advertise routes**. Check **Accept routes** to use subnets offered by other devices. To send traffic through a peer, enter its name or IP under **Use exit node**. To offer this device as an exit node, leave that field empty and check **Advertise as exit node**.
 
 For [overlapping LANs](mesh-routing.md#save-aliases-for-a-user), enable **Accept routes**, leave **Use exit node** blank and select **Add alias**. Enter the remote **Site ID** (for example, `2`), **Real IPv4** (`192.168.0.101`) and an unused **Alias IPv4** (`10.254.2.101`). Check each device’s LAN and peer routes for conflicts. Edit a row in place or choose **Remove alias**. Removing the last row clears the list when you save.
 

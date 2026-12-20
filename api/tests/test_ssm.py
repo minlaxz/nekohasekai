@@ -854,6 +854,64 @@ def test_stats_page_shows_mesh_form_above_warp_form(client, monkeypatch):
     assert "no stored user record" in html
 
 
+def _dashboard_users(client):
+    response = client.get("/ssm/server/v1/users", headers=HTML)
+    assert response.status_code == 200
+    users = {}
+    for row in response.text.split('<details class="user"')[1:]:
+        summary, detail = row.split("</summary>", 1)
+        name = summary.split("<b>", 1)[1].split("</b>", 1)[0]
+        users[name] = summary, detail.rsplit("</details>", 1)[0]
+    return users
+
+
+def test_collapsed_mesh_summary_distinguishes_saved_settings_from_live_only_users(mesh_client):
+    client = mesh_client
+    client.ssm.stats_rows = [{"username": "live-only"}]
+    _add_entry(client, "bob")
+    assert _set_mesh(client, "private-alice-key").status_code == 200
+    data = {"username": "alice", "ts.advertise_routes": "10.1.0.0/16,fd00::/64",
+            "ts.accept_routes": "true", "ts.advertise_exit_node": "true", "ts.via": ALIASES}
+    assert client.post("/ssm/mesh-routing", data=data, headers=JSON).status_code == 200
+    assert client.post("/ssm/mesh-routing", data={"username": "bob", "ts.exit_node": "office"},
+                       headers=JSON).status_code == 200
+
+    users = _dashboard_users(client)
+    alice, bob, live = (users[name][0] for name in ("alice", "bob", "live-only"))
+    assert "Mesh key set" in alice and "private-alice-key" not in alice
+    assert "Accept routes" in alice and "Advertise as exit node" in alice
+    assert "Advertised routes 2" in alice and "IPv4 host aliases 2" in alice
+    assert "office" not in alice and "inactive" not in alice
+    assert "No Mesh key" in bob and "inactive" in bob and "Use exit node office" in bob
+    assert "Accept routes" not in bob and "Advertise as exit node" not in bob
+    assert "Advertised routes 0" in bob and "IPv4 host aliases 0" in bob
+    assert "Mesh unavailable" in live
+    assert all(label not in live for label in ("Mesh key", "Advertised routes", "IPv4 host aliases"))
+
+
+def test_expanded_mesh_shows_saved_routes_and_mappings_through_key_changes(mesh_client):
+    client = mesh_client
+    data = {"username": "alice", "ts.advertise_routes": "10.1.0.9/16,fd00::1/64",
+            "ts.accept_routes": "true", "ts.via": ALIASES}
+    assert client.post("/ssm/mesh-routing", data=data, headers=JSON).status_code == 200
+    for key in ("", "private-key", "replacement-key", ""):
+        assert _set_mesh(client, key).status_code == 200
+        summary, detail = _dashboard_users(client)["alice"]
+        saved = detail.split("<form", 1)[0]
+        assert saved.index("10.1.0.0/16") < saved.index("fd00::/64")
+        assert saved.index("Site ID") < saved.index("Real IPv4") < saved.index("Alias IPv4")
+        first = "<td>7</td><td>192.168.0.101</td><td>10.254.7.101</td>"
+        second = "<td>4</td><td>192.168.0.101</td><td>10.254.4.101</td>"
+        assert saved.index(first) < saved.index(second)
+        assert "IPv4 host aliases 2" in summary
+        if key:
+            assert "Mesh key set" in summary and key not in summary + saved
+            assert "HTTP 400" not in summary + detail
+        else:
+            assert "inactive" in summary and "HTTP 400" in summary
+            assert "restore the Mesh key or remove all aliases" in detail
+
+
 def test_save_edit_and_clear_ordered_aliases_without_a_key(mesh_client):
     action = "/ssm/mesh-routing"
     data = {"username": "alice", "ts.accept_routes": "true", "ts.advertise_routes": "10.7.1.6/24",
@@ -869,8 +927,19 @@ def test_save_edit_and_clear_ordered_aliases_without_a_key(mesh_client):
     response = mesh_client.post(action, data={**data, "ts.via": edited}, headers=HTML, follow_redirects=False)
     assert response.status_code == 303 and response.headers["location"] == "/ssm/server/v1/users"
     assert store.get("alice")["ts_via"] == [edited]
+    summary, detail = _dashboard_users(mesh_client)["alice"]
+    assert "IPv4 host aliases 1" in summary and "Advertised routes 1" in summary
+    assert "10.254.8.1" in detail.split("<form", 1)[0] and "10.254.7.101" not in detail
+    rejected = {"username": "alice", "ts.exit_node": "office", "ts.via": ALIASES}
+    assert mesh_client.post(action, data=rejected, headers=JSON).status_code == 400
+    summary, detail = _dashboard_users(mesh_client)["alice"]
+    assert "IPv4 host aliases 1" in summary and "office" not in summary
+    assert "10.254.8.1" in detail.split("<form", 1)[0] and f'value="{edited}"' in detail
     assert mesh_client.post(action, data=data, headers=JSON).json()["via"] == []
     assert store.get("alice")["ts_via"] == []
+    summary, detail = _dashboard_users(mesh_client)["alice"]
+    assert "IPv4 host aliases 0" in summary and "Advertised routes 1" in summary
+    assert "10.254.8.1" not in detail and "10.7.1.0/24" in detail.split("<form", 1)[0]
 
 
 def test_mesh_routing_defaults_reach_dashboard_and_next_profile(client):
@@ -1008,6 +1077,8 @@ def test_device_overrides_never_change_saved_aliases_or_help(mesh_client, frozen
     client = mesh_client
     bob = client.post("/ssm/create", data={"username": "bob"}, headers=JSON).json()
     assert _set_mesh(client, "bob-key", "bob").status_code == 200
+    assert client.post("/ssm/mesh-routing", data={"username": "bob", "ts.exit_node": "office"},
+                       headers=JSON).status_code == 200
     assert _set_mesh(client, "alice-key").status_code == 200
     data = {"username": "alice", "ts.accept_routes": "true", "ts.via": ALIASES}
     assert client.post("/ssm/mesh-routing", data=data, headers=JSON).status_code == 200
@@ -1017,25 +1088,47 @@ def test_device_overrides_never_change_saved_aliases_or_help(mesh_client, frozen
     url = "/c" + credentials + "&dp=/q"
     device = url + "&ts.hostname=phone&ts.ephemeral=true&dh=phone.example&rr.ip_cidr=10.11.12.13"
     override = "&ts.via=5,10.0.0.1,10.254.5.1&ts.via=2,10.0.0.2,10.254.2.2"
+
+    def check_dashboard():
+        users = _dashboard_users(client)
+        summary, detail = users["alice"]
+        assert "Accept routes" in summary and "IPv4 host aliases 2" in summary
+        assert "Advertised routes 0" in summary and "Use exit node" not in summary
+        assert "10.254.7.101" in detail.split("<form", 1)[0]
+        assert all(f'name="ts.via" value="{row}"' in detail for row in ALIASES)
+        assert 'name="ts.accept_routes" value="true" checked' in detail
+        assert 'name="ts.exit_node" value=""' in detail
+        summary, detail = users["bob"]
+        assert "Use exit node office" in summary and "IPv4 host aliases 0" in summary
+        assert 'name="ts.exit_node" value="office"' in detail and "10.254.7.101" not in detail
+        for summary, detail in users.values():
+            for value in ("phone", "gateway", "10.11.12.13", "10.254.5.1", "10.254.2.2", "10.254.4.0/24",
+                          "ts.ephemeral", "ts.exit_node_allow_lan_access"):
+                assert value not in summary + detail
+
+    check_dashboard()
     replacement = client.get(device + override)
     assert replacement.status_code == 200
     assert replacement.text.index("10.254.5.1/32") < replacement.text.index("10.254.2.2/32")
     assert "10.254.7.101" not in replacement.text and "10.254.4.101" not in replacement.text
     assert "phone.example" in replacement.text and "10.11.12.13/32" in replacement.text
     assert store.get("alice") == {**saved, "last_fetch": frozen.isoformat()}
+    check_dashboard()
 
     monkeypatch.setattr(lifecycle, "now", lambda: frozen.replace(minute=1))
-    clear = client.get(device + "&ts.via=&ts.accept_routes=false&ts.exit_node=gateway")
+    clear = client.get(device + "&ts.via=&ts.accept_routes=false&ts.exit_node=gateway&ts.exit_node_allow_lan_access=true")
     assert clear.status_code == 200 and clear.json()["endpoints"][0]["exit_node"] == "gateway"
     assert "local-map" not in clear.text and "alias.invalid" not in clear.text
     after_clear = {**saved, "last_fetch": frozen.replace(minute=1).isoformat()}
     assert store.get("alice") == after_clear
+    check_dashboard()
     monkeypatch.setattr(lifecycle, "now", lambda: frozen.replace(minute=2))
     for conflict in ("ts.accept_routes=false", "ts.exit_node=gateway", "ts.advertise_routes=10.254.4.0/24",
                      "rr.ip_cidr=10.254.7.101", "ts.via=invalid", "ts.auth_key=wrong"):
         rejected = client.get(device + "&" + conflict)
         assert rejected.status_code == 400 and conflict.split("=")[0] in rejected.text
         assert store.get("alice") == after_clear
+    check_dashboard()
 
     assert "ts.via" not in client.get("/i" + credentials + override).text
     help_page = client.get("/help" + credentials + override).text
