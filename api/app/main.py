@@ -20,7 +20,7 @@ from . import auth, lifecycle
 from .routes.ssm import router as ssm_router
 from .ssm_api import SsmUnavailable
 from .utils import (
-    MeshOptions, build_profile, load_template, mesh_defaults, parse_host_alias, parse_mesh_exit_node,
+    MeshOptions, build_profile, load_template, mesh_defaults, parse_host_aliases, parse_mesh_exit_node,
     parse_mesh_routes, profile_url, user_entry, verify_user,
 )
 
@@ -179,7 +179,8 @@ def read_root(request: Request):
         "checked against ssm-api). Other params override the `APP_DEFAULT_*` values; "
         "`r4` is an optional User rule set URL; `r6` the WARP rule set URL (turns WARP on for a user with a WARP key); "
         "`rr.ip_cidr` an optional User IP list (comma-separated bare IPv4 addresses). "
-        "`ts.*` configures the Mesh endpoint and client routing. `ts.via` requires a Mesh key, "
+        "`ts.*` configures the Mesh endpoint and client routing. Repeat `ts.via` once per IPv4 host alias. "
+        "A nonempty alias list requires a Mesh key, "
         "route acceptance and no selected exit node."
     ),
 )
@@ -259,7 +260,7 @@ def read_config(
     if "ts.advertise_exit_node" in request.query_params:
         mesh_options["advertise_exit_node"] = ts_advertise_exit_node
     try:
-        via = parse_host_alias(ts_via)
+        via = parse_host_aliases(ts_via)
         if "ts.exit_node" in request.query_params:
             mesh_options["exit_node"] = parse_mesh_exit_node(ts_exit_node, ts_advertise_exit_node)
         if "ts.advertise_routes" in request.query_params:

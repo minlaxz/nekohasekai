@@ -213,42 +213,54 @@ def test_invalid_mesh_options_fail_loudly(seen, query):
 
 
 VIA = "ts.via=2,192.168.0.101,10.254.2.101"
+OTHER_SITE = "ts.via=3,192.168.0.101,10.254.3.101"
 
 
 @pytest.mark.parametrize("warp", [False, True])
-def test_alias_routes_literal_device_traffic_only_through_its_mesh_route(profile, warp):
+@pytest.mark.parametrize("query, aliases, destinations", [
+    (VIA, ["10.254.2.101/32"], ["fd7a:115c:a1e0:b1a:0:2:c0a8:65"]),
+    (OTHER_SITE + "&" + VIA, ["10.254.3.101/32", "10.254.2.101/32"],
+     ["fd7a:115c:a1e0:b1a:0:3:c0a8:65", "fd7a:115c:a1e0:b1a:0:2:c0a8:65"]),
+])
+def test_alias_routes_literal_device_traffic_only_through_its_mesh_route(profile, warp, query, aliases, destinations):
     fetch, user = profile
     user.update(warp_key="key", warp_ipv6="2606:4700::1/128")
     params = "ts.accept_routes=true" + ("&r6=https://example.org" if warp else "")
     baseline = fetch(params)
-    config = fetch(f"{params}&{VIA}")
+    config = fetch(f"{params}&{query}")
     assert config["inbounds"] == baseline["inbounds"]
     assert config["endpoints"] == baseline["endpoints"]
     assert config["endpoints"][0]["advertise_routes"] == []
 
     rules = config["route"]["rules"]
-    alias = {"inbound": ["tun-in", "mixed-in"], "ip_version": 4, "network": ["tcp", "udp"]}
-    literal = {**alias, "ip_cidr": ["10.254.2.101/32"]}
-    mapped = {**alias, "ip_cidr": ["fd7a:115c:a1e0:b1a:0:2:c0a8:65/128"]}
+    device = {"inbound": ["tun-in", "mixed-in"], "ip_version": 4, "network": ["tcp", "udp"]}
+    mapped = {**device, "ip_cidr": [ip + "/128" for ip in destinations]}
     hijack = rules.index({"port": 53, "action": "hijack-dns"})
-    assert rules[hijack - 1] == {**literal, "port": 53, "action": "reject"}
+    assert rules[hijack - 1] == {**device, "ip_cidr": aliases, "port": 53, "action": "reject"}
     start = next(i for i, r in enumerate(rules) if r.get("action") == "route-options")
     assert hijack < start
     assert rules[start - 1]["action"] == "reject"
     assert {"network": "tcp", "port": [5222, 853]} in rules[start - 1]["rules"]
-    label = rules[start]["override_address"]
-    assert label.endswith(".alias.invalid")
-    assert rules[start:start + 4] == [
-        {**literal, "action": "route-options", "override_address": label},
-        {**alias, "action": "resolve", "server": "local-map", "strategy": "ipv6_only", "disable_cache": True},
+    hosts = {}
+    for i, (alias, destination) in enumerate(zip(aliases, destinations, strict=True)):
+        rule = rules[start + i]
+        label = rule["override_address"]
+        assert label.endswith(".alias.invalid") and label not in hosts
+        assert rule == {**device, "ip_cidr": [alias], "action": "route-options", "override_address": label}
+        hosts[label] = [destination]
+
+    lookup = start + len(aliases)
+    assert rules[lookup:lookup + 3] == [
+        {**device, "action": "resolve", "server": "local-map", "strategy": "ipv6_only", "disable_cache": True},
         {**mapped, "preferred_by": "ts-ep", "outbound": "ts-ep"},
         {**mapped, "action": "reject"},
     ]
-    assert rules[start + 4]["preferred_by"] == "ts-ep"
+    assert rules[lookup + 3]["preferred_by"] == "ts-ep"
     assert all(r.get("outbound") in (None, "ts-ep") for r in rules[:start])
+    assert rules[:hijack - 1] + rules[hijack:start] + rules[lookup + 3:] == baseline["route"]["rules"]
     dns = config["dns"]
     assert dns["servers"] == baseline["dns"]["servers"] + [{
-        "type": "hosts", "tag": "local-map", "predefined": {label: ["fd7a:115c:a1e0:b1a:0:2:c0a8:65"]},
+        "type": "hosts", "tag": "local-map", "predefined": hosts,
     }]
     assert dns["rules"] == [
         {"domain_suffix": ["alias.invalid"], "action": "predefined", "rcode": "NXDOMAIN"},
@@ -290,7 +302,6 @@ def test_alias_requires_effective_mesh_key_route_acceptance_and_no_selected_exit
     *[(f"2,10.0.0.1,{ip}", "alias IPv4") for ip in (
         "", "10.0.0.1", "alice.example", "fd00::1", "10.0.0.2/32", "172.15.255.255", "100.64.0.1", "tskey-test",
     )],
-    ("&ts.via=", "one"), ("&" + VIA, "one"), ("2,192.168.0.101,10.254.2.101&" + VIA, "one"),
 ])
 def test_malformed_alias_identifies_field_without_echoing_credentials(profile, value, field):
     response = get("ts.accept_routes=true&ts.via=" + value)
@@ -306,9 +317,9 @@ def test_malformed_alias_identifies_field_without_echoing_credentials(profile, v
     ("10.254.2.101", "&ts.advertise_routes=fd00::/64,10.254.2.8/24", "ts.advertise_routes"),
 ])
 def test_alias_conflicts_with_known_addresses(profile, alias, extra, conflict):
-    response = get(f"ts.accept_routes=true&ts.via=2,192.168.0.101,{alias}{extra}")
+    response = get(f"ts.accept_routes=true&{OTHER_SITE}&ts.via=2,192.168.0.101,{alias}{extra}")
     assert response.status_code == 400
-    assert "ts.via" in response.text and conflict in response.text
+    assert "ts.via row 2" in response.text and conflict in response.text
 
 
 @pytest.mark.parametrize("site, real, expected", [
@@ -324,18 +335,24 @@ def test_4via6_destination_depends_on_site_and_real_host_only(profile, site, rea
         assert list(hosts["predefined"].values()) == [[expected]]
 
 
-def test_alias_and_other_overrides_are_per_fetch(monkeypatch, user_store, fake_ssm, frozen):
+def test_alias_list_and_other_overrides_are_isolated_between_fetches_and_users(monkeypatch, user_store, fake_ssm, frozen):
     from app.utils import ssm_key
 
     psk = "a" * 20 + "=="
     user_store.add(name="alice", password=psk, ts_auth_key="test-key", ts_accept_routes=True,
                    ts_advertise_routes="10.254.0.0/16")
     fake_ssm.users["alice"] = {"username": "alice", "uPSK": ssm_key(psk)}
+    bob_psk = "b" * 20 + "=="
+    user_store.add(name="bob", password=bob_psk, ts_auth_key="bob-key", ts_accept_routes=True)
+    fake_ssm.users["bob"] = {"username": "bob", "uPSK": ssm_key(bob_psk)}
     template = main.load_template(Path(__file__).resolve().parents[2] / "scaffolds/client")
     monkeypatch.setattr(main, "load_template", lambda: template)
     monkeypatch.setattr(main, "build_profile", partial(main.build_profile, control_url="https://hs.example"))
     original = user_store.get("alice")
-    query = VIA + "&ts.hostname=phone&ll=trace&dh=override.example&rr.ip_cidr=10.9.8.7"
+    query = f"{VIA}&{OTHER_SITE}&ts.hostname=phone&ll=trace&dh=override.example&rr.ip_cidr=10.9.8.7"
+    duplicate = get(f"{query}&{VIA}&ts.advertise_routes=")
+    assert duplicate.status_code == 400 and "row 3" in duplicate.text
+    assert user_store.get("alice") == original
     rejected = get(query)
     assert rejected.status_code == 400 and "ts.advertise_routes" in rejected.text
     assert user_store.get("alice") == original
@@ -343,11 +360,64 @@ def test_alias_and_other_overrides_are_per_fetch(monkeypatch, user_store, fake_s
     delivered = get(query + "&ts.advertise_routes=")
     assert delivered.status_code == 200
     assert delivered.json()["endpoints"][0]["hostname"] == "phone"
+    assert "10.254.2.101/32" in delivered.text and "10.254.3.101/32" in delivered.text
     assert "10.9.8.7/32" in delivered.text and "override.example" in delivered.text
     assert user_store.get("alice") == {**original, "last_fetch": frozen.isoformat()}
 
+    bob = TestClient(main.app).get(f"/c?j=bob&k={bob_psk}&dp=/q")
+    assert bob.status_code == 200 and bob.json()["endpoints"][0]["auth_key"] == "bob-key"
+    assert "local-map" not in bob.text and "phone" not in bob.text and "test-key" not in bob.text
+
+    replacement = get(OTHER_SITE + "&ts.advertise_routes=")
+    assert replacement.status_code == 200 and "10.254.3.101/32" in replacement.text
+    assert "10.254.2.101" not in replacement.text and "fd7a:115c:a1e0:b1a:0:2:c0a8:65" not in replacement.text
     fresh = get("")
     assert fresh.status_code == 200 and fresh.json() == get("ts.via=").json()
     assert fresh.json()["endpoints"][0]["advertise_routes"] == ["10.254.0.0/16"]
-    for value in ("phone", "override.example", "10.9.8.7", "local-map", "alias.invalid", "10.254.2.101"):
+    for value in ("phone", "override.example", "10.9.8.7", "local-map", "alias.invalid", "10.254.2.101", "10.254.3.101"):
         assert value not in fresh.text
+
+
+def test_aliases_at_one_site_can_select_different_hosts_or_share_a_destination(profile):
+    fetch, _ = profile
+    config = fetch(f"ts.accept_routes=true&{VIA}&ts.via=2,192.168.0.102,10.254.2.102"
+                   "&ts.via=2,192.168.0.101,10.254.2.201")
+    hosts = next(s["predefined"] for s in config["dns"]["servers"] if s["tag"] == "local-map")
+    overrides = [r for r in config["route"]["rules"] if r.get("action") == "route-options"]
+    assert [(r["ip_cidr"], hosts[r["override_address"]]) for r in overrides] == [
+        (["10.254.2.101/32"], ["fd7a:115c:a1e0:b1a:0:2:c0a8:65"]),
+        (["10.254.2.102/32"], ["fd7a:115c:a1e0:b1a:0:2:c0a8:66"]),
+        (["10.254.2.201/32"], ["fd7a:115c:a1e0:b1a:0:2:c0a8:65"]),
+    ]
+
+
+@pytest.mark.parametrize("query, row, field", [
+    ("ts.via=&ts.via=", 2, "empty"),
+    ("ts.via=&" + VIA, 1, "empty"),
+    (VIA + "&ts.via=", 2, "empty"),
+    (VIA + "&ts.via=3,10.0.0.1", 2, "Site ID, real IPv4, alias IPv4"),
+    (VIA + "&ts.via=65536,10.0.0.1,10.0.0.2", 2, "Site ID"),
+    (VIA + "&ts.via=3,tskey-test,10.0.0.2", 2, "real IPv4"),
+    (VIA + "&" + OTHER_SITE + "&ts.via=4,10.0.0.1,10.0.0.2:80", 3, "alias IPv4"),
+])
+def test_bad_alias_row_rejects_whole_profile_without_echoing_inputs(profile, query, row, field):
+    response = get("ts.accept_routes=true&" + query)
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert f"ts.via row {row}" in detail and field in detail
+    assert "tskey-test" not in response.text and "a" * 20 not in response.text
+    assert "10.254.2.101" not in response.text and "endpoints" not in response.json()
+
+
+@pytest.mark.parametrize("second, conflict", [
+    (VIA, "alias IPv4"),
+    ("ts.via=3,192.168.0.102,10.254.2.101", "alias IPv4"),
+    ("ts.via=3,192.168.0.102,192.168.0.101", "real IPv4"),
+    ("ts.via=3,10.254.2.101,10.254.3.101", "real IPv4"),
+])
+def test_alias_collisions_identify_both_rows_in_either_order(profile, second, conflict):
+    response = get(f"ts.accept_routes=true&{VIA}&{second}")
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "ts.via" in detail and "row 1" in detail and "row 2" in detail
+    assert "alias IPv4" in detail and conflict in detail

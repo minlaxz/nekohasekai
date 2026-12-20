@@ -258,7 +258,7 @@ The table shows initial defaults. [Saved routing defaults](#set-a-managed-users-
 | `ts.ephemeral` | boolean | `false` | Register a temporary device that the Mesh can remove after it goes offline. |
 | `ts.hostname` | string | Username | Request this device name on the Mesh. |
 | `ts.accept_routes` | boolean | `false` | Use subnets advertised by other Mesh devices. |
-| `ts.via` | string | Empty | Map an IPv4 host alias on this device. Supply `Site ID,real IPv4,alias IPv4`. |
+| `ts.via` | string array | `[]` | Repeat once per IPv4 host alias. Supply one complete `Site ID,real IPv4,alias IPv4` tuple per occurrence. |
 | `ts.exit_node` | string | Omitted | Send device traffic through this exit node by name or IP. |
 | `ts.exit_node_allow_lan_access` | boolean | `false` | With an exit node, send remaining private IPs directly, including private networks beyond the local LAN. |
 | `ts.advertise_routes` | string array | `[]` | Offer these IPv4 or IPv6 subnets to other Mesh devices. |
@@ -273,9 +273,19 @@ Use `true` or `false` for switches. Repeat `ts.advertise_routes` or separate CID
 
 Unknown `ts.*` names, invalid booleans or CIDRs, and advertising a default route (`/0`) return HTTP 400. Use `ts.advertise_exit_node=true` to advertise default routes. Selecting and advertising an exit node together also returns HTTP 400.
 
-**IPv4 host alias.** Append `&ts.accept_routes=true&ts.via=2,192.168.0.101,10.254.2.101` to the calling device’s URL. Dial `10.254.2.101` through TUN or the mixed proxy to reach Site 2. The real IP keeps its usual routing. One empty `ts.via=` means no alias. Repeating the option returns HTTP 400. The API saves no profile options and updates Last fetch only on success.
+**IPv4 host aliases.** Append the following to the calling device’s URL to reach two copies of `192.168.0.101` through TUN or the mixed proxy.
 
-Use a decimal Site ID from 0 through 65535 and two distinct bare RFC 1918 addresses. Choose an unused alias. The API rejects conflicts with the TUN subnet, WARP interface address, `rr.ip_cidr` or the device’s own advertised networks. Check the device’s LAN and other peers’ routes yourself. A mapping requires a Mesh key, enabled `ts.accept_routes` (saved or explicit) and no selected exit node. Use `ts.exit_node=` to clear a saved selection for this fetch. The device may advertise itself as an exit node.
+```text
+&ts.accept_routes=true&ts.via=2,192.168.0.101,10.254.2.101&ts.via=3,192.168.0.101,10.254.3.101
+```
+
+Dial `10.254.2.101` for Site 2 or `10.254.3.101` for Site 3, using the original service port. The real IP keeps its usual routing.
+
+- Omit `ts.via` to use the defaults. One or more mappings replace the entire list in request order for this fetch.
+- Use exactly one `ts.via=` to clear the list for this fetch. Repeated empty values and mixtures of empty and nonempty values are invalid.
+- A bad row or conflicting setting rejects the entire request with HTTP 400. The error identifies the row and field or the conflict. No profile options are saved. Only successful deliveries update Last fetch.
+
+Use a decimal Site ID from 0 through 65535 and bare RFC 1918 addresses. Each alias must be unique and differ from every real IPv4 in the list. Multiple aliases may reach one destination. A site may have multiple real hosts. The API rejects conflicts with the TUN subnet, WARP interface address, `rr.ip_cidr` or the device’s own advertised networks. Check the device’s local LAN and other peers’ routes for conflicts before assigning aliases. The API cannot see them. A mapping requires a Mesh key, enabled `ts.accept_routes` (saved or explicit) and no selected exit node. Use `ts.exit_node=` to clear a saved selection for this fetch. The device may advertise itself as an exit node.
 
 [Configure the remote router](mesh-routing.md#4-keep-both-printers-reachable) to advertise the encoded destination, approve the route and grant access to the service port. Mesh IPv6 is required even with IPv4-only TUN. The API cannot verify route availability. Only literal TCP and UDP connections to the alias use the private lookup. Proxy hostnames retain ordinary routing. Captured alias requests use the original port through Mesh or fail, including when the route disappears.
 

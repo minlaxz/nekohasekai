@@ -195,33 +195,55 @@ def _private_host(value: str, field: str) -> ipaddress.IPv4Address:
     try:
         address = ipaddress.IPv4Address(value)
     except ValueError:
-        raise ValueError(f"ts.via: {field} must be a bare IPv4 address") from None
+        raise ValueError(f"{field} must be a bare IPv4 address") from None
     if not any(address in network for network in _RFC1918):
-        raise ValueError(f"ts.via: {field} must be an RFC 1918 address")
+        raise ValueError(f"{field} must be an RFC 1918 address")
     return address
 
 
-def parse_host_alias(values: list[str]) -> HostAlias | None:
-    if not values or values == [""]:
+def parse_host_aliases(values: list[str]) -> list[HostAlias] | None:
+    """Omission inherits defaults (None). One empty occurrence explicitly clears them ([])."""
+    if not values:
         return None
-    if len(values) != 1:
-        raise ValueError("ts.via: only one mapping is supported")
-    parts = values[0].split(",")
+    if values == [""]:
+        return []
+    if "" in values:
+        row = 2 if values[:2] == ["", ""] else values.index("") + 1
+        raise ValueError(f"ts.via row {row}: an empty value must be the only occurrence")
+
+    aliases = []
+    for row, value in enumerate(values, 1):
+        try:
+            aliases.append(_parse_host_alias(value))
+        except ValueError as exc:
+            raise ValueError(f"ts.via row {row}: {exc}") from None
+
+    real_rows = {host.real: row for row, host in enumerate(aliases, 1)}
+    alias_rows = {}
+    for row, host in enumerate(aliases, 1):
+        if host.alias in alias_rows:
+            raise ValueError(f"ts.via row {row}: duplicate alias IPv4 from row {alias_rows[host.alias]}")
+        if host.alias in real_rows:
+            raise ValueError(f"ts.via row {row}: alias IPv4 conflicts with real IPv4 in row {real_rows[host.alias]}")
+        alias_rows[host.alias] = row
+    return aliases
+
+
+def _parse_host_alias(value: str) -> HostAlias:
+    parts = value.split(",")
     if len(parts) != 3:
-        raise ValueError("ts.via: expected Site ID, real IPv4, alias IPv4")
+        raise ValueError("expected Site ID, real IPv4, alias IPv4")
     # Bound the conversion even for an arbitrarily long decimal query value.
     site = parts[0].lstrip("0") or "0"
     if not re.fullmatch(r"[0-9]+", parts[0]) or len(site) > 5 or int(site) > 65535:
-        raise ValueError("ts.via: Site ID must be a decimal integer from 0 through 65535")
+        raise ValueError("Site ID must be a decimal integer from 0 through 65535")
     real = _private_host(parts[1], "real IPv4")
     alias = _private_host(parts[2], "alias IPv4")
-    if alias == real:
-        raise ValueError("ts.via: alias IPv4 must differ from real IPv4")
     return HostAlias(int(site), real, alias)
 
 
-def validate_host_alias(
-    via: HostAlias, template: dict[str, Any], options: MeshOptions, user_ips: list[str],
+def validate_host_aliases(
+    via: list[HostAlias], template: dict[str, Any], options: MeshOptions, user_ips: list[str],
 ) -> None:
     if not options.get("accept_routes"):
         raise ValueError("ts.via requires ts.accept_routes=true")
@@ -234,22 +256,31 @@ def validate_host_alias(
         ("TUN subnet", tun), ("WARP interface", warp),
         ("rr.ip_cidr", user_ips), ("ts.advertise_routes", options.get("advertise_routes", [])),
     ):
-        if any(via.alias in ipaddress.ip_network(cidr, strict=False) for cidr in cidrs):
-            raise ValueError(f"ts.via: alias IPv4 conflicts with {name}")
+        networks = [ipaddress.ip_network(cidr, strict=False) for cidr in cidrs]
+        for row, host in enumerate(via, 1):
+            if any(host.alias in network for network in networks):
+                raise ValueError(f"ts.via row {row}: alias IPv4 conflicts with {name}")
 
 
-def apply_host_alias(rules: list[dict[str, Any]], dns: dict[str, Any], via: HostAlias) -> None:
-    site, real, alias = via
+def apply_host_aliases(rules: list[dict[str, Any]], dns: dict[str, Any], via: list[HostAlias]) -> None:
     prefix = ipaddress.IPv6Address("fd7a:115c:a1e0:b1a::")
-    # 4via6 places a 32-bit site field between the fixed /64 and the real IPv4.
-    destination = str(prefix + (site << 32) + int(real))
-    label = f"site{site}.alias.invalid"
-    dns["servers"].append({"type": "hosts", "tag": "local-map", "predefined": {label: [destination]}})
-    dns["rules"].insert(0, {"domain_suffix": ["alias.invalid"], "action": "predefined", "rcode": "NXDOMAIN"})
-
     device = {"inbound": ["tun-in", "mixed-in"], "ip_version": 4, "network": ["tcp", "udp"]}
-    literal = {**device, "ip_cidr": [f"{alias}/32"]}
-    mapped = {**device, "ip_cidr": [f"{destination}/128"]}
+    hosts = {}
+    overrides = []
+    for site, real, alias in via:
+        # 4via6 places a 32-bit site field between the fixed /64 and the real IPv4.
+        destination = str(prefix + (site << 32) + int(real))
+        # Several hosts can share a site, and several aliases can share one host.
+        label = f"site{site}-{int(real):08x}.alias.invalid"
+        hosts[label] = [destination]
+        overrides.append({
+            **device, "ip_cidr": [f"{alias}/32"], "action": "route-options", "override_address": label,
+        })
+
+    dns["servers"].append({"type": "hosts", "tag": "local-map", "predefined": hosts})
+    dns["rules"].insert(0, {"domain_suffix": ["alias.invalid"], "action": "predefined", "rcode": "NXDOMAIN"})
+    literal = {**device, "ip_cidr": [f"{row.alias}/32" for row in via]}
+    mapped = {**device, "ip_cidr": [f"{address}/128" for (address,) in hosts.values()]}
     hijack = next(i for i, r in enumerate(rules) if r.get("action") == "hijack-dns")
     rules.insert(hijack, {**literal, "port": 53, "action": "reject"})
 
@@ -257,7 +288,7 @@ def apply_host_alias(rules: list[dict[str, Any]], dns: dict[str, Any], via: Host
     # Resolve acts only on names, so other literal IPv4 flows pass through unchanged.
     mesh = next(i for i, r in enumerate(rules) if r.get("preferred_by") == MESH_ENDPOINT_TAG)
     rules[mesh:mesh] = [
-        {**literal, "action": "route-options", "override_address": label},
+        *overrides,
         {**device, "action": "resolve", "server": "local-map", "strategy": "ipv6_only", "disable_cache": True},
         {**mapped, "preferred_by": MESH_ENDPOINT_TAG, "outbound": MESH_ENDPOINT_TAG},
         {**mapped, "action": "reject"},
@@ -485,7 +516,7 @@ def build_profile(
     rules_v6_url: str = "",
     user_ips: str = "",
     mesh_options: MeshOptions | None = None,
-    via: HostAlias | None = None,
+    via: list[HostAlias] | None = None,
     control_url: str = APP_TS_CONTROL_URL,
     fetch_rules: Callable[[str], Dict[str, List[str]]] = fetch_user_rules,
 ) -> Dict[str, Any]:
@@ -547,12 +578,12 @@ def build_profile(
         if not key:
             raise HTTPException(status_code=400, detail="ts.via requires a Mesh key")
         try:
-            validate_host_alias(via, template, options, ip_cidrs)
+            validate_host_aliases(via, template, options, ip_cidrs)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
     endpoints = apply_mesh(endpoints, config["route"], dns, username, key, control_url, options)
     if via:
-        apply_host_alias(config["route"]["rules"], dns, via)
+        apply_host_aliases(config["route"]["rules"], dns, via)
     # A WARP rule set (r6) turns WARP on: its domains get AAAA answers and IPv6 goes to warp-ep.
     warp_key = (user.get("warp_key") or "") if rules_v6_url else ""
     warp_domains = fetch_rules(rules_v6_url) if warp_key else {}
