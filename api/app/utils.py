@@ -10,7 +10,7 @@ import logging
 import os
 import time
 import urllib.parse
-from typing import Any, Callable, Dict, List, TypedDict
+from typing import Any, Callable, Dict, List, NamedTuple, TypedDict
 
 import anyio
 import httpx
@@ -107,6 +107,15 @@ class MeshOptions(TypedDict, total=False):
     advertise_exit_node: bool
 
 
+class MeshValidationError(ValueError):
+    """A safe message for both callers, with the admin form field and one-based alias row."""
+
+    def __init__(self, field: str, message: str, row: int | None = None):
+        self.field = field
+        self.row = row
+        super().__init__(f"{field} row {row}: {message}" if row is not None else message)
+
+
 def parse_mesh_routes(values: list[str]) -> list[str]:
     """Accept repeated or comma-separated CIDRs. Tailscale requires masked prefixes."""
     if len(values) == 1 and not values[0].strip():
@@ -120,9 +129,13 @@ def parse_mesh_routes(values: list[str]) -> list[str]:
                     raise ValueError
                 network = ipaddress.ip_network(cidr, strict=False)
             except ValueError:
-                raise ValueError(f"ts.advertise_routes: invalid CIDR {cidr!r}") from None
+                raise MeshValidationError(
+                    "ts.advertise_routes", f"ts.advertise_routes: invalid CIDR at position {len(routes) + 1}"
+                ) from None
             if network.prefixlen == 0:
-                raise ValueError("ts.advertise_routes: use ts.advertise_exit_node for default routes")
+                raise MeshValidationError(
+                    "ts.advertise_routes", "ts.advertise_routes: use ts.advertise_exit_node for default routes"
+                )
             routes.append(str(network))
     return routes
 
@@ -130,7 +143,7 @@ def parse_mesh_routes(values: list[str]) -> list[str]:
 def parse_mesh_exit_node(value: str, advertise: bool) -> str:
     node = value.strip()
     if node and advertise:
-        raise ValueError("ts.exit_node cannot be used with ts.advertise_exit_node=true")
+        raise MeshValidationError("ts.exit_node", "ts.exit_node cannot be used with ts.advertise_exit_node=true")
     return node
 
 
@@ -180,6 +193,124 @@ def apply_mesh_routes(route: Dict[str, Any], endpoint: Dict[str, Any]) -> None:
         len(rules),
     )
     rules[first_outbound:first_outbound] = mesh_rules
+
+
+class HostAlias(NamedTuple):
+    site: int
+    real: ipaddress.IPv4Address
+    alias: ipaddress.IPv4Address
+
+
+_RFC1918 = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+
+
+def _private_host(value: str, field: str) -> ipaddress.IPv4Address:
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ValueError:
+        raise ValueError(f"{field} must be a bare IPv4 address") from None
+    if not any(address in network for network in _RFC1918):
+        raise ValueError(f"{field} must be an RFC 1918 address")
+    return address
+
+
+def parse_host_aliases(values: list[str]) -> list[HostAlias] | None:
+    """Omission inherits defaults (None). One empty occurrence explicitly clears them ([])."""
+    if not values:
+        return None
+    if values == [""]:
+        return []
+    if "" in values:
+        row = 2 if values[:2] == ["", ""] else values.index("") + 1
+        raise MeshValidationError("ts.via", "an empty value must be the only occurrence", row)
+
+    return parse_host_alias_rows(values)
+
+
+def parse_host_alias_rows(values: list[str]) -> list[HostAlias]:
+    """A saved list or a complete replacement contains only full rows."""
+    aliases = []
+    for row, value in enumerate(values, 1):
+        try:
+            aliases.append(_parse_host_alias(value))
+        except ValueError as exc:
+            raise MeshValidationError("ts.via", str(exc), row) from None
+
+    real_rows = {host.real: row for row, host in enumerate(aliases, 1)}
+    alias_rows = {}
+    for row, host in enumerate(aliases, 1):
+        if host.alias in alias_rows:
+            raise MeshValidationError("ts.via", f"duplicate alias IPv4 from row {alias_rows[host.alias]}", row)
+        if host.alias in real_rows:
+            raise MeshValidationError("ts.via", f"alias IPv4 conflicts with real IPv4 in row {real_rows[host.alias]}", row)
+        alias_rows[host.alias] = row
+    return aliases
+
+
+def _parse_host_alias(value: str) -> HostAlias:
+    parts = value.split(",")
+    if len(parts) != 3:
+        raise ValueError("expected Site ID, real IPv4, alias IPv4")
+    # Bound the conversion even for an arbitrarily long decimal query value.
+    site = parts[0].lstrip("0") or "0"
+    if not re.fullmatch(r"[0-9]+", parts[0]) or len(site) > 5 or int(site) > 65535:
+        raise ValueError("Site ID must be a decimal integer from 0 through 65535")
+    real = _private_host(parts[1], "real IPv4")
+    alias = _private_host(parts[2], "alias IPv4")
+    return HostAlias(int(site), real, alias)
+
+
+def validate_host_aliases(
+    via: list[HostAlias], template: dict[str, Any], options: MeshOptions, user_ips: list[str],
+) -> None:
+    if not options.get("accept_routes"):
+        raise MeshValidationError("ts.accept_routes", "ts.via requires ts.accept_routes=true")
+    if options.get("exit_node"):
+        raise MeshValidationError("ts.exit_node", "ts.via cannot be used with ts.exit_node")
+
+    tun = [a for ib in template["inbounds"] if ib["type"] == "tun" for a in ib["address"]]
+    warp = [a for ep in template["endpoints"] if ep["tag"] == WARP_ENDPOINT_TAG for a in ep["address"]]
+    for name, cidrs in (
+        ("TUN subnet", tun), ("WARP interface", warp),
+        ("rr.ip_cidr", user_ips), ("ts.advertise_routes", options.get("advertise_routes", [])),
+    ):
+        networks = [ipaddress.ip_network(cidr, strict=False) for cidr in cidrs]
+        for row, host in enumerate(via, 1):
+            if any(host.alias in network for network in networks):
+                raise MeshValidationError("ts.via", f"alias IPv4 conflicts with {name}", row)
+
+
+def apply_host_aliases(rules: list[dict[str, Any]], dns: dict[str, Any], via: list[HostAlias]) -> None:
+    prefix = ipaddress.IPv6Address("fd7a:115c:a1e0:b1a::")
+    device = {"inbound": ["tun-in", "mixed-in"], "ip_version": 4, "network": ["tcp", "udp"]}
+    hosts = {}
+    overrides = []
+    for site, real, alias in via:
+        # 4via6 places a 32-bit site field between the fixed /64 and the real IPv4.
+        destination = str(prefix + (site << 32) + int(real))
+        # Several hosts can share a site, and several aliases can share one host.
+        label = f"site{site}-{int(real):08x}.alias.invalid"
+        hosts[label] = [destination]
+        overrides.append({
+            **device, "ip_cidr": [f"{alias}/32"], "action": "route-options", "override_address": label,
+        })
+
+    dns["servers"].append({"type": "hosts", "tag": "local-map", "predefined": hosts})
+    dns["rules"].insert(0, {"domain_suffix": ["alias.invalid"], "action": "predefined", "rcode": "NXDOMAIN"})
+    literal = {**device, "ip_cidr": [f"{row.alias}/32" for row in via]}
+    mapped = {**device, "ip_cidr": [f"{address}/128" for (address,) in hosts.values()]}
+    hijack = next(i for i, r in enumerate(rules) if r.get("action") == "hijack-dns")
+    rules.insert(hijack, {**literal, "port": 53, "action": "reject"})
+
+    # ip_version still describes the original destination after the override.
+    # Resolve acts only on names, so other literal IPv4 flows pass through unchanged.
+    mesh = next(i for i, r in enumerate(rules) if r.get("preferred_by") == MESH_ENDPOINT_TAG)
+    rules[mesh:mesh] = [
+        *overrides,
+        {**device, "action": "resolve", "server": "local-map", "strategy": "ipv6_only", "disable_cache": True},
+        {**mapped, "preferred_by": MESH_ENDPOINT_TAG, "outbound": MESH_ENDPOINT_TAG},
+        {**mapped, "action": "reject"},
+    ]
 
 
 def apply_mesh(
@@ -319,8 +450,8 @@ def parse_user_ips(raw: str) -> List[str]:
     """A User IP list (`rr.ip_cidr`) as sing-box `ip_cidr` values: bare IPv4 only, one host each."""
     try:
         return [f"{ipaddress.IPv4Address(ip)}/32" for ip in raw.split(",")]
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=f"rr.ip_cidr: {exc}")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="rr.ip_cidr: expected bare IPv4 addresses") from None
 
 
 def apply_user_rules(route: Dict[str, Any], matchers: Dict[str, List[str]]) -> None:
@@ -403,6 +534,7 @@ def build_profile(
     rules_v6_url: str = "",
     user_ips: str = "",
     mesh_options: MeshOptions | None = None,
+    via: list[HostAlias] | None = None,
     control_url: str = APP_TS_CONTROL_URL,
     fetch_rules: Callable[[str], Dict[str, List[str]]] = fetch_user_rules,
 ) -> Dict[str, Any]:
@@ -441,16 +573,14 @@ def build_profile(
     apply_full_mode(config["route"], bool(user.get("admin")))
     if rules_url:
         apply_user_rules(config["route"], fetch_rules(rules_url))
-    if user_ips:
-        apply_user_rules(config["route"], {"ip_cidr": parse_user_ips(user_ips)})
+    ip_cidrs = parse_user_ips(user_ips) if user_ips else []
+    if ip_cidrs:
+        apply_user_rules(config["route"], {"ip_cidr": ip_cidrs})
     if rules_detour:
         if rules_detour not in {hc["tag"] for hc in config["http_clients"]}:
-            raise HTTPException(status_code=400, detail=f"rd: no HTTP client tagged {rules_detour!r}")
+            raise HTTPException(status_code=400, detail="rd: unknown HTTP client")
         apply_rules_detour(config["route"], rules_detour)
     key = user.get("ts_auth_key") or ""
-    if key and not control_url:
-        logger.error("User %s has a Mesh key but APP_TS_CONTROL_URL is empty", username)
-        raise HTTPException(status_code=500, detail="APP_TS_CONTROL_URL is not set.")
     options = mesh_defaults(user)
     if mesh_options:
         # A device can switch exit roles without also having to clear the opposite default.
@@ -459,7 +589,21 @@ def build_profile(
         if mesh_options.get("advertise_exit_node"):
             options["exit_node"] = ""
         options.update(mesh_options)
+    try:
+        if via is None:
+            via = parse_host_alias_rows(user.get("ts_via", []))
+        if via:
+            if not key:
+                raise ValueError("ts.via requires a Mesh key")
+            validate_host_aliases(via, template, options, ip_cidrs)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if key and not control_url:
+        logger.error("User %s has a Mesh key but APP_TS_CONTROL_URL is empty", username)
+        raise HTTPException(status_code=500, detail="APP_TS_CONTROL_URL is not set.")
     endpoints = apply_mesh(endpoints, config["route"], dns, username, key, control_url, options)
+    if via:
+        apply_host_aliases(config["route"]["rules"], dns, via)
     # A WARP rule set (r6) turns WARP on: its domains get AAAA answers and IPv6 goes to warp-ep.
     warp_key = (user.get("warp_key") or "") if rules_v6_url else ""
     warp_domains = fetch_rules(rules_v6_url) if warp_key else {}

@@ -1,5 +1,7 @@
 set -e
 grep -qw 'rdinit=/init' /proc/cmdline || exit 1
+matrix=
+grep -qw matrix /proc/cmdline && matrix=matrix
 # Two routers in separate network namespaces, each with a separate LAN host.
 router() { nsenter -t "$(cat /router$site)" -n "$@"; }
 host() { nsenter -t "$(cat /host$site)" -n "$@"; }
@@ -20,10 +22,10 @@ for site in 2 3; do
     host /sbin/ip link set lo up
     host /sbin/ip link set eth0 up
     host /sbin/ip addr add 192.168.0.101/24 dev eth0
-    host python3 /probe.py site$site >/service$site 2>&1 &
+    host python3 /probe.py site$site $matrix >/service$site 2>&1 &
 done
 /sbin/ip route add default via 172.28.0.2
-python3 /probe.py upstairs >/local 2>&1 &
+python3 /probe.py upstairs $matrix >/local 2>&1 &
 headscale serve >/hs.log 2>&1 &
 for i in $(seq 40); do [ -S /hs.sock ] && break; sleep 0.5; done
 headscale users create lab >/dev/null || { tail /hs.log; exit 1; }
@@ -38,17 +40,23 @@ done
 # Fresh database. Site 2 enrolled first (node 1), then site 3 (node 2).
 headscale nodes approve-routes -i 2 -r $OTHER/128
 sed "s/AUTHKEY/$(cat /key)/" /base.json >/client.json
-sing-box run -c /client.json >/a.log 2>&1 &
+sing-box run -c /client.json >>/a.log 2>&1 &
 for i in $(seq 50); do grep -q 'sing-box started' /a.log && break; sleep 0.5; done
-grep -q 'sing-box started' /a.log || { tail /a.log; exit 1; }
+grep -q 'sing-box started' /a.log || { echo 'sing-box failed to start'; exit 1; }
 sleep 4
 headscale nodes list-routes
 /sbin/ip route get 10.254.2.101
+if grep -Eqw 'markers|matrix' /proc/cmdline; then /sbin/ip route get 10.254.3.101; fi
+/sbin/ip route get 192.168.0.101
 probe() {
     echo "=== $1"
+    if [ "$matrix" ]; then
+        python3 /probe.py "$2" "$3" "$1"
+        return
+    fi
     line=$(wc -l </a.log)
     python3 /probe.py "$2" "$3"
-    tail -n +$((line+1)) /a.log | grep -E '=> (reject|route\()|missing Tailscale IPv6|outbound (packet )?connection to .fd7a' | sort -u || true
+    tail -n +$((line+1)) /a.log | grep -E '=> (reject|route\()|missing Tailscale IPv6|outbound (packet )?connection to' | sort -u || true
     echo "service requests so far (site 2, site 3, local)"
     wc -l /service2 /service3 /local
 }
@@ -58,21 +66,42 @@ headscale nodes approve-routes -i 1 -r $MAP/128
 sleep 4
 headscale nodes list-routes
 probe approved 10.254.2.101 8081
-probe other-site 10.254.3.101 8081
+if ! grep -qw smoke /proc/cmdline; then
+    probe other-site 10.254.3.101 8081
+fi
 if ! grep -qw ipv4only /proc/cmdline; then
-    probe denied 10.254.2.101 8082
-    probe dns 10.254.2.101 53
+    if ! grep -Eqw 'smoke|markers' /proc/cmdline; then
+        probe denied 10.254.2.101 8082
+        probe dns 10.254.2.101 53
+    fi
     headscale nodes approve-routes -i 1 -r ''
     sleep 4
+    headscale nodes list-routes
     probe withdrawn 10.254.2.101 8081
-    probe still-up 10.254.3.101 8081
+    grep -qw smoke /proc/cmdline || probe still-up 10.254.3.101 8081
     headscale nodes approve-routes -i 1 -r $MAP/128
     sleep 4
     probe restored 10.254.2.101 8081
+    if grep -Eqw 'smoke|markers' /proc/cmdline; then
+        cat /service2 /service3 /local
+        exit 0
+    fi
+    if [ "$matrix" ]; then
+        echo '=== controls'
+        python3 /probe.py controls
+    fi
     site=2
     router /sbin/ip link set uplink down
     sleep 3
     probe offline 10.254.2.101 8081
+fi
+if [ "$matrix" ]; then
+    sleep 2
+    echo '=== decisions'
+    grep -E '^BEGIN |router: .*=> |missing Tailscale IPv6|outbound/|outbound (packet )?connection|dns: .*example.org' /a.log
+    echo '=== receivers'
+    cat /service2 /service3 /local
+    exit 0
 fi
 echo "WireGuard route selections"
 grep -c "=> route(warp-ep)" /a.log || true

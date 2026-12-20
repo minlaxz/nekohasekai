@@ -20,8 +20,8 @@ from . import auth, lifecycle
 from .routes.ssm import router as ssm_router
 from .ssm_api import SsmUnavailable
 from .utils import (
-    MeshOptions, build_profile, load_template, mesh_defaults, parse_mesh_exit_node, parse_mesh_routes,
-    profile_url, user_entry, verify_user,
+    MeshOptions, build_profile, load_template, mesh_defaults, parse_host_aliases, parse_mesh_exit_node,
+    parse_mesh_routes, profile_url, user_entry, verify_user,
 )
 
 scheduler: AsyncIOScheduler = AsyncIOScheduler()
@@ -50,10 +50,15 @@ async def internal_error(request: Request, exc: Exception) -> Response:
 
 
 async def validation_error(request: Request, exc: RequestValidationError) -> Response:
-    logging.info(f"400 Error: {exc}")
+    # FastAPI's error repr includes the original input, which may be a credential.
+    if all(error["loc"][0] == "query" for error in exc.errors()):
+        message = "; ".join(f"{error['loc'][-1]}: {error['msg']}" for error in exc.errors())
+    else:
+        message = str(exc)
+    logging.info("400 Error: %s", message)
     return JSONResponse(
         status_code=400,
-        content={"message": str(exc)},
+        content={"message": message},
     )
 
 
@@ -179,7 +184,9 @@ def read_root(request: Request):
         "checked against ssm-api). Other params override the `APP_DEFAULT_*` values; "
         "`r4` is an optional User rule set URL; `r6` the WARP rule set URL (turns WARP on for a user with a WARP key); "
         "`rr.ip_cidr` an optional User IP list (comma-separated bare IPv4 addresses). "
-        "`ts.*` configures the Mesh endpoint for users with a Mesh key."
+        "`ts.*` configures the Mesh endpoint and client routing. Repeat `ts.via` once per IPv4 host alias. "
+        "A nonempty alias list requires a Mesh key, "
+        "route acceptance and no selected exit node."
     ),
 )
 def read_config(
@@ -204,6 +211,7 @@ def read_config(
     rd: str = "proxy",
     # User IP list: comma-separated bare IPv4 addresses (optional)
     rr_ip_cidr: list[str] = Query(default=[], alias="rr.ip_cidr"),
+    ts_via: list[str] = Query(default=[], alias="ts.via"),
     ts_ephemeral: bool = Query(False, alias="ts.ephemeral"),
     ts_hostname: str = Query("", alias="ts.hostname"),
     ts_accept_routes: bool = Query(False, alias="ts.accept_routes"),
@@ -235,7 +243,7 @@ def read_config(
 
     # A dropped field would look like a working profile with the requested route missing.
     for param in request.query_params:
-        if param.startswith("ts.") and param[3:] not in MeshOptions.__annotations__:
+        if param.startswith("ts.") and param != "ts.via" and param[3:] not in MeshOptions.__annotations__:
             raise HTTPException(status_code=400, detail=f"{param}: unknown Mesh field")
         if param.startswith("rr.") and param != "rr.ip_cidr":
             raise RequestValidationError([
@@ -257,6 +265,7 @@ def read_config(
     if "ts.advertise_exit_node" in request.query_params:
         mesh_options["advertise_exit_node"] = ts_advertise_exit_node
     try:
+        via = parse_host_aliases(ts_via)
         if "ts.exit_node" in request.query_params:
             mesh_options["exit_node"] = parse_mesh_exit_node(ts_exit_node, ts_advertise_exit_node)
         if "ts.advertise_routes" in request.query_params:
@@ -298,6 +307,7 @@ def read_config(
         rules_v6_url=r6,
         user_ips=",".join(rr_ip_cidr),
         mesh_options=mesh_options,
+        via=via,
     )
     lifecycle.record_fetch(j)
     return config
@@ -332,6 +342,8 @@ def read_help(request: Request, j: str = "", k: str = ""):
         if name not in ("request", "j", "k")
     }
     config_url = f"https://{APP_HOST}/c?" + urllib.parse.urlencode({"j": j, "k": k})
-    return templates.TemplateResponse(
-        request, "help.html", {"defaults": defaults, "mesh": mesh_defaults(user_entry(j)), "config_url": config_url}
-    )
+    user = user_entry(j)
+    return templates.TemplateResponse(request, "help.html", {
+        "defaults": defaults, "mesh": mesh_defaults(user), "config_url": config_url,
+        "via": user.get("ts_via", []), "has_mesh_key": bool(user.get("ts_auth_key")),
+    })

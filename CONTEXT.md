@@ -28,8 +28,8 @@ Single bounded context. Glossary of domain terms as used in this repo. Mechanics
 - **Managed user** — one Shadowsocks identity held by ssm-api; the only per-user identity. Called SSM user in the admin UI. Added or removed with no sing-box restart.
 - **User record** — one Managed user's entry in the API's store: name, PSK, admin flag, and optional Mesh key, Mesh routing defaults, WARP key, Expiry, Disabled flag, Last fetch. The store is the source of truth; the API mirrors it into ssm-api (ADR 0003, ADR 0006).
 - **Users file** — retired. `users.json`, the store of User records before ADR 0006.
-- **User import** — the admin adding User records from CSV. Add-only and all-or-nothing (`docs/api.md`).
-- **User export** — the admin downloading every User record as CSV in the User import shape. Holds every secret in plain text; treat it like `.env`.
+- **User import** — the admin adding User records from CSV. Add-only and all-or-nothing (`docs/api.md`). The CSV excludes the Mesh key and Mesh routing defaults (ADR 0009).
+- **User export** — the admin downloading users in the **User import** format. The file contains plaintext credentials and must be protected like `.env`.
 - **Admin credential** — the single username/password pair that gates every admin route. Unset means the admin surface is closed, not open.
 - **Admin flag** — a setting on a **User record** that gives the **Managed user** Full mode in their next **Profile config** and protects them from being disabled or deleted. Dashboard access still requires the **Admin credential**.
 - **PSK** — the user's Shadowsocks password (`k`): 20 base64 characters plus `==`. Must be unique: SS-2022 identifies a user by key, so two Managed users with one PSK are one user to sing-box (last name wins, stats merge, Expiry on one does nothing).
@@ -56,9 +56,13 @@ Single bounded context. Glossary of domain terms as used in this repo. Mechanics
 - **User rule set** — a rule-set file the user hosts and passes by URL (`r4`); its domains are proxied in Partial mode.
 - **User IP list** — single IPv4 addresses the user passes (`rr.ip_cidr`), proxied in Partial mode. Earlier rules such as **Mesh** routes and the Myanmar direct rule still win.
 - **Mesh** — the headscale tailnet users' devices join. A separate deployment; the VPS is not in the Mesh path.
-- **Mesh key** — a per-user headscale pre-auth key. Optional: with one, the Profile config joins the Mesh; without one, no Mesh sections (`docs/users.md`).
+- **Mesh key** — a per-user headscale pre-auth key that lets the Profile config join the Mesh. Without one, the API omits Mesh sections unless the profile requests IPv4 host aliases, in which case it rejects the fetch (`docs/users.md`).
+- **Mesh routing defaults** — routing choices an administrator saves for a **Managed user**. A device can override them for a single **Profile config** without changing the saved settings for itself or any other device.
 - **Mesh hostname** — the name a device requests when it joins the **Mesh**. Devices belonging to one **Managed user** can have different names.
 - **Advertised route** — a subnet a device offers to other devices on the **Mesh**. Peers that accept the route can reach that subnet through the advertising device.
+- **Site ID** — a number the operator assigns to distinguish networks with overlapping IPv4 addresses. Routers serving the same network can share a Site ID.
+- **4via6 destination** — an IPv6 address that combines a **Site ID** with a host's IPv4 address. It identifies which copy of that address to reach over the **Mesh**.
+- **IPv4 host alias** — an unused private IPv4 address that stands for one **4via6 destination** on a calling device. The original IPv4 address keeps its usual routing.
 - **Exit node** — a device that offers internet access to other devices on the **Mesh**. A device can use an exit node or offer to be one.
 - **WARP key** — an optional pair consisting of a Cloudflare WARP private key and the account's single IPv6 address. The address can be written bare or with `/128` (`docs/users.md`).
 - **WARP rule set** — a rule-set file passed by URL (`r6`) listing WARP domains. Turns WARP on only for a user with a WARP key; otherwise ignored.

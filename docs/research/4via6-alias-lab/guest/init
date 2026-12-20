@@ -20,7 +20,7 @@ export OTHER=fd7a:115c:a1e0:b1a:0:3:c0a8:65
 if grep -qw ipv4only /proc/cmdline; then
     sed -i '/^  v6:/d' /etc/headscale/config.yaml
 fi
-if grep -qw full /proc/cmdline; then python3 /full.py || poweroff -f; fi
+if grep -q ' full ' /proc/cmdline; then python3 /full.py || poweroff -f; fi
 sh /round || { echo "Lab setup failed"; poweroff -f; }
 echo 'Lab finished'
 poweroff -f

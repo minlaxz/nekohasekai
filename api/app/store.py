@@ -5,7 +5,7 @@ import os
 from typing import Any, Dict, List, Optional
 
 from sqlmodel import Field, Session, SQLModel, create_engine, select
-from sqlalchemy import delete as sql_delete
+from sqlalchemy import JSON, delete as sql_delete
 
 APP_DB_PATH = os.getenv("APP_INTERNAL_DB_PATH", "/data/users.db")
 DB_URL = f"sqlite:///{APP_DB_PATH}"
@@ -25,6 +25,7 @@ class User(SQLModel, table=True):
     ts_advertise_exit_node: bool = False
     ts_accept_routes: bool = False
     ts_exit_node: Optional[str] = None
+    ts_via: list[str] = Field(default_factory=list, sa_type=JSON)  # ordered Site ID,real IPv4,alias IPv4 tuples
     warp_key: Optional[str] = None
     warp_ipv6: Optional[str] = None
     last_fetch: Optional[str] = None  # ISO UTC instant of the last Profile config delivered by /c

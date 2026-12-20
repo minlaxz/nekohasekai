@@ -12,8 +12,21 @@
     </button>
   </div>
 {% endmacro %}
+{% macro alias_row(value='') %}
+  {% set site, real, alias = value.split(',') if value else ('', '', '') %}
+  {% set locked = 'disabled' if value else '' %}
+  <div class="alias-row">
+    <input type="hidden" name="ts.via" value="{{ value }}">
+    <label>Site ID<input {{ locked }} required inputmode="numeric" pattern="[0-9]+" value="{{ site }}" placeholder="2"></label>
+    <label>Real IPv4<input {{ locked }} required spellcheck="false" value="{{ real }}" placeholder="192.168.0.101"></label>
+    <label>Alias IPv4<input {{ locked }} required spellcheck="false" value="{{ alias }}" placeholder="10.254.2.101"></label>
+    <button {{ locked }} type="button" class="remove-alias">Remove alias</button>
+    <small class="error" role="alert"></small>
+  </div>
+{% endmacro %}
 <p><b>Sessions</b> &nbsp; {{ user.tcpSessions or 0 }} TCP &middot; {{ user.udpSessions or 0 }} UDP</p>
 {% if entry %}
+  {{ mesh.saved(entry, routes) }}
   <details><summary>View PSK</summary><code>{{ entry.password }}</code></details>
   <div class="record-forms">
     <form method="post" action="/ssm/expiry">{{ username() }}
@@ -22,6 +35,7 @@
     </form>
     <form method="post" action="/ssm/mesh">{{ username() }}
       {{ key_field('ts_auth_key', 'Mesh key', entry.ts_auth_key, 'mesh-key-' ~ loop.index) }}
+      <small>Clearing the key keeps routing defaults and does not revoke enrolled devices in Headscale.</small>
       <button>Set Mesh key</button>
     </form>
     <form method="post" action="/ssm/warp">{{ username() }}
@@ -37,24 +51,45 @@
     {{ username() }}
     <h3 id="mesh-title-{{ loop.index }}">Mesh routing</h3>
     <small class="muted">
-      {% if not entry.ts_auth_key %}Set a Mesh key to activate these settings. {% endif %}
+      {% if not entry.ts_auth_key %}Defaults are inactive until you set a Mesh key. {% endif %}
       Defaults apply to all of this user’s devices on the next refresh. Profile URL options override them.
     </small>
-    <fieldset class="record-forms" aria-labelledby="mesh-title-{{ loop.index }}">
-      <label>Advertise routes
-        <input name="ts.advertise_routes" value="{{ entry.ts_advertise_routes or '' }}" spellcheck="false"
-               placeholder="192.168.1.0/24, fd00::/64" aria-describedby="mesh-routes-{{ loop.index }}">
-        <small class="muted" id="mesh-routes-{{ loop.index }}">Separate IPv4 or IPv6 CIDRs with commas.</small>
-      </label>
-      <label>Use exit node
-        <input name="ts.exit_node" value="{{ entry.ts_exit_node or '' }}" spellcheck="false" autocapitalize="off"
-               placeholder="Device name or IP address">
-        <small class="muted">Leave blank if this device will act as an exit node.</small>
-      </label>
-      <div class="mesh-switches">
-        <label class="row"><input type="checkbox" name="ts.accept_routes" value="true"{% if entry.ts_accept_routes %} checked{% endif %}>Accept routes</label>
-        <label class="row"><input type="checkbox" name="ts.advertise_exit_node" value="true"{% if entry.ts_advertise_exit_node %} checked{% endif %}>Advertise as exit node</label>
+    {% if not entry.ts_auth_key %}
+      <p class="error alias-warning"{% if not entry.ts_via %} hidden{% endif %}>
+        Inheriting aliases returns HTTP 400. To resume delivery, restore the Mesh key or remove all aliases and save.
+      </p>
+    {% endif %}
+    <fieldset aria-labelledby="mesh-title-{{ loop.index }}">
+      <div class="record-forms">
+        <label>Advertise routes
+          <input name="ts.advertise_routes" value="{{ entry.ts_advertise_routes or '' }}" spellcheck="false"
+                 placeholder="192.168.1.0/24, fd00::/64" aria-describedby="mesh-routes-{{ loop.index }}">
+          <small class="muted" id="mesh-routes-{{ loop.index }}">Separate IPv4 or IPv6 CIDRs with commas.</small>
+          <small class="error" role="alert" data-for="ts.advertise_routes"></small>
+        </label>
+        <label>Use exit node
+          <input name="ts.exit_node" value="{{ entry.ts_exit_node or '' }}" spellcheck="false" autocapitalize="off"
+                 placeholder="Device name or IP address">
+          <small class="muted">Leave blank if this device will act as an exit node.</small>
+          <small class="error" role="alert" data-for="ts.exit_node"></small>
+        </label>
+        <div class="mesh-switches">
+          <label class="row"><input type="checkbox" name="ts.accept_routes" value="true"{% if entry.ts_accept_routes %} checked{% endif %}>Accept routes</label>
+          <small class="error" role="alert" data-for="ts.accept_routes"></small>
+          <label class="row"><input type="checkbox" name="ts.advertise_exit_node" value="true"{% if entry.ts_advertise_exit_node %} checked{% endif %}>Advertise as exit node</label>
+          <small class="error" role="alert" data-for="ts.advertise_exit_node"></small>
+        </div>
       </div>
+      <div class="toolbar alias-heading">
+        <h3>IPv4 host aliases</h3>
+        <button type="button" class="add-alias" disabled>Add alias</button>
+      </div>
+      <p class="alias-locked">Enable JavaScript and reload to edit aliases. Saving other routing settings keeps the aliases shown below.</p>
+      <small class="muted">Enable Accept routes and leave Use exit node empty. Choose private IPv4 aliases unused on each device’s LAN.</small>
+      <div class="alias-rows">
+        {% for row in entry.ts_via %}{{ alias_row(row) }}{% endfor %}
+      </div>
+      <template>{{ alias_row() }}</template>
     </fieldset>
     <div class="toolbar"><button class="primary">Save Mesh routing</button><small role="status"></small></div>
   </form>

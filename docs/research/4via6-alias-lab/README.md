@@ -1,5 +1,7 @@
 # How we tested 4via6 aliases in 96 attempts
 
+For the API-generated profiles, see the [96-attempt repeat and additional controls](generated-matrix.md). The original runs below used hand-built profiles.
+
 On 2026-12-20 we tested [#122](https://github.com/minlaxz/nekohasekai/issues/122)
 with three services that all answer at `192.168.0.101:8081`. The app had to
 reach the right service by IPv4, even as we changed which routes it could use.
@@ -178,7 +180,8 @@ also counted selections of `warp-ep`.
 These are observations from new connections in hand-built profiles.
 The fallback count covers the instrumented outbound. The lab cannot
 establish what a particular phone, physical LAN, live WARP connection
-or already-open session will do. The API still rejects `ts.via`.
+or already-open session will do. For the API, see the separate
+[generated-profile matrix](generated-matrix.md).
 
 ## Run the lab
 
@@ -234,3 +237,82 @@ Approval changes take time to propagate. If a repeat run differs, first
 check the serving prefixes, the route selected by the client, and whether
 the expected receiver logged a request. A slow boot or route update can
 also cause a timeout.
+
+## Smoke check with a generated profile
+
+This separate [#125](https://github.com/minlaxz/nekohasekai/issues/125)
+check exercises one alias through the real `/c` handler and Client template.
+Use the [lab prerequisites](#run-the-lab) above. Activate a Python environment
+with the dependencies from [the API image](../../../api/Dockerfile) so
+`python3` can run the API on the host. From the repository root, run
+
+```bash
+log=$(mktemp)
+docs/research/4via6-alias-lab/run.sh smoke > "$log"
+grep -E '^Generated|^===|^(SOCKS|OS) |^Lab finished' "$log"
+```
+
+[The generator](generated.py) supplies test credentials, a fake user and a
+local WARP rule set. The pinned sing-box binary checks both responses before
+any lab edits. The guest runs the non-WARP profile with fresh Headscale
+credentials. It captures only the lab alias subnet, contacts Headscale
+without the VPS detour, uses inline fixtures under the remote rule-set tags,
+moves the Clash controller off Headscale's port and disables external
+URL tests. The generated routing rules, final outbound, DNS servers and
+DNS rules stay intact.
+
+On 2026-12-20, all 20 attempts matched the table below. The eight requests
+without approval hit the explicit reject rule. No outbound dial or new
+receiver entry appeared for those requests.
+
+[The checker](check_markers.py) verifies all 20 attempts in the log. The route to `10.254.2.101` should use
+`labtun` and the route to `192.168.0.101` should use loopback. Each group
+includes TCP and UDP through SOCKS5 and ordinary sockets. The probe checks
+the UDP reply address and port. Compare the cumulative counts after each
+group with the actual route selections and receiver logs.
+
+| Step | Four expected results | Site 2 | Site 3 | Local |
+| --- | --- | ---: | ---: | ---: |
+| Local control | `upstairs` | 0 | 0 | 4 |
+| Site 2 unapproved | Reject, no service replies | 0 | 0 | 4 |
+| Approved | `site2` | 4 | 0 | 4 |
+| Withdrawn | Reject, no service replies | 4 | 0 | 4 |
+| Restored | `site2` | 8 | 0 | 4 |
+
+In the withdrawn group, look for explicit rejects on the encoded
+`/128` and no outbound dials. Site 2 should see only router 2's
+`192.168.0.100` connecting to `192.168.0.101:8081`.
+
+## Three services in one generated profile
+
+For [#126](https://github.com/minlaxz/nekohasekai/issues/126), use the same
+host and Python environment as the [smoke check](#smoke-check-with-a-generated-profile).
+Run one guest at a time. From the repository root, run
+
+```bash
+log=$(mktemp)
+docs/research/4via6-alias-lab/run.sh markers > "$log"
+grep -E '^Generated|^===|^(SOCKS|OS) |^Verified' "$log"
+```
+
+The generator adds `&ts.via=3,192.168.0.101,10.254.3.101` after the Site 2
+mapping. Both WARP variants must pass `sing-box check` before the guest
+boots the non-WARP profile. The checker requires Linux to route both aliases
+through `labtun` and the original address through loopback. It checks the
+reply marker on each of the four paths, the route decisions, cumulative
+receiver counts and each remote service’s LAN source and destination port.
+
+| Step | Destination on port 8081 | Expected on all four paths |
+| --- | --- | --- |
+| Local control | `192.168.0.101` | `upstairs` |
+| Site 2 unapproved | `10.254.2.101` | Reject, no dial |
+| Approve Site 2 | `10.254.2.101` | `site2` |
+| Switch to Site 3 | `10.254.3.101` | `site3` |
+| Withdraw Site 2 | `10.254.2.101` | Reject, no dial |
+| Site 3 still approved | `10.254.3.101` | `site3` |
+| Restore Site 2 | `10.254.2.101` | `site2` |
+
+On 2026-12-20 all 28 attempts matched these results. The local service
+received four requests and each remote service received eight. The eight
+rejected attempts produced no outbound dials or additional service requests.
+These results are separate from the 96 attempts with hand-built profiles.

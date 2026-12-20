@@ -4,12 +4,12 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from app import lifecycle, store, usage
 from app.auth import require_admin, same_origin
-from app.utils import mesh_defaults, profile_url
+from app.utils import MeshValidationError, mesh_defaults, profile_url
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.requests import Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 router = APIRouter(dependencies=[Depends(require_admin)], tags=["admin"])
 
@@ -219,7 +219,10 @@ async def reset_all_usage(request: Request):
 @router.get(
     "/export",
     summary="User export",
-    description="Every User record as CSV (Last fetch excluded). Holds every PSK, Mesh key and WARP key in plain text.",
+    description=(
+        f"One row per user with columns `{','.join(lifecycle.CSV_FIELDS)}`. "
+        "Contains PSKs and WARP keys in plain text. Excludes Mesh settings and Last fetch."
+    ),
 )
 async def export_users():
     return Response(
@@ -241,8 +244,9 @@ class ImportedUsers(BaseModel):
     response_model=ImportedUsers,
     summary="User import",
     description=(
-        "Multipart `file`: a CSV in the User export shape. Add-only and all-or-nothing: every row is checked "
-        "first, and any bad row, or any name or PSK already in the store, rejects the whole file with "
+        "Upload a CSV in the User export format as multipart `file`. Remove all Mesh columns, even if blank. "
+        "Set Mesh keys and routing separately after import. Import only adds users. "
+        "Any bad row or any name or PSK already in the store rejects the whole file with "
         "`400 {\"detail\": [\"row N: reason\", ...]}` (the header is row 1). On success every row is added in one "
         "transaction and live users reach ssm-api before the response returns. Browser form submits are "
         "redirected to the stats page."
@@ -376,7 +380,7 @@ class MeshSet(BaseModel):
     summary="Set a Managed user's Mesh key",
     description=(
         "Form-encoded `username` and `ts_auth_key` (a headscale pre-auth key). Spaces at the ends are trimmed; "
-        "empty clears the Mesh key. The user's next Profile config joins the Mesh, or leaves it. Admin entries "
+        "empty clears the Mesh key. Saved aliases still require a key on the next fetch. Admin entries "
         "allowed. Browser form submits are redirected to the stats page. 404 if the user has no User record."
     ),
     responses={400: {"description": "Invalid username or key"}, 404: {"description": "Unknown username"}},
@@ -394,16 +398,43 @@ class MeshRoutingForm(lifecycle.MeshRouting):
     username: str = Field(alias="username", pattern=lifecycle.USERNAME_PATTERN)
 
 
-@router.post("/mesh-routing", summary="Replace a Managed user's Mesh routing defaults")
-async def set_mesh_routing(request: Request, form: Annotated[MeshRoutingForm, Form()]):
+@router.post(
+    "/mesh-routing",
+    summary="Replace a Managed user's Mesh routing defaults",
+    openapi_extra={"requestBody": {
+        "required": True,
+        "content": {
+            media_type: {"schema": MeshRoutingForm.model_json_schema()}
+            for media_type in ("application/x-www-form-urlencoded", "multipart/form-data")
+        },
+    }},
+)
+async def set_mesh_routing(request: Request):
     require_same_origin(request)
+    # FastAPI form models can drop explicit blanks. Only omitted switches default to false.
+    fields = {}
+    async with request.form() as data:
+        for name in data:
+            values = data.getlist(name)
+            fields[name] = values if name in {"ts.advertise_routes", "ts.via"} or len(values) > 1 else values[0]
     try:
+        form = MeshRoutingForm.model_validate(fields)
         entry = lifecycle.set_mesh_routing(form.username, form)
-    except ValueError as exc:
-        return JSONResponse(status_code=400, content={"message": str(exc)})
+    except ValidationError as exc:
+        error = exc.errors(include_input=False)[0]
+        field, *location = error["loc"]
+        row = location[0] + 1 if field == "ts.via" and location else None
+        return JSONResponse(status_code=400, content={"message": f"{field}: {error['msg']}", "field": field, "row": row})
+    except MeshValidationError as exc:
+        return JSONResponse(status_code=400, content={"message": str(exc), "field": exc.field, "row": exc.row})
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
-    return {"username": form.username, **mesh_defaults(entry)}
+    result = {"username": form.username, **mesh_defaults(entry), "via": entry["ts_via"]}
+    if request.headers.get("X-Mesh-Fragments") == "1":
+        mesh = templates.get_template("admin/mesh-saved.html").module
+        result["summary_html"] = mesh.summary(entry, result["advertise_routes"])
+        result["saved_html"] = mesh.saved(entry, result["advertise_routes"])
+    return result
 
 
 @router.post("/admin", summary="Set or clear a Managed user's admin flag")
