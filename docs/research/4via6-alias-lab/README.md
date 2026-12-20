@@ -1,5 +1,7 @@
 # How we tested 4via6 aliases in 96 attempts
 
+For the API-generated profiles, see the [96-attempt repeat and additional controls](generated-matrix.md). The original runs below used hand-built profiles.
+
 On 2026-12-20 we tested [#122](https://github.com/minlaxz/nekohasekai/issues/122)
 with three services that all answer at `192.168.0.101:8081`. The app had to
 reach the right service by IPv4, even as we changed which routes it could use.
@@ -179,7 +181,7 @@ These are observations from new connections in hand-built profiles.
 The fallback count covers the instrumented outbound. The lab cannot
 establish what a particular phone, physical LAN, live WARP connection
 or already-open session will do. For the API, see the separate
-[generated-profile checks](#smoke-check-with-a-generated-profile).
+[generated-profile matrix](generated-matrix.md).
 
 ## Run the lab
 

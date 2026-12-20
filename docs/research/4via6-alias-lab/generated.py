@@ -1,4 +1,4 @@
-"""Fetch throwaway /c profiles, check both variants, and stage the non-WARP one for QEMU."""
+"""Fetch throwaway /c profiles, check both variants, and stage the requested one for QEMU."""
 
 import json
 import logging
@@ -34,12 +34,14 @@ main.build_profile = partial(
     fetch_rules=lambda url: {"domain_suffix": ["warp.example.org"]},
 )
 client = TestClient(main.app)
-for warp in (True, False):
+mode = sys.argv[1]
+full = mode == "matrix-full"
+for warp in (not full, full):
     response = client.get(
         "/c?j=upstairs&k=aaaaaaaaaaaaaaaaaaaa==&ll=debug&dp=/&dh=dns.example.org"
         "&dd=shadowsocks-uot&dr=1.1.1.1&df=dns-remote"
         "&ts.accept_routes=true&ts.via=2,192.168.0.101,10.254.2.101"
-        + ("&ts.via=3,192.168.0.101,10.254.3.101" if sys.argv[1:] == ["markers"] else "")
+        + ("&ts.via=3,192.168.0.101,10.254.3.101" if mode != "smoke" else "")
         + ("&r6=https://example.org/warp" if warp else "")
     )
     response.raise_for_status()
@@ -59,4 +61,27 @@ profile["route"]["rule_set"] = [
     {"type": "inline", "tag": rs["tag"], "rules": [{"domain": ["unused.invalid"]}]}
     for rs in profile["route"]["rule_set"]
 ]
+if mode.startswith("matrix"):
+    # The local service belongs to the lab's regional direct set, even in Full mode.
+    for rs in profile["route"]["rule_set"]:
+        if rs["tag"] == "mm-ip-rules":
+            rs["rules"] = [{"ip_cidr": ["192.168.0.101/32"]}]
+    for i, dns in enumerate(profile["dns"]["servers"]):
+        if dns["tag"] in ("dns-remote", "dns-resolver", "dns-resolver-bypass"):
+            profile["dns"]["servers"][i] = {
+                "type": "hosts", "tag": dns["tag"],
+                "predefined": {
+                    "collision.example.org": ["10.254.2.101"],
+                    "local.example.org": ["192.168.0.101"],
+                },
+            }
+    if full:
+        profile["experimental"]["clash_api"]["default_mode"] = "Full"
+        wg = profile["endpoints"][1]
+        wg.pop("detour")
+        wg["peers"][0]["address"] = "127.0.0.1"
+    assert not profile["endpoints"][0].get("exit_node")
+
 Path("vm/base.json").write_text(json.dumps(profile))
+subprocess.run(["vm/bin/sing-box", "check", "-c", "vm/base.json"], check=True)
+print(f"Staged {mode} profile passed sing-box check")
