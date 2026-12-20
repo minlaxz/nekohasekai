@@ -178,7 +178,8 @@ also counted selections of `warp-ep`.
 These are observations from new connections in hand-built profiles.
 The fallback count covers the instrumented outbound. The lab cannot
 establish what a particular phone, physical LAN, live WARP connection
-or already-open session will do. The API still rejects `ts.via`.
+or already-open session will do. For the API, see the separate
+[generated-profile checks](#smoke-check-with-a-generated-profile).
 
 ## Run the lab
 
@@ -262,7 +263,7 @@ On 2026-12-20, all 20 attempts matched the table below. The eight requests
 without approval hit the explicit reject rule. No outbound dial or new
 receiver entry appeared for those requests.
 
-Check all 20 attempts in the log. The route to `10.254.2.101` should use
+[The checker](check_markers.py) verifies all 20 attempts in the log. The route to `10.254.2.101` should use
 `labtun` and the route to `192.168.0.101` should use loopback. Each group
 includes TCP and UDP through SOCKS5 and ordinary sockets. The probe checks
 the UDP reply address and port. Compare the cumulative counts after each
@@ -279,3 +280,37 @@ group with the actual route selections and receiver logs.
 In the withdrawn group, look for explicit rejects on the encoded
 `/128` and no outbound dials. Site 2 should see only router 2's
 `192.168.0.100` connecting to `192.168.0.101:8081`.
+
+## Three services in one generated profile
+
+For [#126](https://github.com/minlaxz/nekohasekai/issues/126), use the same
+host and Python environment as the [smoke check](#smoke-check-with-a-generated-profile).
+Run one guest at a time. From the repository root, run
+
+```bash
+log=$(mktemp)
+docs/research/4via6-alias-lab/run.sh markers > "$log"
+grep -E '^Generated|^===|^(SOCKS|OS) |^Verified' "$log"
+```
+
+The generator adds `&ts.via=3,192.168.0.101,10.254.3.101` after the Site 2
+mapping. Both WARP variants must pass `sing-box check` before the guest
+boots the non-WARP profile. The checker requires Linux to route both aliases
+through `labtun` and the original address through loopback. It checks the
+reply marker on each of the four paths, the route decisions, cumulative
+receiver counts and each remote service’s LAN source and destination port.
+
+| Step | Destination on port 8081 | Expected on all four paths |
+| --- | --- | --- |
+| Local control | `192.168.0.101` | `upstairs` |
+| Site 2 unapproved | `10.254.2.101` | Reject, no dial |
+| Approve Site 2 | `10.254.2.101` | `site2` |
+| Switch to Site 3 | `10.254.3.101` | `site3` |
+| Withdraw Site 2 | `10.254.2.101` | Reject, no dial |
+| Site 3 still approved | `10.254.3.101` | `site3` |
+| Restore Site 2 | `10.254.2.101` | `site2` |
+
+On 2026-12-20 all 28 attempts matched these results. The local service
+received four requests and each remote service received eight. The eight
+rejected attempts produced no outbound dials or additional service requests.
+These results are separate from the 96 attempts with hand-built profiles.

@@ -196,7 +196,7 @@ The [follow-up prototype](#8-ipv4-host-alias-prototype) tested a different path 
 
 ## 8. IPv4 host alias prototype
 
-**2026-12-20, [#122](https://github.com/minlaxz/nekohasekai/issues/122).** An IPv4-only application reached two remote copies of `192.168.0.101` through distinct aliases on Linux. TCP and UDP both worked through the OS TUN and through SOCKS5. This establishes feasibility for the planned profile generator. The API still rejects `ts.via`.
+**2026-12-20, [#122](https://github.com/minlaxz/nekohasekai/issues/122).** An IPv4-only application reached two remote copies of `192.168.0.101` through distinct aliases on Linux. TCP and UDP both worked through the OS TUN and through SOCKS5. The prototype used hand-built profiles. See the [generated-profile check](4via6-alias-lab/README.md#three-services-in-one-generated-profile) for repeated `ts.via` parameters in the API.
 
 ### Configuration that worked
 

@@ -51,7 +51,7 @@ Other valid Mesh options have no effect without a key.
 | `ts.ephemeral` | `false` | Use `true` for a temporary device that can be removed after it goes offline. Keep B persistent. |
 | `ts.advertise_routes` | `[]` | B offers one or more reachable networks or hosts. |
 | `ts.accept_routes` | `false` | A uses eligible routes from peers. |
-| `ts.via` | `[]` | A maps one private IPv4 alias per remote host. |
+| `ts.via` | `[]` | A repeats this parameter to map private IPv4 aliases to remote hosts. |
 | `ts.advertise_exit_node` | `false` | B offers internet access. |
 | `ts.exit_node` | Omitted | A selects an exit node by name or IP. |
 | `ts.exit_node_allow_lan_access` | `false` | A keeps direct access to other private IPs while using an exit node. |
@@ -255,8 +255,9 @@ reaches two sites that use the same IPv4 address.
 - Use a decimal site ID from 0 through 65535 and two bare IPv4 addresses
   from `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`.
 - Each alias must be unique, even if two entries are identical. Different
-  aliases may point to the same destination. An alias cannot equal any
-  mapping's real IPv4 address.
+  aliases may point to the same destination. To reach another host on the
+  same site, repeat the Site ID with the new real IPv4 and an unused alias.
+  An alias cannot equal any mapping's real IPv4 address.
 - Avoid the TUN subnet, WARP interface address, User IP list and the calling
   device's own advertised IPv4 networks. A known conflict or malformed
   mapping rejects the whole request. Check LAN addresses and routes from
@@ -281,6 +282,12 @@ Try the service on both IPv4 addresses, then withdraw the downstairs
 route and check that only the alias fails. The [generated-profile smoke
 check](research/4via6-alias-lab/README.md#smoke-check-with-a-generated-profile)
 reproduces this sequence in a disposable Linux VM.
+
+For both sites, use the [two-site URL](#override-aliases-for-one-fetch).
+The [three-service check](research/4via6-alias-lab/README.md#three-services-in-one-generated-profile)
+verifies that the original address returns `upstairs`, `10.254.2.101` returns
+`site2` and `10.254.3.101` returns `site3`. It also checks that site 3 keeps
+answering while site 2's route is withdrawn.
 
 The isolated prototype demonstrated [the routing decision](adr/0008-mesh-host-aliases.md)
 on Linux. Repeat the following checks on generated profiles with a patched

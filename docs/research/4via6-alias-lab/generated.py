@@ -39,6 +39,7 @@ for warp in (True, False):
         "/c?j=upstairs&k=aaaaaaaaaaaaaaaaaaaa==&ll=debug&dp=/&dh=dns.example.org"
         "&dd=shadowsocks-uot&dr=1.1.1.1&df=dns-remote"
         "&ts.accept_routes=true&ts.via=2,192.168.0.101,10.254.2.101"
+        + ("&ts.via=3,192.168.0.101,10.254.3.101" if sys.argv[1:] == ["markers"] else "")
         + ("&r6=https://example.org/warp" if warp else "")
     )
     response.raise_for_status()

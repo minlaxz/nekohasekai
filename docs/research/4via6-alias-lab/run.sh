@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Reproduce the isolated #122 measurements on Debian 13 amd64.
 set -euo pipefail
-if (( $# > 1 )) || [[ ! ${1:-} =~ ^(ipv4only|full|smoke)?$ ]]; then
-    echo "Usage: $0 [ipv4only|full|smoke]" >&2
+if (( $# > 1 )) || [[ ! ${1:-} =~ ^(ipv4only|full|smoke|markers)?$ ]]; then
+    echo "Usage: $0 [ipv4only|full|smoke|markers]" >&2
     exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
@@ -45,8 +45,8 @@ tar -xzf "$cache/tailscale_1.106.6_amd64.tgz" -C vm/bin --strip-components=1 tai
 strip vm/bin/tailscal*
 tar -xzf "$cache/sing-box-1.14.2-linux-amd64.tar.gz" -C vm/bin --strip-components=1 sing-box-1.14.2-linux-amd64/sing-box
 chmod +x vm/init vm/bin/headscale
-if [[ ${1:-} == smoke ]]; then
-    APP_HOST=lab.invalid python3 "$here/generated.py"
+if [[ ${1:-} == smoke || ${1:-} == markers ]]; then
+    APP_HOST=lab.invalid python3 "$here/generated.py" "$1"
 fi
 (cd vm; find . -print0 | ../root/usr/bin/cpio -o -0 -H newc --quiet) > boot.cpio
 export LD_LIBRARY_PATH=$PWD/root/usr/lib/x86_64-linux-gnu
@@ -56,3 +56,6 @@ root/usr/bin/qemu-system-x86_64 -L root/usr/share/qemu -bios root/usr/share/seab
     -append "console=ttyS0 quiet ${1:-} panic=-1 rootfstype=ramfs rdinit=/init random.trust_cpu=on loglevel=4" \
     | tee console.log
 grep -q '^Lab finished' console.log || { echo 'Guest did not finish the experiment.' >&2; exit 1; }
+if [[ ${1:-} == smoke || ${1:-} == markers ]]; then
+    python3 "$here/check_markers.py" "$1"
+fi

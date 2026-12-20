@@ -44,6 +44,7 @@ grep -q 'sing-box started' /a.log || { tail /a.log; exit 1; }
 sleep 4
 headscale nodes list-routes
 /sbin/ip route get 10.254.2.101
+if grep -qw markers /proc/cmdline; then /sbin/ip route get 10.254.3.101; fi
 /sbin/ip route get 192.168.0.101
 probe() {
     echo "=== $1"
@@ -63,7 +64,7 @@ if ! grep -qw smoke /proc/cmdline; then
     probe other-site 10.254.3.101 8081
 fi
 if ! grep -qw ipv4only /proc/cmdline; then
-    if ! grep -qw smoke /proc/cmdline; then
+    if ! grep -Eqw 'smoke|markers' /proc/cmdline; then
         probe denied 10.254.2.101 8082
         probe dns 10.254.2.101 53
     fi
@@ -75,7 +76,7 @@ if ! grep -qw ipv4only /proc/cmdline; then
     headscale nodes approve-routes -i 1 -r $MAP/128
     sleep 4
     probe restored 10.254.2.101 8081
-    if grep -qw smoke /proc/cmdline; then
+    if grep -Eqw 'smoke|markers' /proc/cmdline; then
         cat /service2 /service3 /local
         exit 0
     fi
