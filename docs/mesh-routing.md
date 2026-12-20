@@ -9,6 +9,7 @@ sits on each floor. A and B run sing-box. The printers only speak IPv4.
 | [The printer on a different subnet](#2-reach-a-printer-behind-b) | B advertises a route and A accepts it. |
 | [The internet through B](#3-use-b-for-internet-access) | B offers to be an exit node and A selects it. |
 | [The printer when both floors use the same subnet](#4-keep-both-printers-reachable) | Replace B's IPv4 advertisement with a site-specific 4via6 route. |
+| [The same printer from an IPv4-only app](#what-if-the-printer-app-only-takes-an-ipv4-address) | Give the remote printer an IPv4 host alias on A. |
 
 These are separate choices. You can skip the exit node entirely for either
 printer setup.
@@ -25,9 +26,9 @@ A  &ts.hostname=upstairs
 B  &ts.hostname=downstairs
 ```
 
-The API turns each `ts.*` query parameter into a setting on the
-[Tailscale endpoint](concepts/tailscale-endpoint.md) in the downloaded
-profile. It also adds routing rules when the device needs them. For
+The API uses `ts.*` parameters to configure the
+[Tailscale endpoint](concepts/tailscale-endpoint.md) and client rules.
+`ts.via` adds only routing and DNS rules. For
 example, appending `&ts.accept_routes=true` on A produces these endpoint
 fields, shown without credentials or unrelated settings.
 
@@ -41,7 +42,8 @@ fields, shown without credentials or unrelated settings.
 ```
 
 The URL changes the profile for this fetch. It cannot approve a route in
-Headscale. Without a Mesh key, valid Mesh options have no effect.
+Headscale. Without a Mesh key, a profile with aliases fails with HTTP 400.
+Other valid Mesh options have no effect without a key.
 
 | Query parameter | Initial value | Who sets it and why? |
 | --- | --- | --- |
@@ -49,6 +51,7 @@ Headscale. Without a Mesh key, valid Mesh options have no effect.
 | `ts.ephemeral` | `false` | Use `true` for a temporary device that can be removed after it goes offline. Keep B persistent. |
 | `ts.advertise_routes` | `[]` | B offers one or more reachable networks or hosts. |
 | `ts.accept_routes` | `false` | A uses eligible routes from peers. |
+| `ts.via` | `[]` | A maps one private IPv4 alias per remote host. |
 | `ts.advertise_exit_node` | `false` | B offers internet access. |
 | `ts.exit_node` | Omitted | A selects an exit node by name or IP. |
 | `ts.exit_node_allow_lan_access` | `false` | A keeps direct access to other private IPs while using an exit node. |
@@ -115,11 +118,14 @@ not enable subnet acceptance.
 
 ### Which route wins?
 
-The profile keeps the existing Mesh range (`100.64.0.0/10`), DNS handling
-and explicit blocks first. For remaining traffic from the TUN or mixed
-proxy, sing-box takes the first applicable path.
+The profile rejects alias traffic to TCP and UDP port 53 before DNS
+interception. The existing Mesh range (`100.64.0.0/10`), other DNS handling
+and explicit blocks keep their priority. For remaining traffic from the
+TUN or mixed proxy, sing-box takes the first applicable path.
 
 ```text
+IPv4 host alias?                          yes -> Mesh to encoded host or fail
+    | no
 Mesh peer or accepted subnet?             yes -> Mesh to that peer or router
     | no
 Exit selected, LAN access on, private IP? yes -> direct
@@ -189,12 +195,101 @@ answers outside WARP domains. A literal IPv6 address skips DNS.
 
 ### What if the printer app only takes an IPv4 address?
 
-[Issue #122](https://github.com/minlaxz/nekohasekai/issues/122) proposes
-an explicit alias on A for each remote host. For example, choose an unused
-`10.254.2.101` on A. A local rule would match just that `/32`, replace the
-destination with `fd7a:115c:a1e0:b1a:0:2:c0a8:65`, keep the port and send
-the connection through Mesh. B would keep the same 4via6 advertisement.
+Choose an unused private IPv4 address on A for each remote host. For
+example, give the downstairs printer the alias `10.254.2.101`. Point the
+app at that address. The original `192.168.0.101` keeps its usual routing.
+As in the [Linux prototype](research/4via6-sing-box-headscale.md#8-ipv4-host-alias-prototype),
+sing-box matches just the alias `/32` and uses a private lookup to reach
+`fd7a:115c:a1e0:b1a:0:2:c0a8:65` through Mesh while preserving the port.
+B keeps the same 4via6 advertisement. Never advertise the alias.
 
-The proposed alias is a convenience for the app. Mesh IPv6, route approval
-and access policy still apply. **The API does not support `ts.via` yet.**
-Adding it to a profile URL returns HTTP 400.
+Mesh IPv6, route approval and access policy still apply. A can use an
+IPv4-only TUN without WARP. The API cannot check route availability, peer
+health or policy at fetch time. If sing-box captures a new connection to
+an alias, it must reach the mapped host over Mesh or fail.
+
+#### Save aliases for a user
+
+Under **Mesh routing**, turn on **Accept routes** and clear **Use exit node**.
+Add a row with **Site ID** `2`, **Real IPv4** `192.168.0.101` and **Alias IPv4**
+`10.254.2.101`. Add, edit or remove rows as needed. **Save Mesh routing**
+saves the entire list and the other routing settings together. Saving zero
+rows clears the list. If a field shows an error, all saved values stay unchanged.
+Hostname, ephemeral mode and exit node LAN access stay device-specific.
+
+The collapsed user row shows Mesh key presence, enabled switches, the
+selected exit node and counts for advertised routes and aliases. Expand
+the row to see individual entries. Only saved settings appear here.
+An override in a device URL never changes the summary.
+
+You can save defaults before adding a Mesh key. Clearing the key leaves
+the defaults saved but inactive. If aliases remain, the dashboard warns
+that requests inheriting them fail with HTTP 400. Restore the key or clear
+the aliases. Clearing a key does not revoke enrolled devices in Headscale.
+
+Only [admin actions](adr/0009-admin-only-mesh-settings.md) save Mesh settings.
+No profile query parameter is written to the database. Successful fetches
+update **Last fetch**. Rejected requests leave it unchanged. CSV import
+and export exclude the Mesh key and every Mesh routing default. The CSV header is
+`name,password,admin,expires_at,disabled,warp_key,warp_ipv6`. Older files
+containing Mesh columns fail with HTTP 400 and list the columns to
+remove. Use a database backup to preserve Mesh settings.
+
+#### Override aliases for one fetch
+
+Check the Help page for saved defaults. To override them, repeat `ts.via`
+once per host in the order `site ID,real IPv4,alias IPv4`. This example
+reaches two sites that use the same IPv4 address.
+
+```text
+&ts.accept_routes=true&ts.via=2,192.168.0.101,10.254.2.101&ts.via=3,192.168.0.101,10.254.3.101
+```
+
+| Device URL | Aliases in this profile |
+| --- | --- |
+| Omit `ts.via` | Inherit all saved aliases, including on existing import links. |
+| Supply one or more mappings | Use only those mappings in request order for this fetch. |
+| Supply a single `ts.via=` | Clear the list for this fetch only. |
+| Repeat an empty value or mix it with a mapping | Reject the whole request with HTTP 400. |
+
+- Use a decimal site ID from 0 through 65535 and two bare IPv4 addresses
+  from `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`.
+- Each alias must be unique, even if two entries are identical. Different
+  aliases may point to the same destination. An alias cannot equal any
+  mapping's real IPv4 address.
+- Avoid the TUN subnet, WARP interface address, User IP list and the calling
+  device's own advertised IPv4 networks. A known conflict or malformed
+  mapping rejects the whole request. Check LAN addresses and routes from
+  other peers yourself. The API cannot see them.
+- A profile with aliases requires a Mesh key, route acceptance and no
+  selected exit node. Saved acceptance counts unless you pass
+  `ts.accept_routes=false`. Clear a saved exit node with `&ts.exit_node=`.
+  A device can still advertise itself as an exit node.
+- TCP and UDP port 53 and TCP ports 853 and 5222 are blocked for aliases.
+  Other allowed TCP and UDP connections keep the port the app requested.
+- The alias applies when sing-box receives the IPv4 address through TUN or
+  the mixed proxy. A hostname handed to the proxy does not select an alias
+  through DNS. If the app resolves the name first, sing-box sees the IP.
+  Explicit blocks stay in force. Alias routing takes priority over accepted
+  routes, LAN bypass, Tor, WARP, regional direct rules and proxy modes.
+
+#### Verify alias routing
+
+The isolated prototype demonstrated [the routing decision](adr/0008-mesh-host-aliases.md)
+on Linux. Repeat the following checks on generated profiles with a patched
+router in a dual-stack Mesh. Test TCP and UDP through both SOCKS5 and TUN.
+Check the port and the UDP reply source. Use distinct responses for the local service and each
+remote site sharing its IPv4 address. Verify the local response with local
+routing intact and each remote response through its alias, including with
+Full mode or WARP enabled. Check the router's direct LAN egress.
+
+Repeat with a withdrawn or unapproved route, offline peer, denied port and
+missing Mesh IPv6. Check outbound logs or captures as well as the app's
+result. A timeout alone cannot prove traffic stayed inside Mesh. When
+withdrawing site 2, check that site 3 still works. After restoring approval,
+verify that only new requests reach site 2.
+
+Test overrides against a saved profile. Fetch with
+replacement aliases, clear them on a second request, then omit the option.
+The last response and admin overview must still show the original defaults.
+Check that rejected requests also leave saved settings unchanged.
