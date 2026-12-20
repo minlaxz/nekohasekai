@@ -73,10 +73,16 @@
 .mesh-routing small { font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
 .mesh-switches { display: grid; gap: 8px; align-self: center; }
 .mesh-switches input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.alias-heading { margin-top: var(--gap); }
+.alias-warning { margin-top: 8px; font-size: 13px; }
+.alias-row { display: grid; grid-template-columns: minmax(80px,.5fr) repeat(2,minmax(0,1fr)) auto; align-items: end; gap: 8px; margin-top: 12px; }
+.alias-row .error { grid-column: 1/-1; }
+.alias-row .error:empty { display: none; }
 @media(max-width: 720px) {
   .metrics { grid-template-columns: 1fr 1fr; }
   .metric:first-child { grid-column: 1/-1; }
-  .charts, .record-forms { grid-template-columns: 1fr; }
+  .charts, .record-forms, .alias-row { grid-template-columns: 1fr; }
+  .remove-alias { justify-self: start; }
   .col-labels { display: none; }
   .user > summary { grid-template-columns: minmax(0,1fr) auto 32px; }
   .statuses { flex-direction: column; align-items: end; }

@@ -16,7 +16,10 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from app import ssm_api, store, usage
-from app.utils import parse_mesh_exit_node, parse_mesh_routes, ssm_key
+from app.utils import (
+    load_template, mesh_defaults, parse_host_alias_rows, parse_mesh_exit_node, parse_mesh_routes,
+    ssm_key, validate_host_aliases,
+)
 
 USERNAME_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"
 # Whole calendar months of access, (least, most).
@@ -291,18 +294,24 @@ class MeshRouting(BaseModel):
     advertise_exit_node: bool = False
     accept_routes: bool = False
     exit_node: str = ""
+    via: list[str] = Field(default_factory=list)
 
     def record_fields(self) -> Dict[str, Any]:
         return {
             "ts_advertise_routes": ",".join(parse_mesh_routes(self.advertise_routes)) or None,
             "ts_advertise_exit_node": self.advertise_exit_node,
             "ts_accept_routes": self.accept_routes,
+            "ts_via": self.via,
             "ts_exit_node": parse_mesh_exit_node(self.exit_node, self.advertise_exit_node) or None,
         }
 
 
 def set_mesh_routing(username: str, routing: MeshRouting) -> Dict[str, Any]:
-    return _update(username, **routing.record_fields())
+    fields = routing.record_fields()
+    aliases = parse_host_alias_rows(routing.via)
+    if aliases:
+        validate_host_aliases(aliases, load_template(), mesh_defaults(fields), [])
+    return _update(username, **fields)
 
 
 # --- User import and User export --------------------------------------------------

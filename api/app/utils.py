@@ -120,7 +120,7 @@ def parse_mesh_routes(values: list[str]) -> list[str]:
                     raise ValueError
                 network = ipaddress.ip_network(cidr, strict=False)
             except ValueError:
-                raise ValueError(f"ts.advertise_routes: invalid CIDR {cidr!r}") from None
+                raise ValueError(f"ts.advertise_routes: invalid CIDR at position {len(routes) + 1}") from None
             if network.prefixlen == 0:
                 raise ValueError("ts.advertise_routes: use ts.advertise_exit_node for default routes")
             routes.append(str(network))
@@ -211,6 +211,11 @@ def parse_host_aliases(values: list[str]) -> list[HostAlias] | None:
         row = 2 if values[:2] == ["", ""] else values.index("") + 1
         raise ValueError(f"ts.via row {row}: an empty value must be the only occurrence")
 
+    return parse_host_alias_rows(values)
+
+
+def parse_host_alias_rows(values: list[str]) -> list[HostAlias]:
+    """A saved list or a complete replacement contains only full rows."""
     aliases = []
     for row, value in enumerate(values, 1):
         try:
@@ -574,13 +579,15 @@ def build_profile(
         if mesh_options.get("advertise_exit_node"):
             options["exit_node"] = ""
         options.update(mesh_options)
-    if via:
-        if not key:
-            raise HTTPException(status_code=400, detail="ts.via requires a Mesh key")
-        try:
+    try:
+        if via is None:
+            via = parse_host_alias_rows(user.get("ts_via", []))
+        if via:
+            if not key:
+                raise ValueError("ts.via requires a Mesh key")
             validate_host_aliases(via, template, options, ip_cidrs)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     endpoints = apply_mesh(endpoints, config["route"], dns, username, key, control_url, options)
     if via:
         apply_host_aliases(config["route"]["rules"], dns, via)

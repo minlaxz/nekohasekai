@@ -337,6 +337,8 @@ def read_help(request: Request, j: str = "", k: str = ""):
         if name not in ("request", "j", "k")
     }
     config_url = f"https://{APP_HOST}/c?" + urllib.parse.urlencode({"j": j, "k": k})
-    return templates.TemplateResponse(
-        request, "help.html", {"defaults": defaults, "mesh": mesh_defaults(user_entry(j)), "config_url": config_url}
-    )
+    user = user_entry(j)
+    return templates.TemplateResponse(request, "help.html", {
+        "defaults": defaults, "mesh": mesh_defaults(user), "config_url": config_url,
+        "via": user.get("ts_via", []), "has_mesh_key": bool(user.get("ts_auth_key")),
+    })

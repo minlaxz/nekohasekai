@@ -3,7 +3,9 @@ import json
 import os
 import subprocess
 import sys
+from functools import partial
 from html import unescape
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -11,7 +13,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app.main import app  # noqa: E402
-from app import lifecycle, store  # noqa: E402
+from app import lifecycle, main, store  # noqa: E402
 from app import ssm_api  # noqa: E402
 from app.routes import ssm  # noqa: E402
 from app.utils import ssm_key  # noqa: E402
@@ -32,6 +34,18 @@ def client(monkeypatch, user_store, fake_ssm):
     c = TestClient(app)
     c.ssm = fake_ssm
     return c
+
+
+@pytest.fixture
+def mesh_client(client, monkeypatch):
+    template = main.load_template(Path(__file__).resolve().parents[2] / "scaffolds/client")
+    monkeypatch.setattr(main, "load_template", lambda: template)
+    monkeypatch.setattr(lifecycle, "load_template", lambda: template)
+    monkeypatch.setattr(main, "build_profile", partial(main.build_profile, control_url="https://hs.example"))
+    return client
+
+
+ALIASES = ["7,192.168.0.101,10.254.7.101", "4,192.168.0.101,10.254.4.101"]
 
 
 def _store_names(client):
@@ -561,12 +575,16 @@ def _import(client, *lines, headers=JSON):
     )
 
 
-def test_csv_round_trip_keeps_credentials_and_access_without_mesh_or_last_fetch(client, frozen):
+def test_csv_round_trip_keeps_credentials_and_access_without_mesh_or_last_fetch(mesh_client, frozen):
+    client = mesh_client
     store.update(
         "alice", admin=True, warp_key=WG_KEY, warp_ipv6="2606::1/128", last_fetch=frozen.isoformat(),
-        ts_auth_key="private-mesh-key", ts_advertise_routes="10.0.0.0/8,fd00::/64",
-        ts_advertise_exit_node=True, ts_accept_routes=True,
+        ts_auth_key="private-mesh-key",
     )
+    data = {"username": "alice", "ts.advertise_routes": "10.1.0.0/16,fd00::/64",
+            "ts.advertise_exit_node": "true", "ts.accept_routes": "true", "ts.via": ALIASES}
+    assert client.post("/ssm/mesh-routing", data=data, headers=JSON).status_code == 200
+    assert store.get("alice")["ts_via"] == ALIASES
     _add_entry(client, "bob", disabled=True, expires_at="2027-01-01T00:00:00+00:00", ts_exit_node="gateway")
     exported = client.get("/ssm/export", headers=ADMIN)
     assert exported.status_code == 200
@@ -836,6 +854,25 @@ def test_stats_page_shows_mesh_form_above_warp_form(client, monkeypatch):
     assert "no stored user record" in html
 
 
+def test_save_edit_and_clear_ordered_aliases_without_a_key(mesh_client):
+    action = "/ssm/mesh-routing"
+    data = {"username": "alice", "ts.accept_routes": "true", "ts.advertise_routes": "10.7.1.6/24",
+            "ts.advertise_exit_node": "true"}
+    files = [(k, (None, v)) for k, v in data.items()] + [("ts.via", (None, row)) for row in ALIASES]
+    response = mesh_client.post(action, files=files, headers=JSON)
+    assert response.json() == {
+        "username": "alice", "accept_routes": True, "advertise_routes": ["10.7.1.0/24"],
+        "advertise_exit_node": True, "exit_node": "", "via": ALIASES,
+    }
+    assert store.get("alice")["ts_via"] == ALIASES
+    edited = "8,10.1.1.1,10.254.8.1"
+    response = mesh_client.post(action, data={**data, "ts.via": edited}, headers=HTML, follow_redirects=False)
+    assert response.status_code == 303 and response.headers["location"] == "/ssm/server/v1/users"
+    assert store.get("alice")["ts_via"] == [edited]
+    assert mesh_client.post(action, data=data, headers=JSON).json()["via"] == []
+    assert store.get("alice")["ts_via"] == []
+
+
 def test_mesh_routing_defaults_reach_dashboard_and_next_profile(client):
     action = "/ssm/mesh-routing"
     page = "/ssm/server/v1/users"
@@ -848,7 +885,7 @@ def test_mesh_routing_defaults_reach_dashboard_and_next_profile(client):
     response = client.post(action, files={k: (None, v) for k, v in data.items()}, headers=JSON)
     assert response.json() == {
         "username": "alice", "advertise_routes": ["192.168.1.0/24", "fd00::/64"],
-        "advertise_exit_node": True, "accept_routes": True, "exit_node": "",
+        "advertise_exit_node": True, "accept_routes": True, "exit_node": "", "via": [],
     }
     assert not _profile_has_mesh()
     _set_mesh(client, "test-mesh-key")
@@ -900,17 +937,146 @@ def test_mesh_routing_accepts_repeated_routes_and_omitted_checkboxes(client):
     response = client.post("/ssm/mesh-routing", data=data, headers=JSON)
     assert response.json() == {
         "username": "alice", "advertise_routes": ["10.0.0.0/8", "fd00::/64"],
-        "advertise_exit_node": False, "accept_routes": True, "exit_node": "",
+        "advertise_exit_node": False, "accept_routes": True, "exit_node": "", "via": [],
     }
 
 
-def test_mesh_routing_requires_admin_same_origin_and_record(client):
+def test_mesh_routing_requires_admin_same_origin_and_record(mesh_client):
+    client = mesh_client
     action = "/ssm/mesh-routing"
-    data = {"username": "alice", "ts.accept_routes": "true"}
+    data = {"username": "alice", "ts.accept_routes": "true", "ts.via": ALIASES}
     assert client.post(action, data=data).status_code == 401
     assert client.post(action, data=data, headers={**HTML, "origin": "https://other.example"}).status_code == 403
-    assert client.post(action, data={"username": "missing"}, headers=JSON).status_code == 404
+    assert client.post(action, data={**data, "username": "missing"}, headers=JSON).status_code == 404
     assert not store.get("alice")["ts_accept_routes"]
+
+
+@pytest.mark.parametrize("changes, problem", [
+    ({"ts.accept_routes": "false"}, "ts.accept_routes"),
+    ({"ts.exit_node": "gateway"}, "ts.exit_node"),
+    ({"ts.advertise_routes": "10.254.4.8/24"}, "ts.advertise_routes"),
+    ({"ts.advertise_routes": "192.168.1.0/24,private-secret"}, "ts.advertise_routes"),
+    ({"ts.via": [""]}, "row 1"),
+    ({"ts.via": [ALIASES[0], ""]}, "row 2: expected Site ID, real IPv4, alias IPv4"),
+    ({"ts.via": [ALIASES[0], "2,private-secret,10.1.1.1"]}, "real IPv4"),
+    ({"ts.via": [ALIASES[0], ALIASES[0]]}, "duplicate"),
+    ({"ts.via": ["2,10.0.0.1,10.10.10.3"]}, "TUN"),
+    ({"ts.via": ["2,10.0.0.1,172.16.0.2"]}, "WARP"),
+    ({"ts.accept_routes": ["", "true"]}, "ts.accept_routes"),
+    ({"ts.advertise_exit_node": ""}, "ts.advertise_exit_node"),
+    ({"ts.auth_key": "private-secret"}, "ts.auth_key"),
+    ({"ts.hostname": "device"}, "ts.hostname"),
+    ({"ts.ephemeral": "true"}, "ts.ephemeral"),
+    ({"ts.exit_node_allow_lan_access": "true"}, "ts.exit_node_allow_lan_access"),
+])
+def test_bad_alias_edit_preserves_all_routing_defaults(mesh_client, changes, problem):
+    data = {"username": "alice", "ts.accept_routes": "true", "ts.via": ALIASES}
+    action = "/ssm/mesh-routing"
+    assert mesh_client.post(action, data={**data, "ts.via": ALIASES[0]}, headers=JSON).status_code == 200
+    before = store.get("alice")
+    response = mesh_client.post(action, data={**data, "ts.advertise_routes": "192.168.11.1/24", **changes},
+                                headers=JSON)
+    assert response.status_code == 400
+    assert problem in response.json()["message"] and "private-secret" not in response.text
+    assert store.get("alice") == before
+
+
+def test_saved_aliases_follow_key_rotation_and_removal(mesh_client, frozen):
+    data = {"username": "alice", "ts.accept_routes": "true", "ts.via": ALIASES}
+    assert mesh_client.post("/ssm/mesh-routing", data=data, headers=JSON).status_code == 200
+    url = f"/c?j=alice&k={'a' * 20}==&dp=/q"
+    for key in ("", "key-one", "key-two", "", "restored"):
+        assert _set_mesh(mesh_client, key).status_code == 200
+        before = store.get("alice")
+        assert before["ts_via"] == ALIASES
+        response = mesh_client.get(url)
+        if key:
+            assert response.status_code == 200
+            endpoint = response.json()["endpoints"][0]
+            assert endpoint["auth_key"] == key and "via" not in endpoint
+            assert "fd7a:115c:a1e0:b1a:0:7:c0a8:65" in response.text
+            assert "fd7a:115c:a1e0:b1a:0:4:c0a8:65" in response.text
+        else:
+            assert response.status_code == 400 and "Mesh key" in response.text
+            assert store.get("alice") == before
+            cleared = mesh_client.get(url + "&ts.via=")
+            assert cleared.status_code == 200 and "ts-ep" not in cleared.text and "local-map" not in cleared.text
+        assert store.get("alice") == {**before, "last_fetch": frozen.isoformat()}
+
+
+def test_device_overrides_never_change_saved_aliases_or_help(mesh_client, frozen, monkeypatch):
+    client = mesh_client
+    bob = client.post("/ssm/create", data={"username": "bob"}, headers=JSON).json()
+    assert _set_mesh(client, "bob-key", "bob").status_code == 200
+    assert _set_mesh(client, "alice-key").status_code == 200
+    data = {"username": "alice", "ts.accept_routes": "true", "ts.via": ALIASES}
+    assert client.post("/ssm/mesh-routing", data=data, headers=JSON).status_code == 200
+    saved = store.get("alice")
+    other = store.get("bob")
+    credentials = f"?j=alice&k={saved['password']}"
+    url = "/c" + credentials + "&dp=/q"
+    device = url + "&ts.hostname=phone&ts.ephemeral=true&dh=phone.example&rr.ip_cidr=10.11.12.13"
+    override = "&ts.via=5,10.0.0.1,10.254.5.1&ts.via=2,10.0.0.2,10.254.2.2"
+    replacement = client.get(device + override)
+    assert replacement.status_code == 200
+    assert replacement.text.index("10.254.5.1/32") < replacement.text.index("10.254.2.2/32")
+    assert "10.254.7.101" not in replacement.text and "10.254.4.101" not in replacement.text
+    assert "phone.example" in replacement.text and "10.11.12.13/32" in replacement.text
+    assert store.get("alice") == {**saved, "last_fetch": frozen.isoformat()}
+
+    monkeypatch.setattr(lifecycle, "now", lambda: frozen.replace(minute=1))
+    clear = client.get(device + "&ts.via=&ts.accept_routes=false&ts.exit_node=gateway")
+    assert clear.status_code == 200 and clear.json()["endpoints"][0]["exit_node"] == "gateway"
+    assert "local-map" not in clear.text and "alias.invalid" not in clear.text
+    after_clear = {**saved, "last_fetch": frozen.replace(minute=1).isoformat()}
+    assert store.get("alice") == after_clear
+    monkeypatch.setattr(lifecycle, "now", lambda: frozen.replace(minute=2))
+    for conflict in ("ts.accept_routes=false", "ts.exit_node=gateway", "ts.advertise_routes=10.254.4.0/24",
+                     "rr.ip_cidr=10.254.7.101", "ts.via=invalid", "ts.auth_key=wrong"):
+        rejected = client.get(device + "&" + conflict)
+        assert rejected.status_code == 400 and conflict.split("=")[0] in rejected.text
+        assert store.get("alice") == after_clear
+
+    assert "ts.via" not in client.get("/i" + credentials + override).text
+    help_page = client.get("/help" + credentials + override).text
+    assert help_page.index(ALIASES[0]) < help_page.index(ALIASES[1])
+    assert "10.254.5.1" not in help_page and "alice-key" not in help_page
+    assert store.get("alice") == after_clear
+    assert store.get("bob") == other
+    for name in ("phone", "laptop"):
+        fresh = client.get(url + "&ts.hostname=" + name)
+        assert fresh.status_code == 200 and fresh.json()["endpoints"][0]["hostname"] == name
+        assert fresh.text.index("10.254.7.101/32") < fresh.text.index("10.254.4.101/32")
+        assert all(value not in fresh.text for value in ("phone.example", "10.11.12.13", "10.254.5.1", "10.254.2.2"))
+    assert store.get("alice") == {**saved, "last_fetch": frozen.replace(minute=2).isoformat()}
+    response = client.get(bob["config_url"] + "&dp=/q")
+    assert response.status_code == 200 and "bob-key" in response.text and "local-map" not in response.text
+    assert store.get("bob") == {**other, "last_fetch": frozen.replace(minute=2).isoformat()}
+
+
+def test_mesh_editor_reloads_alias_rows_and_warns_before_inheriting_without_a_key(mesh_client):
+    action = "/ssm/mesh-routing"
+    page = "/ssm/server/v1/users"
+    data = {"username": "alice", "ts.accept_routes": "true"}
+    assert mesh_client.post(action, data={**data, "ts.via": ALIASES}, headers=JSON).status_code == 200
+    html = mesh_client.get(page, headers=HTML).text
+    editor = html.split(f'action="{action}"')[1].split("</form>")[0]
+    assert "Add alias" in editor and "Remove alias" in editor
+    assert all(label in editor for label in ("Site ID", "Real IPv4", "Alias IPv4"))
+    assert editor.index(f'name="ts.via" value="{ALIASES[0]}"') < editor.index(f'name="ts.via" value="{ALIASES[1]}"')
+    for value in ("7", "4", "192.168.0.101", "10.254.7.101", "10.254.4.101"):
+        assert f'value="{value}"' in editor
+    assert editor.count('role="alert"') >= 5  # switches, exit, routes and both rows
+    assert "inactive" in editor and "HTTP 400" in editor and "restore the Mesh key" in editor
+    assert "does not revoke" in html
+    help_page = mesh_client.get(f"/help?j=alice&k={'a' * 20}==").text
+    assert "inactive" in help_page and "restore the Mesh key" in help_page
+    assert _set_mesh(mesh_client, "key").status_code == 200
+    keyed = mesh_client.get(page, headers=HTML).text
+    assert "HTTP 400" not in keyed and ALIASES[0] in keyed
+    assert mesh_client.post(action, data=data, headers=JSON).status_code == 200
+    cleared = mesh_client.get(page, headers=HTML).text
+    assert all(row not in cleared for row in ALIASES)
 
 
 def test_reset_live_name_and_browser_origin(client, monkeypatch):

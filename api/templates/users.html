@@ -134,15 +134,34 @@
   document.querySelectorAll(".mesh-routing").forEach(form => {
     const status = form.querySelector('[role="status"]');
     const fields = form.querySelector("fieldset");
-    const button = form.querySelector("button");
+    const button = form.querySelector(".primary");
     const exit = form.elements["ts.exit_node"];
-    form.addEventListener("input", () => {
+    const rows = form.querySelector(".alias-rows");
+    const add = form.querySelector(".add-alias");
+    const warning = form.querySelector(".alias-warning");
+    function clearErrors() {
       status.textContent = "";
-      const conflict = exit.value.trim() && form.elements["ts.advertise_exit_node"].checked;
-      exit.setCustomValidity(conflict ? "Clear the exit node or uncheck Advertise as exit node." : "");
+      form.querySelectorAll('[role="alert"]').forEach(error => error.textContent = "");
+    }
+    form.addEventListener("input", clearErrors);
+    add.addEventListener("click", () => {
+      clearErrors();
+      rows.append(form.querySelector("template").content.cloneNode(true));
+      rows.lastElementChild.querySelector("label input").focus();
+    });
+    rows.addEventListener("click", event => {
+      if (!event.target.matches(".remove-alias")) return;
+      clearErrors();
+      event.target.closest(".alias-row").remove();
+      add.focus();
     });
     form.addEventListener("submit", async event => {
       event.preventDefault();
+      clearErrors();
+      for (const row of rows.children) {
+        row.querySelector('[name="ts.via"]').value =
+          Array.from(row.querySelectorAll("label input"), input => input.value.trim()).join(",");
+      }
       const body = new FormData(form);
       fields.disabled = button.disabled = true;
       status.classList.remove("error");
@@ -155,10 +174,15 @@
         if (!response.ok) throw new Error(result.message || result.detail || "Could not save Mesh routing.");
         form.elements["ts.advertise_routes"].value = result.advertise_routes.join(", ");
         exit.value = result.exit_node;
+        if (warning) warning.hidden = !result.via.length;
         status.textContent = "Mesh routing saved.";
       } catch (error) {
+        const row = error.message.match(/^ts\.via row (\d+):/);
+        const field = Array.from(form.querySelectorAll("[data-for]")).find(el => error.message.includes(el.dataset.for));
+        const inline = row ? rows.children[row[1] - 1]?.querySelector('[role="alert"]') : field;
+        if (inline) inline.textContent = error.message;
         status.classList.add("error");
-        status.textContent = error.message;
+        status.textContent = inline ? "Mesh routing was not saved." : error.message;
       } finally {
         fields.disabled = button.disabled = false;
       }

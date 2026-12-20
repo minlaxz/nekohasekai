@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.requests import Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 router = APIRouter(dependencies=[Depends(require_admin)], tags=["admin"])
 
@@ -380,7 +380,7 @@ class MeshSet(BaseModel):
     summary="Set a Managed user's Mesh key",
     description=(
         "Form-encoded `username` and `ts_auth_key` (a headscale pre-auth key). Spaces at the ends are trimmed; "
-        "empty clears the Mesh key. The user's next Profile config joins the Mesh, or leaves it. Admin entries "
+        "empty clears the Mesh key. Saved aliases still require a key on the next fetch. Admin entries "
         "allowed. Browser form submits are redirected to the stats page. 404 if the user has no User record."
     ),
     responses={400: {"description": "Invalid username or key"}, 404: {"description": "Unknown username"}},
@@ -399,15 +399,26 @@ class MeshRoutingForm(lifecycle.MeshRouting):
 
 
 @router.post("/mesh-routing", summary="Replace a Managed user's Mesh routing defaults")
-async def set_mesh_routing(request: Request, form: Annotated[MeshRoutingForm, Form()]):
+async def set_mesh_routing(request: Request):
     require_same_origin(request)
+    # FastAPI form models can drop explicit blanks. Only omitted switches default to false.
+    fields = {}
+    async with request.form() as data:
+        for name in data:
+            values = data.getlist(name)
+            fields[name] = values if name in {"ts.advertise_routes", "ts.via"} or len(values) > 1 else values[0]
+    try:
+        form = MeshRoutingForm.model_validate(fields)
+    except ValidationError as exc:
+        error = exc.errors(include_input=False)[0]
+        return JSONResponse(status_code=400, content={"message": f"{error['loc'][0]}: {error['msg']}"})
     try:
         entry = lifecycle.set_mesh_routing(form.username, form)
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"message": str(exc)})
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
-    return {"username": form.username, **mesh_defaults(entry)}
+    return {"username": form.username, **mesh_defaults(entry), "via": entry["ts_via"]}
 
 
 @router.post("/admin", summary="Set or clear a Managed user's admin flag")
