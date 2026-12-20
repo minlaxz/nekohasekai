@@ -10,7 +10,7 @@ import logging
 import os
 import time
 import urllib.parse
-from typing import Any, Callable, Dict, List, TypedDict
+from typing import Any, Callable, Dict, List, NamedTuple, TypedDict
 
 import anyio
 import httpx
@@ -180,6 +180,88 @@ def apply_mesh_routes(route: Dict[str, Any], endpoint: Dict[str, Any]) -> None:
         len(rules),
     )
     rules[first_outbound:first_outbound] = mesh_rules
+
+
+class HostAlias(NamedTuple):
+    site: int
+    real: ipaddress.IPv4Address
+    alias: ipaddress.IPv4Address
+
+
+_RFC1918 = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+
+
+def _private_host(value: str, field: str) -> ipaddress.IPv4Address:
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ValueError:
+        raise ValueError(f"ts.via: {field} must be a bare IPv4 address") from None
+    if not any(address in network for network in _RFC1918):
+        raise ValueError(f"ts.via: {field} must be an RFC 1918 address")
+    return address
+
+
+def parse_host_alias(values: list[str]) -> HostAlias | None:
+    if not values or values == [""]:
+        return None
+    if len(values) != 1:
+        raise ValueError("ts.via: only one mapping is supported")
+    parts = values[0].split(",")
+    if len(parts) != 3:
+        raise ValueError("ts.via: expected Site ID, real IPv4, alias IPv4")
+    # Bound the conversion even for an arbitrarily long decimal query value.
+    site = parts[0].lstrip("0") or "0"
+    if not re.fullmatch(r"[0-9]+", parts[0]) or len(site) > 5 or int(site) > 65535:
+        raise ValueError("ts.via: Site ID must be a decimal integer from 0 through 65535")
+    real = _private_host(parts[1], "real IPv4")
+    alias = _private_host(parts[2], "alias IPv4")
+    if alias == real:
+        raise ValueError("ts.via: alias IPv4 must differ from real IPv4")
+    return HostAlias(int(site), real, alias)
+
+
+def validate_host_alias(
+    via: HostAlias, template: dict[str, Any], options: MeshOptions, user_ips: list[str],
+) -> None:
+    if not options.get("accept_routes"):
+        raise ValueError("ts.via requires ts.accept_routes=true")
+    if options.get("exit_node"):
+        raise ValueError("ts.via cannot be used with ts.exit_node")
+
+    tun = [a for ib in template["inbounds"] if ib["type"] == "tun" for a in ib["address"]]
+    warp = [a for ep in template["endpoints"] if ep["tag"] == WARP_ENDPOINT_TAG for a in ep["address"]]
+    for name, cidrs in (
+        ("TUN subnet", tun), ("WARP interface", warp),
+        ("rr.ip_cidr", user_ips), ("ts.advertise_routes", options.get("advertise_routes", [])),
+    ):
+        if any(via.alias in ipaddress.ip_network(cidr, strict=False) for cidr in cidrs):
+            raise ValueError(f"ts.via: alias IPv4 conflicts with {name}")
+
+
+def apply_host_alias(rules: list[dict[str, Any]], dns: dict[str, Any], via: HostAlias) -> None:
+    site, real, alias = via
+    prefix = ipaddress.IPv6Address("fd7a:115c:a1e0:b1a::")
+    # 4via6 places a 32-bit site field between the fixed /64 and the real IPv4.
+    destination = str(prefix + (site << 32) + int(real))
+    label = f"site{site}.alias.invalid"
+    dns["servers"].append({"type": "hosts", "tag": "local-map", "predefined": {label: [destination]}})
+    dns["rules"].insert(0, {"domain_suffix": ["alias.invalid"], "action": "predefined", "rcode": "NXDOMAIN"})
+
+    device = {"inbound": ["tun-in", "mixed-in"], "ip_version": 4, "network": ["tcp", "udp"]}
+    literal = {**device, "ip_cidr": [f"{alias}/32"]}
+    mapped = {**device, "ip_cidr": [f"{destination}/128"]}
+    hijack = next(i for i, r in enumerate(rules) if r.get("action") == "hijack-dns")
+    rules.insert(hijack, {**literal, "port": 53, "action": "reject"})
+
+    # ip_version still describes the original destination after the override.
+    # Resolve acts only on names, so other literal IPv4 flows pass through unchanged.
+    mesh = next(i for i, r in enumerate(rules) if r.get("preferred_by") == MESH_ENDPOINT_TAG)
+    rules[mesh:mesh] = [
+        {**literal, "action": "route-options", "override_address": label},
+        {**device, "action": "resolve", "server": "local-map", "strategy": "ipv6_only", "disable_cache": True},
+        {**mapped, "preferred_by": MESH_ENDPOINT_TAG, "outbound": MESH_ENDPOINT_TAG},
+        {**mapped, "action": "reject"},
+    ]
 
 
 def apply_mesh(
@@ -403,6 +485,7 @@ def build_profile(
     rules_v6_url: str = "",
     user_ips: str = "",
     mesh_options: MeshOptions | None = None,
+    via: HostAlias | None = None,
     control_url: str = APP_TS_CONTROL_URL,
     fetch_rules: Callable[[str], Dict[str, List[str]]] = fetch_user_rules,
 ) -> Dict[str, Any]:
@@ -441,8 +524,9 @@ def build_profile(
     apply_full_mode(config["route"], bool(user.get("admin")))
     if rules_url:
         apply_user_rules(config["route"], fetch_rules(rules_url))
-    if user_ips:
-        apply_user_rules(config["route"], {"ip_cidr": parse_user_ips(user_ips)})
+    ip_cidrs = parse_user_ips(user_ips) if user_ips else []
+    if ip_cidrs:
+        apply_user_rules(config["route"], {"ip_cidr": ip_cidrs})
     if rules_detour:
         if rules_detour not in {hc["tag"] for hc in config["http_clients"]}:
             raise HTTPException(status_code=400, detail=f"rd: no HTTP client tagged {rules_detour!r}")
@@ -459,7 +543,16 @@ def build_profile(
         if mesh_options.get("advertise_exit_node"):
             options["exit_node"] = ""
         options.update(mesh_options)
+    if via:
+        if not key:
+            raise HTTPException(status_code=400, detail="ts.via requires a Mesh key")
+        try:
+            validate_host_alias(via, template, options, ip_cidrs)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
     endpoints = apply_mesh(endpoints, config["route"], dns, username, key, control_url, options)
+    if via:
+        apply_host_alias(config["route"]["rules"], dns, via)
     # A WARP rule set (r6) turns WARP on: its domains get AAAA answers and IPv6 goes to warp-ep.
     warp_key = (user.get("warp_key") or "") if rules_v6_url else ""
     warp_domains = fetch_rules(rules_v6_url) if warp_key else {}

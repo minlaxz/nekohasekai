@@ -35,12 +35,13 @@
     </table>
 
     <h3>Mesh (Tailscale)</h3>
-    <p>These options apply only if your account has a Mesh key. Use <code>true</code> or <code>false</code> for switches.</p>
+    <p>Without a Mesh key, a nonempty <code>ts.via</code> returns HTTP 400 and other valid Mesh options have no effect. Use <code>true</code> or <code>false</code> for switches.</p>
     <table border="1" cellpadding="4">
         <tr><th>Param</th><th>Meaning</th><th>Default</th></tr>
         <tr><td><code>ts.ephemeral</code></td><td>Register a temporary device that the Mesh can remove after it goes offline.</td><td>false</td></tr>
         <tr><td><code>ts.hostname</code></td><td>Device name on the Mesh.</td><td>Your username</td></tr>
         <tr><td><code>ts.accept_routes</code></td><td>Use subnets advertised by other Mesh devices.</td><td>{{ mesh.accept_routes|lower }}</td></tr>
+        <tr><td><code>ts.via</code></td><td>One IPv4 host alias for this fetch. Enter Site ID (0–65535), real IPv4, alias IPv4, e.g. <code>2,192.168.0.101,10.254.2.101</code>. Use distinct private addresses and an unused alias. Requires a Mesh key, <code>ts.accept_routes=true</code> (saved or supplied) and no selected exit node. Ask your operator to enable Mesh IPv6, approve the 4via6 route and grant service access. Leave empty for no alias.</td><td>(none)</td></tr>
         <tr><td><code>ts.exit_node</code></td><td>Name or IP of a Mesh exit node. It takes priority over ordinary proxy, direct and WARP rules.</td><td>{{ mesh.exit_node or "(none)" }}</td></tr>
         <tr><td><code>ts.exit_node_allow_lan_access</code></td><td>With an exit node, reach private IPs directly unless a Mesh peer or accepted route matches first. Use the IP address for LAN access through SOCKS or HTTP.</td><td>false</td></tr>
         <tr><td><code>ts.advertise_routes</code></td><td>Offer subnets through this device. Repeat the parameter or separate CIDRs with commas, e.g. <code>192.168.1.0/24,10.0.0.0/8</code>.</td><td>{{ mesh.advertise_routes|join(", ") or "[]" }}</td></tr>

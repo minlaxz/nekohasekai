@@ -210,3 +210,144 @@ def test_invalid_mesh_options_fail_loudly(seen, query):
     assert response.status_code == 400
     assert query.split("=")[0] in response.text
     assert not seen
+
+
+VIA = "ts.via=2,192.168.0.101,10.254.2.101"
+
+
+@pytest.mark.parametrize("warp", [False, True])
+def test_alias_routes_literal_device_traffic_only_through_its_mesh_route(profile, warp):
+    fetch, user = profile
+    user.update(warp_key="key", warp_ipv6="2606:4700::1/128")
+    params = "ts.accept_routes=true" + ("&r6=https://example.org" if warp else "")
+    baseline = fetch(params)
+    config = fetch(f"{params}&{VIA}")
+    assert config["inbounds"] == baseline["inbounds"]
+    assert config["endpoints"] == baseline["endpoints"]
+    assert config["endpoints"][0]["advertise_routes"] == []
+
+    rules = config["route"]["rules"]
+    alias = {"inbound": ["tun-in", "mixed-in"], "ip_version": 4, "network": ["tcp", "udp"]}
+    literal = {**alias, "ip_cidr": ["10.254.2.101/32"]}
+    mapped = {**alias, "ip_cidr": ["fd7a:115c:a1e0:b1a:0:2:c0a8:65/128"]}
+    hijack = rules.index({"port": 53, "action": "hijack-dns"})
+    assert rules[hijack - 1] == {**literal, "port": 53, "action": "reject"}
+    start = next(i for i, r in enumerate(rules) if r.get("action") == "route-options")
+    assert hijack < start
+    assert rules[start - 1]["action"] == "reject"
+    assert {"network": "tcp", "port": [5222, 853]} in rules[start - 1]["rules"]
+    label = rules[start]["override_address"]
+    assert label.endswith(".alias.invalid")
+    assert rules[start:start + 4] == [
+        {**literal, "action": "route-options", "override_address": label},
+        {**alias, "action": "resolve", "server": "local-map", "strategy": "ipv6_only", "disable_cache": True},
+        {**mapped, "preferred_by": "ts-ep", "outbound": "ts-ep"},
+        {**mapped, "action": "reject"},
+    ]
+    assert rules[start + 4]["preferred_by"] == "ts-ep"
+    assert all(r.get("outbound") in (None, "ts-ep") for r in rules[:start])
+    dns = config["dns"]
+    assert dns["servers"] == baseline["dns"]["servers"] + [{
+        "type": "hosts", "tag": "local-map", "predefined": {label: ["fd7a:115c:a1e0:b1a:0:2:c0a8:65"]},
+    }]
+    assert dns["rules"] == [
+        {"domain_suffix": ["alias.invalid"], "action": "predefined", "rcode": "NXDOMAIN"},
+        *baseline["dns"]["rules"],
+    ]
+
+
+def test_alias_requires_effective_mesh_key_route_acceptance_and_no_selected_exit(profile):
+    fetch, user = profile
+    for options, conflict in [
+        ("", "ts.accept_routes"),
+        ("&ts.accept_routes=true&ts.exit_node=gateway", "ts.exit_node"),
+    ]:
+        response = get(VIA + options)
+        assert response.status_code == 400
+        assert "ts.via" in response.text and conflict in response.text
+
+    user.update(ts_accept_routes=True, ts_exit_node="gateway")
+    response = get(VIA)
+    assert response.status_code == 400 and "ts.exit_node" in response.text
+    assert "exit_node" not in fetch(VIA + "&ts.exit_node=")["endpoints"][0]
+    assert fetch(VIA + "&ts.advertise_exit_node=true")["endpoints"][0]["advertise_exit_node"]
+    response = get(VIA + "&ts.exit_node=&ts.accept_routes=false")
+    assert response.status_code == 400 and "ts.accept_routes" in response.text
+
+    user.clear()
+    response = get(VIA + "&ts.accept_routes=true")
+    assert response.status_code == 400 and "Mesh key" in response.text
+    assert fetch("ts.via=") == fetch()
+
+
+@pytest.mark.parametrize("value, field", [
+    ("2,10.0.0.1", "Site ID, real IPv4, alias IPv4"),
+    ("2,10.0.0.1,10.0.0.2,10.0.0.3", "Site ID, real IPv4, alias IPv4"),
+    *[(f"{site},10.0.0.1,10.0.0.2", "Site ID") for site in ("", "-1", "65536", "0xff", "2.0", "%2B2", "９")],
+    *[(f"2,{ip},10.0.0.2", "real IPv4") for ip in (
+        "", "10.0.0.1/32", "172.32.0.1", "192.169.0.1", "192.0.2.1", "127.0.0.1", "10.0.0.1:80",
+    )],
+    *[(f"2,10.0.0.1,{ip}", "alias IPv4") for ip in (
+        "", "10.0.0.1", "alice.example", "fd00::1", "10.0.0.2/32", "172.15.255.255", "100.64.0.1", "tskey-test",
+    )],
+    ("&ts.via=", "one"), ("&" + VIA, "one"), ("2,192.168.0.101,10.254.2.101&" + VIA, "one"),
+])
+def test_malformed_alias_identifies_field_without_echoing_credentials(profile, value, field):
+    response = get("ts.accept_routes=true&ts.via=" + value)
+    assert response.status_code == 400
+    assert "ts.via" in response.text and field in response.text
+    assert "tskey-test" not in response.text and "a" * 20 not in response.text
+
+
+@pytest.mark.parametrize("alias, extra, conflict", [
+    ("10.10.10.0", "", "TUN"), ("10.10.10.3", "", "TUN"),
+    ("172.16.0.2", "", "WARP"),
+    ("10.254.2.101", "&rr.ip_cidr=10.0.0.1&rr.ip_cidr=10.254.2.101", "rr.ip_cidr"),
+    ("10.254.2.101", "&ts.advertise_routes=fd00::/64,10.254.2.8/24", "ts.advertise_routes"),
+])
+def test_alias_conflicts_with_known_addresses(profile, alias, extra, conflict):
+    response = get(f"ts.accept_routes=true&ts.via=2,192.168.0.101,{alias}{extra}")
+    assert response.status_code == 400
+    assert "ts.via" in response.text and conflict in response.text
+
+
+@pytest.mark.parametrize("site, real, expected", [
+    ("0", "10.0.0.0", "fd7a:115c:a1e0:b1a::a00:0"),
+    ("65535", "172.31.255.255", "fd7a:115c:a1e0:b1a:0:ffff:ac1f:ffff"),
+    ("00002", "192.168.0.101", "fd7a:115c:a1e0:b1a:0:2:c0a8:65"),
+])
+def test_4via6_destination_depends_on_site_and_real_host_only(profile, site, real, expected):
+    fetch, _ = profile
+    for alias in ("10.255.255.255", "172.16.0.0", "192.168.255.255"):
+        config = fetch(f"ts.accept_routes=true&ts.via={site},{real},{alias}")
+        hosts = next(s for s in config["dns"]["servers"] if s["tag"] == "local-map")
+        assert list(hosts["predefined"].values()) == [[expected]]
+
+
+def test_alias_and_other_overrides_are_per_fetch(monkeypatch, user_store, fake_ssm, frozen):
+    from app.utils import ssm_key
+
+    psk = "a" * 20 + "=="
+    user_store.add(name="alice", password=psk, ts_auth_key="test-key", ts_accept_routes=True,
+                   ts_advertise_routes="10.254.0.0/16")
+    fake_ssm.users["alice"] = {"username": "alice", "uPSK": ssm_key(psk)}
+    template = main.load_template(Path(__file__).resolve().parents[2] / "scaffolds/client")
+    monkeypatch.setattr(main, "load_template", lambda: template)
+    monkeypatch.setattr(main, "build_profile", partial(main.build_profile, control_url="https://hs.example"))
+    original = user_store.get("alice")
+    query = VIA + "&ts.hostname=phone&ll=trace&dh=override.example&rr.ip_cidr=10.9.8.7"
+    rejected = get(query)
+    assert rejected.status_code == 400 and "ts.advertise_routes" in rejected.text
+    assert user_store.get("alice") == original
+
+    delivered = get(query + "&ts.advertise_routes=")
+    assert delivered.status_code == 200
+    assert delivered.json()["endpoints"][0]["hostname"] == "phone"
+    assert "10.9.8.7/32" in delivered.text and "override.example" in delivered.text
+    assert user_store.get("alice") == {**original, "last_fetch": frozen.isoformat()}
+
+    fresh = get("")
+    assert fresh.status_code == 200 and fresh.json() == get("ts.via=").json()
+    assert fresh.json()["endpoints"][0]["advertise_routes"] == ["10.254.0.0/16"]
+    for value in ("phone", "override.example", "10.9.8.7", "local-map", "alias.invalid", "10.254.2.101"):
+        assert value not in fresh.text

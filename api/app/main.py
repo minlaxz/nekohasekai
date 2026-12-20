@@ -20,8 +20,8 @@ from . import auth, lifecycle
 from .routes.ssm import router as ssm_router
 from .ssm_api import SsmUnavailable
 from .utils import (
-    MeshOptions, build_profile, load_template, mesh_defaults, parse_mesh_exit_node, parse_mesh_routes,
-    profile_url, user_entry, verify_user,
+    MeshOptions, build_profile, load_template, mesh_defaults, parse_host_alias, parse_mesh_exit_node,
+    parse_mesh_routes, profile_url, user_entry, verify_user,
 )
 
 scheduler: AsyncIOScheduler = AsyncIOScheduler()
@@ -179,7 +179,8 @@ def read_root(request: Request):
         "checked against ssm-api). Other params override the `APP_DEFAULT_*` values; "
         "`r4` is an optional User rule set URL; `r6` the WARP rule set URL (turns WARP on for a user with a WARP key); "
         "`rr.ip_cidr` an optional User IP list (comma-separated bare IPv4 addresses). "
-        "`ts.*` configures the Mesh endpoint for users with a Mesh key."
+        "`ts.*` configures the Mesh endpoint and client routing. `ts.via` requires a Mesh key, "
+        "route acceptance and no selected exit node."
     ),
 )
 def read_config(
@@ -204,6 +205,7 @@ def read_config(
     rd: str = "proxy",
     # User IP list: comma-separated bare IPv4 addresses (optional)
     rr_ip_cidr: list[str] = Query(default=[], alias="rr.ip_cidr"),
+    ts_via: list[str] = Query(default=[], alias="ts.via"),
     ts_ephemeral: bool = Query(False, alias="ts.ephemeral"),
     ts_hostname: str = Query("", alias="ts.hostname"),
     ts_accept_routes: bool = Query(False, alias="ts.accept_routes"),
@@ -235,7 +237,7 @@ def read_config(
 
     # A dropped field would look like a working profile with the requested route missing.
     for param in request.query_params:
-        if param.startswith("ts.") and param[3:] not in MeshOptions.__annotations__:
+        if param.startswith("ts.") and param != "ts.via" and param[3:] not in MeshOptions.__annotations__:
             raise HTTPException(status_code=400, detail=f"{param}: unknown Mesh field")
         if param.startswith("rr.") and param != "rr.ip_cidr":
             raise RequestValidationError([
@@ -257,6 +259,7 @@ def read_config(
     if "ts.advertise_exit_node" in request.query_params:
         mesh_options["advertise_exit_node"] = ts_advertise_exit_node
     try:
+        via = parse_host_alias(ts_via)
         if "ts.exit_node" in request.query_params:
             mesh_options["exit_node"] = parse_mesh_exit_node(ts_exit_node, ts_advertise_exit_node)
         if "ts.advertise_routes" in request.query_params:
@@ -298,6 +301,7 @@ def read_config(
         rules_v6_url=r6,
         user_ips=",".join(rr_ip_cidr),
         mesh_options=mesh_options,
+        via=via,
     )
     lifecycle.record_fetch(j)
     return config

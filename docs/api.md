@@ -243,7 +243,7 @@ The old `r` parameter returns HTTP 400 because it was renamed to `r4`. The API i
 
 Follow the [Mesh routing walkthrough](mesh-routing.md) to choose options for each device, from a peer connection to two LANs with identical addresses.
 
-These options configure the [sing-box Tailscale endpoint](https://sing-box.sagernet.org/en/docs/configuration/endpoint/tailscale/) for one Profile config. Without a [Mesh key](users.md#mesh-key), valid options have no effect. The API keeps the key and control URL under server control.
+These options configure the [sing-box Tailscale endpoint](https://sing-box.sagernet.org/en/docs/configuration/endpoint/tailscale/) and client rules for one Profile config. Without a [Mesh key](users.md#mesh-key), a nonempty `ts.via` returns HTTP 400 and other valid options have no effect. The API keeps the key and control URL under server control.
 
 The table shows initial defaults. [Saved routing defaults](#set-a-managed-users-mesh-routing-defaults) apply when a parameter is missing. An explicit `false`, `ts.exit_node=` or `ts.advertise_routes=` clears that setting for this fetch. Choosing an exit node in the URL turns off saved exit-node advertising for that device. Advertising one in the URL overrides a saved exit node.
 
@@ -252,6 +252,7 @@ The table shows initial defaults. [Saved routing defaults](#set-a-managed-users-
 | `ts.ephemeral` | boolean | `false` | Register a temporary device that the Mesh can remove after it goes offline. |
 | `ts.hostname` | string | Username | Request this device name on the Mesh. |
 | `ts.accept_routes` | boolean | `false` | Use subnets advertised by other Mesh devices. |
+| `ts.via` | string | Empty | Map an IPv4 host alias on this device. Supply `Site ID,real IPv4,alias IPv4`. |
 | `ts.exit_node` | string | Omitted | Send device traffic through this exit node by name or IP. |
 | `ts.exit_node_allow_lan_access` | boolean | `false` | With an exit node, send remaining private IPs directly, including private networks beyond the local LAN. |
 | `ts.advertise_routes` | string array | `[]` | Offer these IPv4 or IPv6 subnets to other Mesh devices. |
@@ -266,7 +267,13 @@ Use `true` or `false` for switches. Repeat `ts.advertise_routes` or separate CID
 
 Unknown `ts.*` names, invalid booleans or CIDRs, and advertising a default route (`/0`) return HTTP 400. Use `ts.advertise_exit_node=true` to advertise default routes. Selecting and advertising an exit node together also returns HTTP 400.
 
-**Routing priority.** The existing Mesh range (`100.64.0.0/10`), DNS handling and explicit blocks stay first. For TUN and mixed proxy traffic, Mesh peers and accepted routes take priority, followed by the optional private IP bypass and then the selected exit node. The exit node takes precedence over Tor, WARP, Myanmar direct and Full or Partial mode rules. Advertising alone leaves this device’s routing unchanged. IPv6 capture and AAAA responses still follow the [existing WARP and DNS settings](users.md#profile-dns).
+**IPv4 host alias.** Append `&ts.accept_routes=true&ts.via=2,192.168.0.101,10.254.2.101` to the calling device’s URL. Dial `10.254.2.101` through TUN or the mixed proxy to reach Site 2. The real IP keeps its usual routing. One empty `ts.via=` means no alias. Repeating the option returns HTTP 400. The API saves no profile options and updates Last fetch only on success.
+
+Use a decimal Site ID from 0 through 65535 and two distinct bare RFC 1918 addresses. Choose an unused alias. The API rejects conflicts with the TUN subnet, WARP interface address, `rr.ip_cidr` or the device’s own advertised networks. Check the device’s LAN and other peers’ routes yourself. A mapping requires a Mesh key, enabled `ts.accept_routes` (saved or explicit) and no selected exit node. Use `ts.exit_node=` to clear a saved selection for this fetch. The device may advertise itself as an exit node.
+
+[Configure the remote router](mesh-routing.md#4-keep-both-printers-reachable) to advertise the encoded destination, approve the route and grant access to the service port. Mesh IPv6 is required even with IPv4-only TUN. The API cannot verify route availability. Only literal TCP and UDP connections to the alias use the private lookup. Proxy hostnames retain ordinary routing. Captured alias requests use the original port through Mesh or fail, including when the route disappears.
+
+**Routing priority.** Alias port 53 is rejected before DNS interception. The existing Mesh range (`100.64.0.0/10`), ordinary DNS handling and explicit blocks (including TCP 853 and 5222) precede the alias mapping, which runs before general Mesh routing. For TUN and mixed proxy traffic, Mesh peers and accepted routes take priority, followed by the optional private IP bypass and then the selected exit node. The exit node takes precedence over Tor, WARP, Myanmar direct and Full or Partial mode rules. Advertising alone leaves this device’s routing unchanged. IPv6 capture and AAAA responses still follow the [existing WARP and DNS settings](users.md#profile-dns).
 
 For LAN access through SOCKS or HTTP, supply a private IP address. Names passed to the proxy stay on Mesh because a name can resolve to both public and private addresses. This prevents a public connection from bypassing the exit node.
 
