@@ -3,14 +3,15 @@
     python3 scripts/users_json_to_csv.py users.json > users.csv
 
 Standard library only, no checks: User import validates every row and reports what is wrong.
+The CSV contains plaintext PSKs and WARP keys. Re-enter Mesh settings in the dashboard.
 """
 
 import csv
 import json
 import sys
 
-# Same columns as User export (api/app/routes/ssm.py CSV_FIELDS).
-FIELDS = ["name", "password", "admin", "expires_at", "disabled", "ts_auth_key", "warp_key", "warp_ipv6"]
+# Same columns as User export (api/app/lifecycle.py CSV_FIELDS).
+FIELDS = ["name", "password", "admin", "expires_at", "disabled", "warp_key", "warp_ipv6"]
 
 
 def cell(v):

@@ -8,6 +8,19 @@ For deployments already using only ShadowTLS, that is the whole upgrade path. Th
 
 `git pull` on the server is only needed when `docker-compose.yaml` changes or `.env` gains a new variable.
 
+## CSV compatibility and backups
+
+Upgrading an existing SQLite store keeps Mesh settings. No CSV import is needed. To preserve complete User records, including Mesh keys, routing defaults and IPv4 host aliases, back up `./data/users.db` with SQLite's backup command or stop `sing-box-api` before copying `./data/`. Protect the backup like `.env`.
+
+[User export](api.md#user-export) now omits all Mesh settings and Last fetch. This supersedes the statement in [ADR 0006](adr/0006-sqlite-user-store-csv-import.md) that it exports every secret. CSV files still contain **PSKs and WARP keys in plain text**.
+
+To import an older export, edit a copy with a CSV-aware tool. Delete whole columns, including the header and all cells, even when blank.
+
+- For eight columns, remove `ts_auth_key`.
+- For twelve columns, also remove `ts_advertise_routes`, `ts_advertise_exit_node`, `ts_accept_routes` and `ts_exit_node`.
+
+Remove any alias columns as well. Check that the seven remaining columns match [example-users.csv](../example-users.csv). Import adds new users only. Sign in to the dashboard after import, expand each user and restore their settings with **Set Mesh key** and **Save Mesh routing**.
+
 ## Moving from `users.json` to the user store
 
 [ADR 0006](adr/0006-sqlite-user-store-csv-import.md): the API no longer reads `users.json`. Convert it once, then import it:
@@ -18,7 +31,9 @@ python3 scripts/users_json_to_csv.py users.json > users.csv
 docker compose pull && docker compose up -d
 ```
 
-Open the stats page `https://<APP_HOST>/ssm/server/v1/users`, choose `users.csv` under Import users and submit. If any row is bad, nothing is added and the response lists each `row N: reason`. Fix those rows in `users.csv` and import again. Until the import, existing users keep connecting (ssm-api still holds them), but `/c` serves them no Mesh, WARP or Full mode. After a good import, delete `users.json` and `users.csv`: both hold every PSK in plain text.
+Open the stats page `https://<APP_HOST>/ssm/server/v1/users`, choose `users.csv` under Import users and submit. If any row is bad, nothing is added and the response lists each `row N: reason`. Fix those rows in `users.csv` and import again. Until the import, existing users keep connecting (ssm-api still holds them), but `/c` serves them no Mesh, WARP or Full mode.
+
+The converter skips Mesh settings. Re-enter them through the dashboard as described above and verify the result before deleting `users.json` and `users.csv`. Both files hold every PSK in plain text.
 
 ## Retiring Hysteria2 from an existing deployment
 

@@ -306,11 +306,9 @@ def set_mesh_routing(username: str, routing: MeshRouting) -> Dict[str, Any]:
 
 
 # --- User import and User export --------------------------------------------------
-# Both CSV shapes round-trip (ADR 0006). Last fetch is runtime data, not exported.
+# Mesh settings and Last fetch stay in the user store.
 
-CSV_FIELDS = ["name", "password", "admin", "expires_at", "disabled", "ts_auth_key", "warp_key", "warp_ipv6"]
-MESH_CSV_FIELDS = ["ts_advertise_routes", "ts_advertise_exit_node", "ts_accept_routes", "ts_exit_node"]
-CSV_WITH_MESH = CSV_FIELDS + MESH_CSV_FIELDS
+CSV_FIELDS = ["name", "password", "admin", "expires_at", "disabled", "warp_key", "warp_ipv6"]
 
 
 def _csv_cell(v: Any) -> str:
@@ -323,14 +321,9 @@ def export_csv() -> str:
     """Every User record, booleans as true/false, empty for none."""
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
-    records = store.records()
-    # Preserve the original eight-column format until someone sets routing defaults.
-    fields = CSV_FIELDS
-    if any(u[f] for u in records for f in MESH_CSV_FIELDS):
-        fields = CSV_WITH_MESH
-    w.writerow(fields)
-    for u in records:
-        w.writerow([_csv_cell(u[f]) for f in fields])
+    w.writerow(CSV_FIELDS)
+    for u in store.records():
+        w.writerow([_csv_cell(u[f]) for f in CSV_FIELDS])
     return buf.getvalue()
 
 
@@ -360,20 +353,12 @@ def _parse_row(row: Dict[str, str]) -> Dict[str, Any]:
     disabled = _parse_bool(row["disabled"], "disabled")
     if admin and disabled:
         raise ValueError("an admin cannot be disabled")
-    routing = MeshRouting(
-        advertise_routes=[row.get("ts_advertise_routes", "")],
-        advertise_exit_node=_parse_bool(row.get("ts_advertise_exit_node", ""), "ts_advertise_exit_node"),
-        accept_routes=_parse_bool(row.get("ts_accept_routes", ""), "ts_accept_routes"),
-        exit_node=row.get("ts_exit_node", ""),
-    )
     return {
         "name": row["name"],
         "password": row["password"],
         "admin": admin,
         "expires_at": expires_at,
         "disabled": disabled,
-        "ts_auth_key": row["ts_auth_key"] or None,
-        **routing.record_fields(),
         "warp_key": warp_key,
         "warp_ipv6": warp_ipv6,
     }
@@ -383,10 +368,14 @@ def _parse_csv(text: str) -> tuple[List[Dict[str, Any]], List[str]]:
     """User records and `row N: reason` errors; the header is row 1."""
     reader = csv.DictReader(io.StringIO(text))
     header = reader.fieldnames or []
-    fields = CSV_WITH_MESH if any(c in header for c in MESH_CSV_FIELDS) else CSV_FIELDS
-    errors = [f"row 1: unknown column '{c}'" for c in header if c not in fields]
-    errors += [f"row 1: missing column '{c}'" for c in fields if c not in header]
-    errors += [f"row 1: repeated column '{c}'" for c in fields if header.count(c) > 1]
+    errors = []
+    for column in header:
+        if column.startswith(("ts_", "ts.", "mesh_")) or column == "via":
+            errors.append(f"row 1: remove Mesh column '{column}'")
+        elif column not in CSV_FIELDS:
+            errors.append(f"row 1: unknown column '{column}'")
+    errors += [f"row 1: missing column '{c}'" for c in CSV_FIELDS if c not in header]
+    errors += [f"row 1: repeated column '{c}'" for c in CSV_FIELDS if header.count(c) > 1]
     if errors:
         return [], errors
     # Store only, not ssm-api: on upgrade ssm-api already holds every user being imported (ADR 0006).

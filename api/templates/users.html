@@ -51,6 +51,8 @@
     </div>
   </header>
   <details class="transfer"><summary>Import or export CSV</summary>
+    <p>CSV files contain PSKs and WARP keys in plain text. Exports omit Mesh settings and Last fetch.
+      Remove all Mesh columns from older files before importing. Then expand each user to set their Mesh key and routing.</p>
     <div class="toolbar"><form method="post" action="/ssm/import" enctype="multipart/form-data" class="toolbar">
       <label>Import users (add-only)<input type="file" name="file" accept=".csv,text/csv" required></label><button>Import CSV</button>
     </form><a href="/ssm/export" class="button">Export users (CSV)</a></div>
