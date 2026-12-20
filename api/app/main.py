@@ -20,8 +20,8 @@ from . import auth, lifecycle
 from .routes.ssm import router as ssm_router
 from .ssm_api import SsmUnavailable
 from .utils import (
-    MeshOptions, build_profile, load_template, mesh_defaults, parse_host_aliases, parse_mesh_exit_node,
-    parse_mesh_routes, profile_url, user_entry, verify_user,
+    MeshOptions, MeshValidationError, build_profile, load_template, mesh_defaults, parse_host_aliases,
+    parse_mesh_exit_node, parse_mesh_routes, profile_url, user_entry, verify_user,
 )
 
 scheduler: AsyncIOScheduler = AsyncIOScheduler()
@@ -270,8 +270,8 @@ def read_config(
             mesh_options["exit_node"] = parse_mesh_exit_node(ts_exit_node, ts_advertise_exit_node)
         if "ts.advertise_routes" in request.query_params:
             mesh_options["advertise_routes"] = parse_mesh_routes(ts_advertise_routes)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except MeshValidationError as exc:
+        raise HTTPException(status_code=400, detail=exc.public_message) from None
 
     if not dp.startswith("/"):
         raise RequestValidationError([

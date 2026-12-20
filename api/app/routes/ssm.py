@@ -426,7 +426,9 @@ async def set_mesh_routing(request: Request):
         row = location[0] + 1 if field == "ts.via" and location else None
         return JSONResponse(status_code=400, content={"message": f"{field}: {error['msg']}", "field": field, "row": row})
     except MeshValidationError as exc:
-        return JSONResponse(status_code=400, content={"message": str(exc), "field": exc.field, "row": exc.row})
+        return JSONResponse(
+            status_code=400, content={"message": exc.public_message, "field": exc.field, "row": exc.row}
+        )
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     result = {"username": form.username, **mesh_defaults(entry), "via": entry["ts_via"]}
