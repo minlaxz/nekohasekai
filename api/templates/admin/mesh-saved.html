@@ -1,0 +1,37 @@
+{% macro summary(entry, routes) -%}
+<span class="mesh-summary">
+  {% if entry %}
+    {% if entry.ts_auth_key %}<span class="pill active">Mesh key set</span>
+    {% else %}<span class="pill disabled">No Mesh key · inactive</span>{% endif %}
+    <span class="route-count">Advertised routes {{ routes|length }}</span>
+    <span class="alias-count">IPv4 host aliases {{ entry.ts_via|length }}</span>
+    <span class="accept-routes">{% if entry.ts_accept_routes %}Accept routes{% endif %}</span>
+    <span class="advertise-exit">{% if entry.ts_advertise_exit_node %}Advertise as exit node{% endif %}</span>
+    <span class="use-exit">{% if entry.ts_exit_node %}Use exit node {{ entry.ts_exit_node }}{% endif %}</span>
+    {% if not entry.ts_auth_key %}
+      <span class="error alias-warning"{% if not entry.ts_via %} hidden{% endif %}>Inherited aliases block delivery (HTTP 400)</span>
+    {% endif %}
+  {% else %}Mesh unavailable · no stored user record{% endif %}
+</span>
+{%- endmacro %}
+
+{% macro saved(entry, routes) -%}
+<div class="mesh-saved"{% if not routes and not entry.ts_via %} hidden{% endif %}>
+  <section class="saved-routes"{% if not routes %} hidden{% endif %}>
+    <h3>Saved advertised routes</h3>
+    <ul>{% for route in routes %}<li>{{ route }}</li>{% endfor %}</ul>
+  </section>
+  <section class="saved-aliases"{% if not entry.ts_via %} hidden{% endif %}>
+    <h3>Saved IPv4 host aliases</h3>
+    <table>
+      <thead><tr><th>Site ID</th><th>Real IPv4</th><th>Alias IPv4</th></tr></thead>
+      <tbody>
+        {% for row in entry.ts_via %}
+          {% set site, real, alias = row.split(',') %}
+          <tr><td>{{ site }}</td><td>{{ real }}</td><td>{{ alias }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</div>
+{%- endmacro %}

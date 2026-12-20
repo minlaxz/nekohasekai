@@ -401,7 +401,7 @@ def test_key_change_to_a_missing_user_raises_user_not_found(ssm, change):
 # --- User import and User export ------------------------------------------------
 
 HEADER = ",".join(lifecycle.CSV_FIELDS)
-BOB = f"bob,{'b' * 20}==,false,,false,,,"
+BOB = f"bob,{'b' * 20}==,false,,false,,"
 
 
 def _import(*lines):
@@ -418,9 +418,9 @@ def test_import_adds_every_row_and_live_ones_reach_ssm_api(ssm, frozen):
     added = _import(
         HEADER,
         BOB,
-        f"carol,{'c' * 20}==,false,2026-01-01T00:00:00+00:00,false,,,",  # Expired
-        f"dave,{'d' * 20}==,false,,true,,,",  # Disabled
-        f"erin,{'e' * 20}==,true,2027-01-01T00:00:00+00:00,false,ts-key,{WG_KEY},2606::1",  # bare address stored as /128
+        f"carol,{'c' * 20}==,false,2026-01-01T00:00:00+00:00,false,,",  # Expired
+        f"dave,{'d' * 20}==,false,,true,,",  # Disabled
+        f"erin,{'e' * 20}==,true,2027-01-01T00:00:00+00:00,false,{WG_KEY},2606::1",  # bare address stored as /128
     )
     assert added == ["bob", "carol", "dave", "erin"]
     assert [u["name"] for u in store.records()] == ["alice", "bob", "carol", "dave", "erin"]
@@ -428,7 +428,7 @@ def test_import_adds_every_row_and_live_ones_reach_ssm_api(ssm, frozen):
         "bob": ssm_key("b" * 20 + "=="), "erin": ssm_key("e" * 20 + "==")
     }
     erin = store.get("erin")
-    assert erin is not None and erin["admin"] is True and erin["ts_auth_key"] == "ts-key" and erin["warp_ipv6"] == "2606::1/128"
+    assert erin is not None and erin["admin"] is True and erin["ts_auth_key"] is None and erin["warp_ipv6"] == "2606::1/128"
     assert store.get("dave")["disabled"] is True and store.get("bob")["warp_key"] is None  # type: ignore[index]
 
 
@@ -442,13 +442,13 @@ def test_import_adds_every_row_and_live_ones_reach_ssm_api(ssm, frozen):
         ([HEADER, BOB.replace("b" * 20, "b" * 19)], "row 2: bad PSK"),
         ([HEADER, BOB.replace(",,false", ",tomorrow,false")], "row 2: bad Expiry 'tomorrow'"),
         ([HEADER, BOB.replace("false", "yes", 1)], "row 2: bad admin 'yes', use true or false"),
-        ([HEADER, BOB, f"carol,{'c' * 20}==,true,,true,,,"], "row 3: an admin cannot be disabled"),
-        ([HEADER, f"bob,{'b' * 20}==,false,,maybe,,,"], "row 2: bad disabled 'maybe', use true or false"),
+        ([HEADER, BOB, f"carol,{'c' * 20}==,true,,true,,"], "row 3: an admin cannot be disabled"),
+        ([HEADER, f"bob,{'b' * 20}==,false,,maybe,,"], "row 2: bad disabled 'maybe', use true or false"),
         ([HEADER, BOB, BOB.replace("bob,", "bobby,")], "row 3: PSK repeats row 2"),
         ([HEADER, BOB, BOB.replace("b" * 20, "c" * 20)], "row 3: name 'bob' repeats row 2"),
         ([HEADER, BOB.replace("bob", "alice")], "row 2: name 'alice' already exists"),
         ([HEADER, BOB.replace("bob,", "bobby,").replace("b" * 20, "a" * 20)], "row 2: PSK already exists"),
-        ([HEADER, BOB + ","], "row 2: wrong number of cells, expected 8"),
+        ([HEADER, BOB + ","], "row 2: wrong number of cells, expected 7"),
         ([HEADER, BOB[:-1] + f"{WG_KEY},"], "row 2: bad warp_ipv6: set both warp_key and warp_ipv6, or neither"),
         ([HEADER, BOB[:-1] + ",2606:4700::1/128"], "row 2: bad warp_key: set both warp_key and warp_ipv6, or neither"),
         ([HEADER, BOB[:-1] + "wk=,2606:4700::1/128"], "row 2: bad warp_key: must be a WireGuard private key: base64 of 32 bytes"),
@@ -456,7 +456,7 @@ def test_import_adds_every_row_and_live_ones_reach_ssm_api(ssm, frozen):
     ],
 )
 def test_import_rejects_the_whole_file(ssm, lines, error):
-    assert error in _rejected(*lines, f"zed,{'z' * 20}==,false,,false,,,")
+    assert error in _rejected(*lines, f"zed,{'z' * 20}==,false,,false,,")
     assert [u["name"] for u in store.records()] == ["alice"] and set(ssm.users) == {"alice"}
 
 
@@ -472,7 +472,7 @@ def test_import_reports_every_bad_row_and_never_echoes_a_psk(ssm):
 
 
 def test_import_keeps_zone_and_defaults_utc(ssm):
-    _import(HEADER, BOB.replace(",,false", ",2027-01-01T00:00,false"), f"carol,{'c' * 20}==,,2027-01-01T09:00+09:00,,,,")
+    _import(HEADER, BOB.replace(",,false", ",2027-01-01T00:00,false"), f"carol,{'c' * 20}==,,2027-01-01T09:00+09:00,,,")
     assert store.get("bob")["expires_at"] == "2027-01-01T00:00:00+00:00"  # type: ignore[index]
     carol = store.get("carol")
     assert carol is not None and carol["expires_at"] == "2027-01-01T09:00:00+09:00"
@@ -484,10 +484,10 @@ def test_export_writes_every_record_without_last_fetch(ssm):
     _add("root", admin=True, ts_auth_key="ts-key")
     store.update("alice", last_fetch="2026-10-01T00:00:00+00:00")
     assert lifecycle.export_csv().splitlines() == [
-        "name,password,admin,expires_at,disabled,ts_auth_key,warp_key,warp_ipv6",
-        f"alice,{'a' * 20}==,false,,false,,,",
-        f"bob,{'b' * 20}==,false,2026-10-08T12:00:00+00:00,true,,wk=,2606::1/128",
-        f"root,{'r' * 20}==,true,,false,ts-key,,",
+        "name,password,admin,expires_at,disabled,warp_key,warp_ipv6",
+        f"alice,{'a' * 20}==,false,,false,,",
+        f"bob,{'b' * 20}==,false,2026-10-08T12:00:00+00:00,true,wk=,2606::1/128",
+        f"root,{'r' * 20}==,true,,false,,",
     ]
 
 
@@ -499,21 +499,6 @@ def test_export_then_import_round_trips(ssm):
         store.delete(u["name"])
     assert asyncio.run(lifecycle.import_csv(exported)) == ["alice", "bob", "root"]
     assert lifecycle.export_csv() == exported
-
-
-def test_mesh_routing_csv_round_trip_and_validation(ssm):
-    lifecycle.set_mesh_routing("alice", lifecycle.MeshRouting(
-        advertise_routes=["10.0.0.0/8,fd00::/64"], advertise_exit_node=True, accept_routes=True,
-    ))
-    _add("bob", ts_exit_node="gateway")
-    exported = lifecycle.export_csv()
-    before = store.records()
-    for user in before:
-        store.delete(user["name"])
-    assert "ts.exit_node" in _rejected(exported.replace("true,true,\n", "true,true,gateway\n"))[0]
-    assert "ts.advertise_routes" in _rejected(exported.replace("fd00::/64", "::/0"))[0]
-    assert _import(exported) == ["alice", "bob"]
-    assert store.records() == before
 
 
 def test_renew_expired_user_before_sweep_starts_fresh(ssm, frozen):
@@ -549,3 +534,32 @@ def test_stats_read_and_reset_use_one_snapshot(ssm, monkeypatch):
         assert (await usage.stats())[0]["uplinkBytes"] == 20
 
     asyncio.run(concurrent_read_and_reset())
+
+
+def test_alias_migration_preserves_existing_mesh_settings(tmp_path, monkeypatch):
+    from alembic import command
+    from alembic.config import Config
+    from sqlmodel import create_engine
+
+    url = f"sqlite:///{tmp_path / 'upgrade.db'}"
+    cfg = Config("alembic.ini")
+    cfg.set_main_option("sqlalchemy.url", url)
+    command.upgrade(cfg, "0005")
+    engine = create_engine(url)
+    with engine.begin() as connection:
+        connection.exec_driver_sql("""
+            INSERT INTO users (name, password, admin, disabled, ts_auth_key, ts_advertise_routes,
+                               ts_accept_routes, ts_exit_node, ts_advertise_exit_node)
+            VALUES ('alice', 'psk', 0, 0, 'key', '192.168.1.0/24,fd00::/64', 1, 'gateway', 0),
+                   ('bob', 'other', 0, 0, 'other-key', NULL, 0, NULL, 1)
+        """)
+
+    command.upgrade(cfg, "head")
+    monkeypatch.setattr(store, "engine", engine)
+    _add("carol")
+    alice, bob, carol = store.records()
+    assert alice["password"] == "psk" and alice["ts_auth_key"] == "key"
+    assert alice["ts_advertise_routes"] == "192.168.1.0/24,fd00::/64"
+    assert alice["ts_accept_routes"] and alice["ts_exit_node"] == "gateway"
+    assert bob["ts_auth_key"] == "other-key" and bob["ts_advertise_exit_node"]
+    assert alice["ts_via"] == bob["ts_via"] == carol["ts_via"] == []

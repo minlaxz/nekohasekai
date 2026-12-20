@@ -55,8 +55,19 @@
 .cell small { display: none; }
 .chevron { font-size: 23px; text-align: center; }
 .user[open] .chevron { transform: rotate(90deg); }
+.mesh-summary { grid-column: 1/-1; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.mesh-summary .pill { color: var(--ink); font-weight: 600; }
+.mesh-summary span:empty { display: none; }
 .user-detail { display: grid; gap: var(--gap); padding: var(--pad); border-top: 1px solid var(--border); }
 .user-detail code { overflow-wrap: anywhere; }
+.mesh-saved:not([hidden]) { display: flex; flex-wrap: wrap; gap: var(--gap); }
+.mesh-saved section { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+.mesh-saved ul { list-style: none; padding: 0; margin: 6px 0 0; }
+.mesh-saved table { border-collapse: collapse; width: 100%; text-align: left; }
+.mesh-saved th { color: var(--muted); font-size: 12px; }
+.mesh-saved li, .mesh-saved td { font: 13px var(--mono); }
+.mesh-saved li, .mesh-saved th, .mesh-saved td { border-bottom: 1px solid var(--border); padding: 6px 0; }
+.mesh-saved :is(th, td) + :is(th, td) { padding-left: 8px; }
 .record-forms { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: var(--gap); }
 .record-forms form { display: grid; align-content: start; gap: 8px; }
 .record-forms button { justify-self: start; }
@@ -73,10 +84,16 @@
 .mesh-routing small { font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
 .mesh-switches { display: grid; gap: 8px; align-self: center; }
 .mesh-switches input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.alias-heading { margin-top: var(--gap); }
+.mesh-routing .alias-warning { margin-top: 8px; font-size: 13px; }
+.alias-row { display: grid; grid-template-columns: minmax(80px,.5fr) repeat(2,minmax(0,1fr)) auto; align-items: end; gap: 8px; margin-top: 12px; }
+.alias-row .error { grid-column: 1/-1; }
+.alias-row .error:empty { display: none; }
 @media(max-width: 720px) {
   .metrics { grid-template-columns: 1fr 1fr; }
   .metric:first-child { grid-column: 1/-1; }
-  .charts, .record-forms { grid-template-columns: 1fr; }
+  .charts, .record-forms, .alias-row { grid-template-columns: 1fr; }
+  .remove-alias { justify-self: start; }
   .col-labels { display: none; }
   .user > summary { grid-template-columns: minmax(0,1fr) auto 32px; }
   .statuses { flex-direction: column; align-items: end; }
@@ -84,4 +101,7 @@
   .user-stats { grid-column: 1/-1; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; }
   .cell small { display: block; color: var(--muted); }
   .chevron { display: none; }
+}
+@media(max-width: 380px) {
+  .mesh-saved td { font: 12px var(--sans); font-variant-numeric: tabular-nums; }
 }

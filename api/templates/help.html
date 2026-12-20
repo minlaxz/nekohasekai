@@ -35,17 +35,37 @@
     </table>
 
     <h3>Mesh (Tailscale)</h3>
-    <p>These options apply only if your account has a Mesh key. Use <code>true</code> or <code>false</code> for switches.</p>
+    <p>Without a Mesh key, a nonempty <code>ts.via</code> returns HTTP 400 and other valid Mesh options have no effect. Use <code>true</code> or <code>false</code> for switches.</p>
     <table border="1" cellpadding="4">
         <tr><th>Param</th><th>Meaning</th><th>Default</th></tr>
         <tr><td><code>ts.ephemeral</code></td><td>Register a temporary device that the Mesh can remove after it goes offline.</td><td>false</td></tr>
         <tr><td><code>ts.hostname</code></td><td>Device name on the Mesh.</td><td>Your username</td></tr>
         <tr><td><code>ts.accept_routes</code></td><td>Use subnets advertised by other Mesh devices.</td><td>{{ mesh.accept_routes|lower }}</td></tr>
+        <tr><td><code>ts.via</code></td><td>Repeat once per IPv4 host alias in the order <code>Site ID,real IPv4,alias IPv4</code>. Requires a Mesh key, <code>ts.accept_routes=true</code> (saved or supplied) and no selected exit node.</td>
+            <td>{% for row in via %}<code>{{ row }}</code><br>{% else %}(none){% endfor %}</td></tr>
         <tr><td><code>ts.exit_node</code></td><td>Name or IP of a Mesh exit node. It takes priority over ordinary proxy, direct and WARP rules.</td><td>{{ mesh.exit_node or "(none)" }}</td></tr>
         <tr><td><code>ts.exit_node_allow_lan_access</code></td><td>With an exit node, reach private IPs directly unless a Mesh peer or accepted route matches first. Use the IP address for LAN access through SOCKS or HTTP.</td><td>false</td></tr>
         <tr><td><code>ts.advertise_routes</code></td><td>Offer subnets through this device. Repeat the parameter or separate CIDRs with commas, e.g. <code>192.168.1.0/24,10.0.0.0/8</code>.</td><td>{{ mesh.advertise_routes|join(", ") or "[]" }}</td></tr>
         <tr><td><code>ts.advertise_exit_node</code></td><td>Offer this device as an exit node. Leave <code>ts.exit_node</code> unset.</td><td>{{ mesh.advertise_exit_node|lower }}</td></tr>
     </table>
+
+    <h3>IPv4 host aliases</h3>
+    {% if via and not has_mesh_key %}
+    <p><strong>Mesh is inactive.</strong> Refreshing with your saved aliases returns HTTP 400.
+        Ask your administrator to restore the Mesh key or remove the aliases. You can clear them for this fetch with <code>ts.via=</code>.</p>
+    {% endif %}
+    <p>Existing import links inherit the saved aliases on refresh. Omit <code>ts.via</code> to use the defaults. One or more mappings replace the whole list in URL order for this fetch.
+        Aliases cannot use a selected exit node. Include <code>ts.exit_node=</code> to clear a saved exit node for this fetch.</p>
+    <p>
+        This example reaches <code>192.168.0.101</code> at Site 2 through <code>10.254.2.101</code> and at Site 3 through <code>10.254.3.101</code>.
+        The original address keeps its usual routing.</p>
+    <pre>{{ config_url }}&amp;ts.exit_node=&amp;ts.accept_routes=true&amp;ts.via=2,192.168.0.101,10.254.2.101&amp;ts.via=3,192.168.0.101,10.254.3.101</pre>
+    <p>Use one empty value to clear the list for this fetch. Repeating an empty value or mixing it with mappings returns HTTP 400 for the whole request.</p>
+    <pre>{{ config_url }}&amp;ts.via=</pre>
+    <p>Use a decimal Site ID (0–65535) and two private IPv4 addresses per row. Pick a unique alias that differs from every real address.
+        The API rejects aliases that overlap the TUN subnet, the WARP interface address, your User IP list (<code>rr.ip_cidr</code>)
+        or networks this device advertises (<code>ts.advertise_routes</code>).
+        Check the local LAN and other peers’ routes for conflicts. Ask your operator to enable Mesh IPv6, approve each 4via6 route and grant service access.</p>
 
     <h3>Examples</h3>
     <pre>{{ config_url }}&amp;r6=https://gist.githubusercontent.com/you/id/raw/rules-v6.json</pre>

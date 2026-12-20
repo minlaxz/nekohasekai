@@ -1,4 +1,5 @@
 {% extends "admin/base.html" %}
+{% import "admin/mesh-saved.html" as mesh %}
 {% macro metric_icon(path) -%}
 <svg aria-hidden="true" viewBox="0 0 24 24" class="metric-icon"><path d="{{ path }}"/></svg>
 {%- endmacro %}
@@ -51,6 +52,8 @@
     </div>
   </header>
   <details class="transfer"><summary>Import or export CSV</summary>
+    <p>CSV files contain PSKs and WARP keys in plain text. Exports omit Mesh settings and Last fetch.
+      Remove all Mesh columns from older files before importing. Then expand each user to set their Mesh key and routing.</p>
     <div class="toolbar"><form method="post" action="/ssm/import" enctype="multipart/form-data" class="toolbar">
       <label>Import users (add-only)<input type="file" name="file" accept=".csv,text/csv" required></label><button>Import CSV</button>
     </form><a href="/ssm/export" class="button">Export users (CSV)</a></div>
@@ -59,6 +62,7 @@
     <div class="user-grid col-labels" aria-hidden="true"><span>User</span><span>Access</span><span>Download</span><span>Upload</span><span>Last fetch</span></div>
     {% for user in users %}
       {% set entry = entries.get(user.username) %}
+      {% set routes = entry.ts_advertise_routes.split(',') if entry and entry.ts_advertise_routes else [] %}
       <details class="user" id="user-{{ loop.index }}">
         <summary class="user-grid">
           <span class="identity">
@@ -84,6 +88,7 @@
             </svg>
           </button>
           <span class="chevron" aria-hidden="true">&#x203a;</span>
+          {{ mesh.summary(entry, routes) }}
         </summary>
         <div class="user-detail">{% include "admin/user-detail.html" %}</div>
       </details>
@@ -132,27 +137,58 @@
   document.querySelectorAll(".mesh-routing").forEach(form => {
     const status = form.querySelector('[role="status"]');
     const fields = form.querySelector("fieldset");
-    const button = form.querySelector("button");
+    const button = form.querySelector(".primary");
     const exit = form.elements["ts.exit_node"];
-    form.addEventListener("input", () => {
+    const rows = form.querySelector(".alias-rows");
+    const add = form.querySelector(".add-alias");
+    const user = form.closest(".user");
+    function clearErrors() {
       status.textContent = "";
-      const conflict = exit.value.trim() && form.elements["ts.advertise_exit_node"].checked;
-      exit.setCustomValidity(conflict ? "Clear the exit node or uncheck Advertise as exit node." : "");
+      form.querySelectorAll('[role="alert"]').forEach(error => error.textContent = "");
+    }
+    form.addEventListener("input", clearErrors);
+    add.addEventListener("click", () => {
+      clearErrors();
+      rows.append(form.querySelector("template").content.cloneNode(true));
+      rows.lastElementChild.querySelector("label input").focus();
+    });
+    rows.addEventListener("click", event => {
+      if (!event.target.matches(".remove-alias")) return;
+      clearErrors();
+      event.target.closest(".alias-row").remove();
+      add.focus();
     });
     form.addEventListener("submit", async event => {
       event.preventDefault();
+      clearErrors();
+      for (const row of rows.children) {
+        row.querySelector('[name="ts.via"]').value =
+          Array.from(row.querySelectorAll("label input"), input => input.value.trim()).join(",");
+      }
       const body = new FormData(form);
       fields.disabled = button.disabled = true;
       status.classList.remove("error");
       status.textContent = "Saving…";
       try {
         const response = await fetch(form.action, {
-          method: "POST", body, headers: {Accept: "application/json"}
+          method: "POST", body, headers: {Accept: "application/json", "X-Mesh-Fragments": "1"}
         });
         const result = await response.json();
-        if (!response.ok) throw new Error(result.message || result.detail || "Could not save Mesh routing.");
+        if (!response.ok) {
+          const inline = result.row
+            ? rows.children[result.row - 1]?.querySelector('[role="alert"]')
+            : Array.from(form.querySelectorAll("[data-for]")).find(el => el.dataset.for === result.field);
+          if (inline) inline.textContent = result.message;
+          status.classList.add("error");
+          status.textContent = inline ? "Mesh routing was not saved." : result.message || result.detail || "Could not save Mesh routing.";
+          return;
+        }
         form.elements["ts.advertise_routes"].value = result.advertise_routes.join(", ");
         exit.value = result.exit_node;
+        user.querySelector(".mesh-summary").outerHTML = result.summary_html;
+        user.querySelector(".mesh-saved").outerHTML = result.saved_html;
+        const warning = form.querySelector(".alias-warning");
+        if (warning) warning.hidden = !result.via.length;
         status.textContent = "Mesh routing saved.";
       } catch (error) {
         status.classList.add("error");
@@ -161,6 +197,10 @@
         fields.disabled = button.disabled = false;
       }
     });
+    // A native POST must keep the saved tuples intact until we can serialize edits.
+    rows.querySelectorAll(":disabled").forEach(control => control.disabled = false);
+    add.disabled = false;
+    form.querySelector(".alias-locked").hidden = true;
   });
   function validWarpAddress(value) {
     const address = value.replace(/\/128$/, "");

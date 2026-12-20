@@ -1,0 +1,26 @@
+#!/bin/busybox sh
+# Only run as the guest's init process.
+[ "$$" -eq 1 ] && [ -f /round ] || exit 1
+export PATH=/sbin:/bin GOMAXPROCS=1 GOMEMLIMIT=56MiB TS_NO_LOGS_NO_SUPPORT=true
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs devtmpfs /dev
+hostname upstairs
+echo '127.0.0.1 localhost' >/etc/hosts
+echo 'nameserver 127.0.0.1' >/etc/resolv.conf
+insmod /tun.ko
+insmod /veth.ko
+/sbin/ip link set lo up
+/sbin/ip addr add 192.168.0.101/32 dev lo
+# No external NIC. HTTP is only for this VM's embedded test relay.
+export TS_DEBUG_USE_DERP_HTTP=true PYTHONHOME=/usr PYTHONDONTWRITEBYTECODE=1
+export MAP=fd7a:115c:a1e0:b1a:0:2:c0a8:65
+export OTHER=fd7a:115c:a1e0:b1a:0:3:c0a8:65
+if grep -qw ipv4only /proc/cmdline; then
+    sed -i '/^  v6:/d' /etc/headscale/config.yaml
+fi
+if grep -q ' full ' /proc/cmdline; then python3 /full.py || poweroff -f; fi
+sh /round || { echo "Lab setup failed"; poweroff -f; }
+echo 'Lab finished'
+poweroff -f

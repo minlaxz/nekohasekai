@@ -99,7 +99,7 @@ curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
   https://$APP_HOST/ssm/mesh
 ```
 
-`200 {"username": "alice", "ts_auth_key": "<key>"}`. Spaces at the ends are trimmed; empty clears the Mesh key (`null`). The check is loose because headscale's key format changes between versions: only whitespace inside the key is refused. The user's next Profile config fetch joins the Mesh, or has no Mesh sections once cleared; no restart. Admin entries allowed. A browser form submit (the stats page has one per row with a User record) is answered with `303` to `/ssm/server/v1/users`. `400` whitespace inside the key, `404` if the name has no User record.
+`200 {"username": "alice", "ts_auth_key": "<key>"}`. Spaces at the ends are trimmed; empty clears the Mesh key (`null`). The check is loose because headscale's key format changes between versions: only whitespace inside the key is refused. Key changes preserve all routing defaults. Clearing the key does not revoke enrolled devices in Headscale. Without a key, a fetch with inherited or explicit aliases returns `400`. Restore the key, remove the saved aliases, or append `&ts.via=` for one fetch without Mesh. Admin entries allowed. A browser form submit (the stats page has one per row with a User record) is answered with `303` to `/ssm/server/v1/users`. `400` whitespace inside the key, `404` if the name has no User record.
 
 ### Set a Managed user's Mesh routing defaults
 
@@ -107,13 +107,29 @@ curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
 curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
   -d 'username=alice' -d 'ts.accept_routes=true' \
   -d 'ts.advertise_routes=192.168.1.0/24,fd00::/64' \
-  -d 'ts.advertise_exit_node=false' -d 'ts.exit_node=gateway' \
+  -d 'ts.via=2,192.168.0.101,10.254.2.101' \
+  -d 'ts.via=3,192.168.0.101,10.254.3.101' \
   https://$APP_HOST/ssm/mesh-routing
 ```
 
-`POST /ssm/mesh-routing` replaces all four defaults for one user. Omitted switches become `false` and omitted text fields become empty. Sending only `username` resets routing. The Mesh key is managed separately. Saved defaults apply whenever the user has a Mesh key.
+`POST /ssm/mesh-routing` replaces all routing defaults for one user. Submit one `ts.via` field per alias in the desired order. Omit `ts.via` to clear all saved aliases. Each submitted row must be complete. Omitted switches become `false`, blank switches are invalid and omitted text fields become empty. Sending only `username` resets routing. Hostname, ephemeral mode and exit node LAN access remain device-specific.
 
-A JSON client receives the normalized settings, for example `{"username":"alice","accept_routes":true,"advertise_routes":["192.168.1.0/24","fd00::/64"],"advertise_exit_node":false,"exit_node":"gateway"}`. The same [Mesh option validation](#mesh-options) applies as on `/c`. Invalid input returns `400` and leaves all four settings unchanged. A missing user returns `404`.
+Aliases require `ts.accept_routes=true` and an empty `ts.exit_node`. The server checks [alias and route conflicts](#mesh-options) when saving and again after applying device overrides. You can prepare defaults without a Mesh key. They remain inactive until you set one, and inheriting aliases without a key returns HTTP 400.
+
+A successful JSON response includes the saved rows in order.
+
+```json
+{
+  "username": "alice",
+  "accept_routes": true,
+  "advertise_routes": ["192.168.1.0/24", "fd00::/64"],
+  "advertise_exit_node": false,
+  "exit_node": "",
+  "via": ["2,192.168.0.101,10.254.2.101", "3,192.168.0.101,10.254.3.101"]
+}
+```
+
+HTML submissions redirect to the dashboard with `303`. Invalid input returns `400` and leaves every saved field unchanged. The JSON error includes `message` and `field`. For an invalid alias, `field` is `ts.via` and `row` is its one-based position. A missing user returns `404`.
 
 ### Set a Managed user's WARP key
 
@@ -183,9 +199,13 @@ GET /ssm/export
 curl -u admin:$APP_ADMIN_PASSWORD -o users.csv https://$APP_HOST/ssm/export
 ```
 
-`200` CSV download (`users.csv`, `Cache-Control: no-store`): header `name,password,admin,expires_at,disabled,ts_auth_key,warp_key,warp_ipv6`, then one row per User record, sorted by name. Booleans are `true` / `false`; an empty cell means not set. Last fetch is not exported. Holds every PSK, Mesh key and WARP key in plain text.
+`200` downloads `users.csv` with `Cache-Control: no-store`. The first row is always the same seven columns.
 
-If any user has Mesh routing defaults set, the export appends `ts_advertise_routes,ts_advertise_exit_node,ts_accept_routes,ts_exit_node`. The routes cell contains comma-separated CIDRs. Import accepts the original eight columns or all twelve and checks the routing settings before adding any users.
+```csv
+name,password,admin,expires_at,disabled,warp_key,warp_ipv6
+```
+
+Each User record has one row, sorted by name. Booleans are `true` or `false`. An empty cell means unset. The file contains **PSKs and WARP keys in plain text**. It omits Last fetch, Mesh keys and all Mesh routing defaults, including IPv4 host aliases. [Back up the database](upgrade.md#csv-compatibility-and-backups) to keep those settings.
 
 ### User import
 
@@ -198,6 +218,8 @@ file=<CSV in the export shape>   (multipart/form-data)
 curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
   -F 'file=@users.csv' https://$APP_HOST/ssm/import
 ```
+
+Use the seven [User export](#user-export) fields shown in [example-users.csv](../example-users.csv). Even blank Mesh columns reject the entire file with HTTP 400 before the store or ssm-api changes. Each appears in the response, for example `{"detail":["row 1: remove Mesh column 'ts_auth_key'","row 1: remove Mesh column 'ts_via'"]}`. [Remove the obsolete columns](upgrade.md#csv-compatibility-and-backups) and retry. Imported users start without Mesh settings. Set them separately with authenticated `POST /ssm/mesh` and `POST /ssm/mesh-routing`.
 
 `200 {"added": ["alice", "bob"]}`. Add-only and all-or-nothing. Every row is checked first: unknown, missing or repeated column, wrong number of cells, bad username, bad PSK, bad `expires_at`, `admin` / `disabled` not `true`, `false` or empty, a WARP key that `/ssm/warp` would reject, a name or PSK that repeats an earlier row or already exists in the store. Any failure adds nothing and returns `400 {"detail": ["row 2: bad username '-x'", "row 4: name 'alice' already exists"]}` with every bad row (the header is row 1). On success all rows are added in one transaction, and live users are in ssm-api before the response returns; Expired and Disabled users stay out. A browser form submit (the stats page has one) is answered with `303` to `/ssm/server/v1/users`. To change an existing user through import, delete them first.
 
@@ -241,7 +263,9 @@ The old `r` parameter returns HTTP 400 because it was renamed to `r4`. The API i
 
 ### Mesh options
 
-These options configure the [sing-box Tailscale endpoint](https://sing-box.sagernet.org/en/docs/configuration/endpoint/tailscale/) for one Profile config. Without a [Mesh key](users.md#mesh-key), valid options have no effect. The API keeps the key and control URL under server control.
+Follow the [Mesh routing walkthrough](mesh-routing.md) to choose options for each device, from a peer connection to two LANs with identical addresses.
+
+These options configure the [sing-box Tailscale endpoint](https://sing-box.sagernet.org/en/docs/configuration/endpoint/tailscale/) and client rules for one Profile config. Without a [Mesh key](users.md#mesh-key), a nonempty `ts.via` returns HTTP 400 and other valid options have no effect. The API keeps the key and control URL under server control.
 
 The table shows initial defaults. [Saved routing defaults](#set-a-managed-users-mesh-routing-defaults) apply when a parameter is missing. An explicit `false`, `ts.exit_node=` or `ts.advertise_routes=` clears that setting for this fetch. Choosing an exit node in the URL turns off saved exit-node advertising for that device. Advertising one in the URL overrides a saved exit node.
 
@@ -250,6 +274,7 @@ The table shows initial defaults. [Saved routing defaults](#set-a-managed-users-
 | `ts.ephemeral` | boolean | `false` | Register a temporary device that the Mesh can remove after it goes offline. |
 | `ts.hostname` | string | Username | Request this device name on the Mesh. |
 | `ts.accept_routes` | boolean | `false` | Use subnets advertised by other Mesh devices. |
+| `ts.via` | string array | `[]` | Repeat once per IPv4 host alias. Supply one complete `Site ID,real IPv4,alias IPv4` tuple per occurrence. |
 | `ts.exit_node` | string | Omitted | Send device traffic through this exit node by name or IP. |
 | `ts.exit_node_allow_lan_access` | boolean | `false` | With an exit node, send remaining private IPs directly, including private networks beyond the local LAN. |
 | `ts.advertise_routes` | string array | `[]` | Offer these IPv4 or IPv6 subnets to other Mesh devices. |
@@ -264,7 +289,23 @@ Use `true` or `false` for switches. Repeat `ts.advertise_routes` or separate CID
 
 Unknown `ts.*` names, invalid booleans or CIDRs, and advertising a default route (`/0`) return HTTP 400. Use `ts.advertise_exit_node=true` to advertise default routes. Selecting and advertising an exit node together also returns HTTP 400.
 
-**Routing priority.** The existing Mesh range (`100.64.0.0/10`), DNS handling and explicit blocks stay first. For TUN and mixed proxy traffic, Mesh peers and accepted routes take priority, followed by the optional private IP bypass and then the selected exit node. The exit node takes precedence over Tor, WARP, Myanmar direct and Full or Partial mode rules. Advertising alone leaves this device’s routing unchanged. IPv6 capture and AAAA responses still follow the [existing WARP and DNS settings](users.md#profile-dns).
+**IPv4 host aliases.** Append the following to the calling device’s URL to reach two copies of `192.168.0.101` through TUN or the mixed proxy.
+
+```text
+&ts.accept_routes=true&ts.via=2,192.168.0.101,10.254.2.101&ts.via=3,192.168.0.101,10.254.3.101
+```
+
+Dial `10.254.2.101` for Site 2 or `10.254.3.101` for Site 3, using the original service port. The real IP keeps its usual routing.
+
+- Omit `ts.via` to inherit the saved aliases on existing import links. The authenticated Help page shows them. One or more mappings replace the entire list in request order for this fetch.
+- Use exactly one `ts.via=` to clear the list for this fetch. Repeated empty values and mixtures of empty and nonempty values are invalid.
+- A bad row or conflicting setting rejects the entire request with HTTP 400. The error identifies the row and field or the conflict. No profile options are saved. Only successful deliveries update Last fetch.
+
+Use a decimal Site ID from 0 through 65535 and bare RFC 1918 addresses. Each alias must be unique and differ from every real IPv4 in the list. Multiple aliases may reach one destination. A site may have multiple real hosts. The API rejects conflicts with the TUN subnet, WARP interface address, `rr.ip_cidr` or the device’s own advertised networks. Check the device’s local LAN and other peers’ routes for conflicts before assigning aliases. The API cannot see them. A mapping requires a Mesh key, enabled `ts.accept_routes` (saved or explicit) and no selected exit node. Use `ts.exit_node=` to clear a saved selection for this fetch. The device may advertise itself as an exit node.
+
+[Configure the remote router](mesh-routing.md#4-keep-both-printers-reachable) to advertise the encoded destination, approve the route and grant access to the service port. Mesh IPv6 is required even with IPv4-only TUN. The API cannot verify route availability. Only literal TCP and UDP connections to the alias use the private lookup. Proxy hostnames retain ordinary routing. Captured alias requests use the original port through Mesh or fail, including when the route disappears.
+
+**Routing priority.** Alias port 53 is rejected before DNS interception. The existing Mesh range (`100.64.0.0/10`), ordinary DNS handling and explicit blocks (including TCP 853 and 5222) precede the alias mapping, which runs before general Mesh routing. For TUN and mixed proxy traffic, Mesh peers and accepted routes take priority, followed by the optional private IP bypass and then the selected exit node. The exit node takes precedence over Tor, WARP, Myanmar direct and Full or Partial mode rules. Advertising alone leaves this device’s routing unchanged. IPv6 capture and AAAA responses still follow the [existing WARP and DNS settings](users.md#profile-dns).
 
 For LAN access through SOCKS or HTTP, supply a private IP address. Names passed to the proxy stay on Mesh because a name can resolve to both public and private addresses. This prevents a public connection from bypassing the exit node.
 
