@@ -50,10 +50,15 @@ async def internal_error(request: Request, exc: Exception) -> Response:
 
 
 async def validation_error(request: Request, exc: RequestValidationError) -> Response:
-    logging.info(f"400 Error: {exc}")
+    # FastAPI's error repr includes the original input, which may be a credential.
+    if all(error["loc"][0] == "query" for error in exc.errors()):
+        message = "; ".join(f"{error['loc'][-1]}: {error['msg']}" for error in exc.errors())
+    else:
+        message = str(exc)
+    logging.info("400 Error: %s", message)
     return JSONResponse(
         status_code=400,
-        content={"message": str(exc)},
+        content={"message": message},
     )
 
 

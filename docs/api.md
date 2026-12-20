@@ -129,7 +129,7 @@ A successful JSON response includes the saved rows in order.
 }
 ```
 
-HTML submissions redirect to the dashboard with `303`. Invalid input returns `400` and leaves every saved field unchanged. A missing user returns `404`.
+HTML submissions redirect to the dashboard with `303`. Invalid input returns `400` and leaves every saved field unchanged. The JSON error includes `message` and `field`. For an invalid alias, `field` is `ts.via` and `row` is its one-based position. A missing user returns `404`.
 
 ### Set a Managed user's WARP key
 

@@ -14,35 +14,19 @@
 {% endmacro %}
 {% macro alias_row(value='') %}
   {% set site, real, alias = value.split(',') if value else ('', '', '') %}
+  {% set locked = 'disabled' if value else '' %}
   <div class="alias-row">
     <input type="hidden" name="ts.via" value="{{ value }}">
-    <label>Site ID<input required inputmode="numeric" pattern="[0-9]+" value="{{ site }}" placeholder="2"></label>
-    <label>Real IPv4<input required spellcheck="false" value="{{ real }}" placeholder="192.168.0.101"></label>
-    <label>Alias IPv4<input required spellcheck="false" value="{{ alias }}" placeholder="10.254.2.101"></label>
-    <button type="button" class="remove-alias">Remove alias</button>
+    <label>Site ID<input {{ locked }} required inputmode="numeric" pattern="[0-9]+" value="{{ site }}" placeholder="2"></label>
+    <label>Real IPv4<input {{ locked }} required spellcheck="false" value="{{ real }}" placeholder="192.168.0.101"></label>
+    <label>Alias IPv4<input {{ locked }} required spellcheck="false" value="{{ alias }}" placeholder="10.254.2.101"></label>
+    <button {{ locked }} type="button" class="remove-alias">Remove alias</button>
     <small class="error" role="alert"></small>
   </div>
 {% endmacro %}
 <p><b>Sessions</b> &nbsp; {{ user.tcpSessions or 0 }} TCP &middot; {{ user.udpSessions or 0 }} UDP</p>
 {% if entry %}
-  <div class="mesh-saved"{% if not routes and not entry.ts_via %} hidden{% endif %}>
-    <section class="saved-routes"{% if not routes %} hidden{% endif %}>
-      <h3>Saved advertised routes</h3>
-      <ul>{% for route in routes %}<li>{{ route }}</li>{% endfor %}</ul>
-    </section>
-    <section class="saved-aliases"{% if not entry.ts_via %} hidden{% endif %}>
-      <h3>Saved IPv4 host aliases</h3>
-      <table>
-        <thead><tr><th>Site ID</th><th>Real IPv4</th><th>Alias IPv4</th></tr></thead>
-        <tbody>
-          {% for row in entry.ts_via %}
-            {% set site, real, alias = row.split(',') %}
-            <tr><td>{{ site }}</td><td>{{ real }}</td><td>{{ alias }}</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </section>
-  </div>
+  {{ mesh.saved(entry, routes) }}
   <details><summary>View PSK</summary><code>{{ entry.password }}</code></details>
   <div class="record-forms">
     <form method="post" action="/ssm/expiry">{{ username() }}
@@ -98,8 +82,9 @@
       </div>
       <div class="toolbar alias-heading">
         <h3>IPv4 host aliases</h3>
-        <button type="button" class="add-alias">Add alias</button>
+        <button type="button" class="add-alias" disabled>Add alias</button>
       </div>
+      <p class="alias-locked">Enable JavaScript and reload to edit aliases. Saving other routing settings keeps the aliases shown below.</p>
       <small class="muted">Enable Accept routes and leave Use exit node empty. Choose private IPv4 aliases unused on each device’s LAN.</small>
       <div class="alias-rows">
         {% for row in entry.ts_via %}{{ alias_row(row) }}{% endfor %}

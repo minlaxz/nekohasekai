@@ -4,7 +4,7 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from app import lifecycle, store, usage
 from app.auth import require_admin, same_origin
-from app.utils import mesh_defaults, profile_url
+from app.utils import MeshValidationError, mesh_defaults, profile_url
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.requests import Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -398,7 +398,17 @@ class MeshRoutingForm(lifecycle.MeshRouting):
     username: str = Field(alias="username", pattern=lifecycle.USERNAME_PATTERN)
 
 
-@router.post("/mesh-routing", summary="Replace a Managed user's Mesh routing defaults")
+@router.post(
+    "/mesh-routing",
+    summary="Replace a Managed user's Mesh routing defaults",
+    openapi_extra={"requestBody": {
+        "required": True,
+        "content": {
+            media_type: {"schema": MeshRoutingForm.model_json_schema()}
+            for media_type in ("application/x-www-form-urlencoded", "multipart/form-data")
+        },
+    }},
+)
 async def set_mesh_routing(request: Request):
     require_same_origin(request)
     # FastAPI form models can drop explicit blanks. Only omitted switches default to false.
@@ -409,16 +419,22 @@ async def set_mesh_routing(request: Request):
             fields[name] = values if name in {"ts.advertise_routes", "ts.via"} or len(values) > 1 else values[0]
     try:
         form = MeshRoutingForm.model_validate(fields)
+        entry = lifecycle.set_mesh_routing(form.username, form)
     except ValidationError as exc:
         error = exc.errors(include_input=False)[0]
-        return JSONResponse(status_code=400, content={"message": f"{error['loc'][0]}: {error['msg']}"})
-    try:
-        entry = lifecycle.set_mesh_routing(form.username, form)
-    except ValueError as exc:
-        return JSONResponse(status_code=400, content={"message": str(exc)})
+        field, *location = error["loc"]
+        row = location[0] + 1 if field == "ts.via" and location else None
+        return JSONResponse(status_code=400, content={"message": f"{field}: {error['msg']}", "field": field, "row": row})
+    except MeshValidationError as exc:
+        return JSONResponse(status_code=400, content={"message": str(exc), "field": exc.field, "row": exc.row})
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
-    return {"username": form.username, **mesh_defaults(entry), "via": entry["ts_via"]}
+    result = {"username": form.username, **mesh_defaults(entry), "via": entry["ts_via"]}
+    if request.headers.get("X-Mesh-Fragments") == "1":
+        mesh = templates.get_template("admin/mesh-saved.html").module
+        result["summary_html"] = mesh.summary(entry, result["advertise_routes"])
+        result["saved_html"] = mesh.saved(entry, result["advertise_routes"])
+    return result
 
 
 @router.post("/admin", summary="Set or clear a Managed user's admin flag")

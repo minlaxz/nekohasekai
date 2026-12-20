@@ -1,4 +1,6 @@
+import logging
 import os
+import secrets
 import sys
 from functools import partial
 from pathlib import Path
@@ -106,7 +108,21 @@ def test_rule_download_client(profile, rd):
 def test_rule_download_rejects_outbound_name(profile):
     response = get("rd=shadowsocks-uot")
     assert response.status_code == 400
-    assert "rd: no HTTP client tagged" in response.json()["detail"]
+    assert "rd: unknown HTTP client" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("field, reason", [
+    ("ts.accept_routes", "boolean"), ("ts.ephemeral", "boolean"),
+    ("rr.ip_cidr", "IPv4"), ("rd", "HTTP client"),
+])
+def test_profile_validation_omits_raw_query_values(profile, caplog, field, reason):
+    caplog.set_level(logging.INFO)
+    # The test client's own access log includes the entire URL.
+    caplog.set_level(logging.WARNING, logger="httpx")
+    response = get(f"{field}=private-query-value")
+    assert response.status_code == 400
+    assert field in response.text and reason in response.text
+    assert "private-query-value" not in response.text + caplog.text
 
 
 def test_mesh_defaults_and_advertisements(profile):
@@ -268,6 +284,27 @@ def test_alias_routes_literal_device_traffic_only_through_its_mesh_route(profile
     ]
 
 
+def test_invalid_aliases_take_precedence_over_missing_control_url(profile, monkeypatch):
+    _, user = profile
+    monkeypatch.setattr(main, "build_profile", partial(main.build_profile, control_url=""))
+    response = get(VIA)
+    assert response.status_code == 400 and "ts.accept_routes" in response.text
+    user.update(ts_accept_routes=True, ts_exit_node="gateway")
+    response = get(VIA)
+    assert response.status_code == 400 and "ts.exit_node" in response.text
+    user.update(ts_via=[VIA.removeprefix("ts.via=")], ts_exit_node="")
+    for query, field in [
+        ("ts.accept_routes=false", "ts.accept_routes"),
+        ("ts.exit_node=gateway", "ts.exit_node"),
+        ("rr.ip_cidr=10.254.2.101", "rr.ip_cidr"),
+    ]:
+        response = get(query)
+        assert response.status_code == 400 and field in response.text
+    for query in ("", "ts.via="):
+        response = get(query)
+        assert response.status_code == 500 and "APP_TS_CONTROL_URL" in response.text
+
+
 def test_alias_requires_effective_mesh_key_route_acceptance_and_no_selected_exit(profile):
     fetch, user = profile
     for options, conflict in [
@@ -342,8 +379,9 @@ def test_alias_list_and_other_overrides_are_isolated_between_fetches_and_users(m
     user_store.add(name="alice", password=psk, ts_auth_key="test-key", ts_accept_routes=True,
                    ts_advertise_routes="10.254.0.0/16")
     fake_ssm.users["alice"] = {"username": "alice", "uPSK": ssm_key(psk)}
-    bob_psk = "b" * 20 + "=="
-    user_store.add(name="bob", password=bob_psk, ts_auth_key="bob-key", ts_accept_routes=True)
+    bob_psk = main.lifecycle.new_psk()
+    dummy_mesh_key = f"test-only-{secrets.token_hex(8)}"
+    user_store.add(name="bob", password=bob_psk, ts_auth_key=dummy_mesh_key, ts_accept_routes=True)
     fake_ssm.users["bob"] = {"username": "bob", "uPSK": ssm_key(bob_psk)}
     template = main.load_template(Path(__file__).resolve().parents[2] / "scaffolds/client")
     monkeypatch.setattr(main, "load_template", lambda: template)
@@ -365,7 +403,7 @@ def test_alias_list_and_other_overrides_are_isolated_between_fetches_and_users(m
     assert user_store.get("alice") == {**original, "last_fetch": frozen.isoformat()}
 
     bob = TestClient(main.app).get(f"/c?j=bob&k={bob_psk}&dp=/q")
-    assert bob.status_code == 200 and bob.json()["endpoints"][0]["auth_key"] == "bob-key"
+    assert bob.status_code == 200 and bob.json()["endpoints"][0]["auth_key"] == dummy_mesh_key
     assert "local-map" not in bob.text and "phone" not in bob.text and "test-key" not in bob.text
 
     replacement = get(OTHER_SITE + "&ts.advertise_routes=")

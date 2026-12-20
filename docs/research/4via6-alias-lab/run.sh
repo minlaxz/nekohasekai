@@ -57,7 +57,7 @@ root/usr/bin/qemu-system-x86_64 -L root/usr/share/qemu -bios root/usr/share/seab
     | tee console.log
 grep -q '^Lab finished' console.log || { echo 'Guest did not finish the experiment.' >&2; exit 1; }
 if [[ ${1:-} == smoke || ${1:-} == markers ]]; then
-    python3 "$here/check_markers.py" "$1"
+    python3 -E "$here/check_markers.py" "$1"
 fi
 if [[ ${1:-} == matrix* ]]; then
     python3 -E "$here/check_matrix.py" "$1"

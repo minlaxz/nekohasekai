@@ -51,6 +51,8 @@ def test_help_shows_two_site_replacement_and_clearing_urls(monkeypatch, user_sto
     response = TestClient(main.app).get("/help?j=alice&k=a%2Bb==")
     assert response.status_code == 200
     url = "/c?j=alice&amp;k=a%2Bb%3D%3D"
-    assert (url + "&amp;ts.accept_routes=true&amp;ts.via=2,192.168.0.101,10.254.2.101"
+    aliases = response.text.split("<h3>IPv4 host aliases</h3>")[1].split("<h3>")[0]
+    assert all(term in aliases for term in ("TUN", "WARP", "rr.ip_cidr", "ts.advertise_routes", "saved exit node"))
+    assert (url + "&amp;ts.exit_node=&amp;ts.accept_routes=true&amp;ts.via=2,192.168.0.101,10.254.2.101"
             "&amp;ts.via=3,192.168.0.101,10.254.3.101") in response.text
     assert url + "&amp;ts.via=</pre>" in response.text

@@ -1,4 +1,5 @@
 {% extends "admin/base.html" %}
+{% import "admin/mesh-saved.html" as mesh %}
 {% macro metric_icon(path) -%}
 <svg aria-hidden="true" viewBox="0 0 24 24" class="metric-icon"><path d="{{ path }}"/></svg>
 {%- endmacro %}
@@ -87,20 +88,7 @@
             </svg>
           </button>
           <span class="chevron" aria-hidden="true">&#x203a;</span>
-          <span class="mesh-summary">
-            {% if entry %}
-              {% if entry.ts_auth_key %}<span class="pill active">Mesh key set</span>
-              {% else %}<span class="pill disabled">No Mesh key · inactive</span>{% endif %}
-              <span class="route-count">Advertised routes {{ routes|length }}</span>
-              <span class="alias-count">IPv4 host aliases {{ entry.ts_via|length }}</span>
-              <span class="accept-routes">{% if entry.ts_accept_routes %}Accept routes{% endif %}</span>
-              <span class="advertise-exit">{% if entry.ts_advertise_exit_node %}Advertise as exit node{% endif %}</span>
-              <span class="use-exit">{% if entry.ts_exit_node %}Use exit node {{ entry.ts_exit_node }}{% endif %}</span>
-              {% if not entry.ts_auth_key %}
-                <span class="error alias-warning"{% if not entry.ts_via %} hidden{% endif %}>Inherited aliases block delivery (HTTP 400)</span>
-              {% endif %}
-            {% else %}Mesh unavailable · no stored user record{% endif %}
-          </span>
+          {{ mesh.summary(entry, routes) }}
         </summary>
         <div class="user-detail">{% include "admin/user-detail.html" %}</div>
       </details>
@@ -154,33 +142,6 @@
     const rows = form.querySelector(".alias-rows");
     const add = form.querySelector(".add-alias");
     const user = form.closest(".user");
-    function showSavedMesh(result) {
-      const routes = result.advertise_routes;
-      const aliases = result.via;
-      const summary = user.querySelector(".mesh-summary");
-      summary.querySelector(".route-count").textContent = `Advertised routes ${routes.length}`;
-      summary.querySelector(".alias-count").textContent = `IPv4 host aliases ${aliases.length}`;
-      summary.querySelector(".accept-routes").textContent = result.accept_routes ? "Accept routes" : "";
-      summary.querySelector(".advertise-exit").textContent = result.advertise_exit_node ? "Advertise as exit node" : "";
-      summary.querySelector(".use-exit").textContent = result.exit_node ? `Use exit node ${result.exit_node}` : "";
-      user.querySelectorAll(".alias-warning").forEach(warning => warning.hidden = !aliases.length);
-
-      const saved = user.querySelector(".mesh-saved");
-      saved.hidden = !routes.length && !aliases.length;
-      saved.querySelector(".saved-routes").hidden = !routes.length;
-      saved.querySelector(".saved-aliases").hidden = !aliases.length;
-      saved.querySelector("ul").replaceChildren(...routes.map(route => {
-        const item = document.createElement("li");
-        item.textContent = route;
-        return item;
-      }));
-      const table = saved.querySelector("tbody");
-      table.replaceChildren();
-      for (const alias of aliases) {
-        const row = table.insertRow();
-        for (const value of alias.split(",")) row.insertCell().textContent = value;
-      }
-    }
     function clearErrors() {
       status.textContent = "";
       form.querySelectorAll('[role="alert"]').forEach(error => error.textContent = "");
@@ -210,25 +171,36 @@
       status.textContent = "Saving…";
       try {
         const response = await fetch(form.action, {
-          method: "POST", body, headers: {Accept: "application/json"}
+          method: "POST", body, headers: {Accept: "application/json", "X-Mesh-Fragments": "1"}
         });
         const result = await response.json();
-        if (!response.ok) throw new Error(result.message || result.detail || "Could not save Mesh routing.");
+        if (!response.ok) {
+          const inline = result.row
+            ? rows.children[result.row - 1]?.querySelector('[role="alert"]')
+            : Array.from(form.querySelectorAll("[data-for]")).find(el => el.dataset.for === result.field);
+          if (inline) inline.textContent = result.message;
+          status.classList.add("error");
+          status.textContent = inline ? "Mesh routing was not saved." : result.message || result.detail || "Could not save Mesh routing.";
+          return;
+        }
         form.elements["ts.advertise_routes"].value = result.advertise_routes.join(", ");
         exit.value = result.exit_node;
-        showSavedMesh(result);
+        user.querySelector(".mesh-summary").outerHTML = result.summary_html;
+        user.querySelector(".mesh-saved").outerHTML = result.saved_html;
+        const warning = form.querySelector(".alias-warning");
+        if (warning) warning.hidden = !result.via.length;
         status.textContent = "Mesh routing saved.";
       } catch (error) {
-        const row = error.message.match(/^ts\.via row (\d+):/);
-        const field = Array.from(form.querySelectorAll("[data-for]")).find(el => error.message.includes(el.dataset.for));
-        const inline = row ? rows.children[row[1] - 1]?.querySelector('[role="alert"]') : field;
-        if (inline) inline.textContent = error.message;
         status.classList.add("error");
-        status.textContent = inline ? "Mesh routing was not saved." : error.message;
+        status.textContent = error.message;
       } finally {
         fields.disabled = button.disabled = false;
       }
     });
+    // A native POST must keep the saved tuples intact until we can serialize edits.
+    rows.querySelectorAll(":disabled").forEach(control => control.disabled = false);
+    add.disabled = false;
+    form.querySelector(".alias-locked").hidden = true;
   });
   function validWarpAddress(value) {
     const address = value.replace(/\/128$/, "");

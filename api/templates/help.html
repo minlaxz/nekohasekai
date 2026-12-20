@@ -55,12 +55,16 @@
         Ask your administrator to restore the Mesh key or remove the aliases. You can clear them for this fetch with <code>ts.via=</code>.</p>
     {% endif %}
     <p>Existing import links inherit the saved aliases on refresh. Omit <code>ts.via</code> to use the defaults. One or more mappings replace the whole list in URL order for this fetch.
+        Aliases cannot use a selected exit node. Include <code>ts.exit_node=</code> to clear a saved exit node for this fetch.</p>
+    <p>
         This example reaches <code>192.168.0.101</code> at Site 2 through <code>10.254.2.101</code> and at Site 3 through <code>10.254.3.101</code>.
         The original address keeps its usual routing.</p>
-    <pre>{{ config_url }}&amp;ts.accept_routes=true&amp;ts.via=2,192.168.0.101,10.254.2.101&amp;ts.via=3,192.168.0.101,10.254.3.101</pre>
+    <pre>{{ config_url }}&amp;ts.exit_node=&amp;ts.accept_routes=true&amp;ts.via=2,192.168.0.101,10.254.2.101&amp;ts.via=3,192.168.0.101,10.254.3.101</pre>
     <p>Use one empty value to clear the list for this fetch. Repeating an empty value or mixing it with mappings returns HTTP 400 for the whole request.</p>
     <pre>{{ config_url }}&amp;ts.via=</pre>
     <p>Use a decimal Site ID (0–65535) and two private IPv4 addresses per row. Pick a unique alias that differs from every real address.
+        The API rejects aliases that overlap the TUN subnet, the WARP interface address, your User IP list (<code>rr.ip_cidr</code>)
+        or networks this device advertises (<code>ts.advertise_routes</code>).
         Check the local LAN and other peers’ routes for conflicts. Ask your operator to enable Mesh IPv6, approve each 4via6 route and grant service access.</p>
 
     <h3>Examples</h3>

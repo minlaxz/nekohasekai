@@ -912,6 +912,26 @@ def test_expanded_mesh_shows_saved_routes_and_mappings_through_key_changes(mesh_
             assert "restore the Mesh key or remove all aliases" in detail
 
 
+def test_dashboard_save_refreshes_only_saved_mesh_values(mesh_client):
+    action = "/ssm/mesh-routing"
+    headers = {**JSON, "X-Mesh-Fragments": "1"}
+    assert _set_mesh(mesh_client, "private-test-key").status_code == 200
+    data = {"username": "alice", "ts.accept_routes": "true", "ts.via": ALIASES,
+            "ts.advertise_routes": "10.7.1.6/24", "ts.advertise_exit_node": "true"}
+    result = mesh_client.post(action, data=data, headers=headers).json()
+    assert result["via"] == ALIASES
+    assert "IPv4 host aliases 2" in result["summary_html"] and "Advertise as exit node" in result["summary_html"]
+    assert "10.7.1.0/24" in result["saved_html"] and "10.254.4.101" in result["saved_html"]
+    assert "private-test-key" not in str(result)
+
+    data = {"username": "alice", "ts.exit_node": "<office>"}
+    result = mesh_client.post(action, data=data, headers=headers).json()
+    assert "Use exit node &lt;office&gt;" in result["summary_html"] and "Accept routes" not in result["summary_html"]
+    assert "IPv4 host aliases 0" in result["summary_html"] and "10.254.4.101" not in result["saved_html"]
+    summary, detail = _dashboard_users(mesh_client)["alice"]
+    assert result["summary_html"] in summary and result["saved_html"] in detail
+
+
 def test_save_edit_and_clear_ordered_aliases_without_a_key(mesh_client):
     action = "/ssm/mesh-routing"
     data = {"username": "alice", "ts.accept_routes": "true", "ts.advertise_routes": "10.7.1.6/24",
@@ -998,7 +1018,20 @@ def test_mesh_routing_rejects_invalid_edits_atomically(client, fields):
     response = client.post("/ssm/mesh-routing", data={"username": "alice", **fields}, headers=JSON)
     assert response.status_code == 400
     assert any(field in response.json()["message"] for field in fields)
+    assert response.json()["field"] in fields and response.json().get("row") is None
     assert store.get("alice") == before
+
+
+def test_mesh_routing_schema_describes_repeated_form_fields():
+    operation = app.openapi()["paths"]["/ssm/mesh-routing"]["post"]
+    body = operation["requestBody"]
+    schema = body["content"]["application/x-www-form-urlencoded"]["schema"]
+    assert body["required"] and schema["required"] == ["username"]
+    fields = schema["properties"]
+    assert fields["ts.accept_routes"]["type"] == fields["ts.advertise_exit_node"]["type"] == "boolean"
+    assert fields["ts.exit_node"]["type"] == "string"
+    for name in ("ts.via", "ts.advertise_routes"):
+        assert fields[name]["type"] == "array" and fields[name]["items"]["type"] == "string"
 
 
 def test_mesh_routing_accepts_repeated_routes_and_omitted_checkboxes(client):
@@ -1048,6 +1081,29 @@ def test_bad_alias_edit_preserves_all_routing_defaults(mesh_client, changes, pro
     assert response.status_code == 400
     assert problem in response.json()["message"] and "private-secret" not in response.text
     assert store.get("alice") == before
+
+
+@pytest.mark.parametrize("changes, field, row", [
+    ({"ts.accept_routes": "false"}, "ts.accept_routes", None),
+    ({"ts.exit_node": "gateway"}, "ts.exit_node", None),
+    ({"ts.via": [ALIASES[0], "bad"]}, "ts.via", 2),
+    ({"ts.via": [ALIASES[0], ALIASES[0]]}, "ts.via", 2),
+    ({"ts.via": ["2,10.0.0.1,10.0.0.1"]}, "ts.via", 1),
+    ({"ts.advertise_routes": "10.254.4.0/24"}, "ts.via", 2),
+])
+def test_mesh_edit_identifies_inline_error_target(mesh_client, changes, field, row):
+    data = {"username": "alice", "ts.accept_routes": "true", "ts.via": ALIASES, **changes}
+    response = mesh_client.post("/ssm/mesh-routing", data=data, headers=JSON)
+    assert response.status_code == 400
+    error = response.json()
+    assert error["message"] and error["field"] == field and error.get("row") == row
+
+
+def test_mesh_edit_identifies_non_text_alias_in_multipart_form(mesh_client):
+    files = [("username", (None, "alice")), ("ts.via", (None, ALIASES[0])), ("ts.via", ("file", b"private"))]
+    response = mesh_client.post("/ssm/mesh-routing", files=files, headers=JSON)
+    assert response.status_code == 400 and "private" not in response.text
+    assert response.json()["field"] == "ts.via" and response.json()["row"] == 2
 
 
 def test_saved_aliases_follow_key_rotation_and_removal(mesh_client, frozen):
@@ -1156,6 +1212,13 @@ def test_mesh_editor_reloads_alias_rows_and_warns_before_inheriting_without_a_ke
     editor = html.split(f'action="{action}"')[1].split("</form>")[0]
     assert "Add alias" in editor and "Remove alias" in editor
     assert all(label in editor for label in ("Site ID", "Real IPv4", "Alias IPv4"))
+    # With scripts blocked, only the complete saved tuples submit with the other defaults.
+    assert "JavaScript" in editor
+    saved_rows = editor.split("<template>")[0].split('class="alias-row"')[1:]
+    assert len(saved_rows) == 2
+    for row in saved_rows:
+        assert "disabled" not in row.split("<input", 1)[1].split(">")[0]
+        assert all("disabled" in control.split(">")[0] for control in row.split("<input")[2:])
     assert editor.index(f'name="ts.via" value="{ALIASES[0]}"') < editor.index(f'name="ts.via" value="{ALIASES[1]}"')
     for value in ("7", "4", "192.168.0.101", "10.254.7.101", "10.254.4.101"):
         assert f'value="{value}"' in editor
