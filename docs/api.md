@@ -183,9 +183,13 @@ GET /ssm/export
 curl -u admin:$APP_ADMIN_PASSWORD -o users.csv https://$APP_HOST/ssm/export
 ```
 
-`200` CSV download (`users.csv`, `Cache-Control: no-store`): header `name,password,admin,expires_at,disabled,ts_auth_key,warp_key,warp_ipv6`, then one row per User record, sorted by name. Booleans are `true` / `false`; an empty cell means not set. Last fetch is not exported. Holds every PSK, Mesh key and WARP key in plain text.
+`200` downloads `users.csv` with `Cache-Control: no-store`. The first row is always the same seven columns.
 
-If any user has Mesh routing defaults set, the export appends `ts_advertise_routes,ts_advertise_exit_node,ts_accept_routes,ts_exit_node`. The routes cell contains comma-separated CIDRs. Import accepts the original eight columns or all twelve and checks the routing settings before adding any users.
+```csv
+name,password,admin,expires_at,disabled,warp_key,warp_ipv6
+```
+
+Each User record has one row, sorted by name. Booleans are `true` or `false`. An empty cell means unset. The file contains **PSKs and WARP keys in plain text**. It omits Last fetch, Mesh keys and all Mesh routing defaults, including IPv4 host aliases. [Back up the database](upgrade.md#csv-compatibility-and-backups) to keep those settings.
 
 ### User import
 
@@ -198,6 +202,8 @@ file=<CSV in the export shape>   (multipart/form-data)
 curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
   -F 'file=@users.csv' https://$APP_HOST/ssm/import
 ```
+
+Use the seven [User export](#user-export) fields shown in [example-users.csv](../example-users.csv). Even blank Mesh columns reject the entire file with HTTP 400 before the store or ssm-api changes. Each appears in the response, for example `{"detail":["row 1: remove Mesh column 'ts_auth_key'","row 1: remove Mesh column 'ts_via'"]}`. [Remove the obsolete columns](upgrade.md#csv-compatibility-and-backups) and retry. Imported users start without Mesh settings. Set them separately with authenticated `POST /ssm/mesh` and `POST /ssm/mesh-routing`.
 
 `200 {"added": ["alice", "bob"]}`. Add-only and all-or-nothing. Every row is checked first: unknown, missing or repeated column, wrong number of cells, bad username, bad PSK, bad `expires_at`, `admin` / `disabled` not `true`, `false` or empty, a WARP key that `/ssm/warp` would reject, a name or PSK that repeats an earlier row or already exists in the store. Any failure adds nothing and returns `400 {"detail": ["row 2: bad username '-x'", "row 4: name 'alice' already exists"]}` with every bad row (the header is row 1). On success all rows are added in one transaction, and live users are in ssm-api before the response returns; Expired and Disabled users stay out. A browser form submit (the stats page has one) is answered with `303` to `/ssm/server/v1/users`. To change an existing user through import, delete them first.
 

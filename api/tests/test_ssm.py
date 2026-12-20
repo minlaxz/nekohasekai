@@ -550,8 +550,8 @@ def test_dashboard_links_export(client, monkeypatch):
 
 # --- User import ------------------------------------------------------------
 
-HEADER = ",".join(lifecycle.CSV_FIELDS)
-BOB = f"bob,{'b' * 20}==,false,,false,,,"
+HEADER = "name,password,admin,expires_at,disabled,warp_key,warp_ipv6"
+BOB = f"bob,{'b' * 20}==,false,,false,,"
 
 
 def _import(client, *lines, headers=JSON):
@@ -561,10 +561,63 @@ def _import(client, *lines, headers=JSON):
     )
 
 
+def test_csv_round_trip_keeps_credentials_and_access_without_mesh_or_last_fetch(client, frozen):
+    store.update(
+        "alice", admin=True, warp_key=WG_KEY, warp_ipv6="2606::1/128", last_fetch=frozen.isoformat(),
+        ts_auth_key="private-mesh-key", ts_advertise_routes="10.0.0.0/8,fd00::/64",
+        ts_advertise_exit_node=True, ts_accept_routes=True,
+    )
+    _add_entry(client, "bob", disabled=True, expires_at="2027-01-01T00:00:00+00:00", ts_exit_node="gateway")
+    exported = client.get("/ssm/export", headers=ADMIN)
+    assert exported.status_code == 200
+    assert exported.text.splitlines() == [
+        HEADER,
+        f"alice,{'a' * 20}==,true,,false,{WG_KEY},2606::1/128",
+        f"bob,{'b' * 20}==,false,2027-01-01T00:00:00+00:00,true,,",
+    ]
+
+    store.delete("alice")
+    store.delete("bob")
+    client.ssm.users.clear()
+    response = _import(client, exported.text)
+    assert (response.status_code, response.json()) == (200, {"added": ["alice", "bob"]})
+    assert set(client.ssm.users) == {"alice"}
+    assert client.get("/ssm/export", headers=ADMIN).text == exported.text
+    for user in store.records():
+        assert user["last_fetch"] is None
+        assert not any(value for key, value in user.items() if key.startswith("ts_"))
+
+
 def test_import_answers_the_added_names(client):
     r = _import(client, HEADER, BOB)
     assert (r.status_code, r.json()) == (200, {"added": ["bob"]})
     assert "bob" in client.ssm.users
+
+
+@pytest.mark.parametrize(
+    "columns,secret",
+    [
+        (["ts_auth_key"], ""),
+        (
+            ["ts_auth_key", "ts_advertise_routes", "ts_advertise_exit_node", "ts_accept_routes", "ts_exit_node"],
+            "do-not-echo-this-key",
+        ),
+        (["ts_via", "ts.via", "via", "ts_accept_routes"], ""),
+    ],
+)
+def test_import_reports_every_mesh_column_before_adding_users(client, columns, secret):
+    store.update("alice", ts_auth_key="saved-key", ts_accept_routes=True)
+    before = store.records()
+    live = client.ssm.users.copy()
+    header = ",".join([
+        "name", "password", "admin", "expires_at", "disabled", columns[0], "warp_key", "warp_ipv6", *columns[1:],
+    ])
+    row = f"bob,{'b' * 20}==,false,,false,{secret},," + "," * (len(columns) - 1)
+    response = _import(client, header, row)
+    assert response.status_code == 400
+    assert response.json() == {"detail": [f"row 1: remove Mesh column '{column}'" for column in columns]}
+    assert store.records() == before
+    assert client.ssm.users == live
 
 
 @pytest.mark.parametrize("body", ["name,password\n".encode("utf-16"), b"\xff\xfe bad"])
@@ -592,6 +645,8 @@ def test_dashboard_has_import_form(client, monkeypatch):
     client.ssm.stats_rows = []
     text = client.get("/ssm/server/v1/users", headers=HTML).text
     assert 'action="/ssm/import"' in text and 'enctype="multipart/form-data"' in text
+    assert "PSKs and WARP keys in plain text" in text
+    assert "Remove all Mesh columns" in text
 
 
 # --- users.json conversion (ADR 0006) ---------------------------------------
@@ -623,19 +678,23 @@ def test_users_json_round_trips_through_import_and_export(client, tmp_path):
     r = client.post("/ssm/import", files={"file": ("users.csv", converted, "text/csv")}, headers=JSON)
     assert r.json() == {"added": ["user1", "user2", "user3", "user4"]}
     assert client.get("/ssm/export", headers=ADMIN).text == converted
-    assert converted.splitlines()[1:] == [
-        "user1,exampleuser1key00000==,false,2026-10-08T12:00:00+00:00,false,,AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=,2606:4700:110:8000::1/128",
-        "user2,exampleadminkey00000==,true,,false,,,",
-        "user3,exampleuser3key00000==,false,,false,ts-auth-key-for-user3,,",
-        "user4,exampleuser4key00000==,false,,true,,,",
+    assert converted.splitlines() == [
+        HEADER,
+        "user1,exampleuser1key00000==,false,2026-10-08T12:00:00+00:00,false,AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=,2606:4700:110:8000::1/128",
+        "user2,exampleadminkey00000==,true,,false,,",
+        "user3,exampleuser3key00000==,false,,false,,",
+        "user4,exampleuser4key00000==,false,,true,,",
     ]
 
 
 def test_example_users_csv_imports(client):
     path = os.path.join(os.path.dirname(__file__), "..", "..", "example-users.csv")
     with open(path) as f:
-        r = client.post("/ssm/import", files={"file": ("users.csv", f.read(), "text/csv")}, headers=JSON)
+        example = f.read()
+    assert example.splitlines()[0] == HEADER
+    r = _import(client, example)
     assert r.status_code == 200, r.text
+    assert r.json() == {"added": ["user1", "user2", "user3"]}
 
 
 # --- WARP key ---------------------------------------------------------------

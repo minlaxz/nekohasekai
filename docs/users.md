@@ -1,6 +1,8 @@
 # Users
 
-Each user is a User record in the API's store: `name`, `password` (the PSK), `admin`, and optional Expiry, Disabled flag, Mesh key, Mesh routing defaults and WARP key. The store is `./data/users.db` on the host; back it up with `cp` or with User export.
+Each User record holds `name`, `password` (the PSK), `admin`, and optional Expiry, Disabled flag, Mesh key, Mesh routing defaults and WARP key. [Back up the SQLite store](upgrade.md#csv-compatibility-and-backups) at `./data/users.db` to preserve all settings.
+
+**Import or export CSV** transfers [seven fields](api.md#user-export), including PSKs and WARP keys in plain text. It excludes Mesh settings and Last fetch. Remove Mesh columns from older files before import. After import, expand each user and use **Set Mesh key** and **Save Mesh routing** to restore their Mesh settings.
 
 Every admin route (create, renew, Expiry, Mesh key, Mesh routing, WARP key, Admin flag, disable, enable, delete, User export, User import, Reset usage, Reset all usage, stats) is in [api.md](api.md). Sign in at `/ssm/server/v1/users` with `APP_ADMIN_USER` and `APP_ADMIN_PASSWORD`. API clients use those same credentials with HTTP Basic. Every change made through the dashboard or `/ssm/*` takes effect immediately. No restart needed.
 

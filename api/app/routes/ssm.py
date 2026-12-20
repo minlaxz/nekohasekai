@@ -219,7 +219,10 @@ async def reset_all_usage(request: Request):
 @router.get(
     "/export",
     summary="User export",
-    description="Every User record as CSV (Last fetch excluded). Holds every PSK, Mesh key and WARP key in plain text.",
+    description=(
+        f"One row per user with columns `{','.join(lifecycle.CSV_FIELDS)}`. "
+        "Contains PSKs and WARP keys in plain text. Excludes Mesh settings and Last fetch."
+    ),
 )
 async def export_users():
     return Response(
@@ -241,8 +244,9 @@ class ImportedUsers(BaseModel):
     response_model=ImportedUsers,
     summary="User import",
     description=(
-        "Multipart `file`: a CSV in the User export shape. Add-only and all-or-nothing: every row is checked "
-        "first, and any bad row, or any name or PSK already in the store, rejects the whole file with "
+        "Upload a CSV in the User export format as multipart `file`. Remove all Mesh columns, even if blank. "
+        "Set Mesh keys and routing separately after import. Import only adds users. "
+        "Any bad row or any name or PSK already in the store rejects the whole file with "
         "`400 {\"detail\": [\"row N: reason\", ...]}` (the header is row 1). On success every row is added in one "
         "transaction and live users reach ssm-api before the response returns. Browser form submits are "
         "redirected to the stats page."
