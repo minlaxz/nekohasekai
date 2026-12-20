@@ -99,7 +99,7 @@ curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
   https://$APP_HOST/ssm/mesh
 ```
 
-`200 {"username": "alice", "ts_auth_key": "<key>"}`. Spaces at the ends are trimmed; empty clears the Mesh key (`null`). The check is loose because headscale's key format changes between versions: only whitespace inside the key is refused. The user's next Profile config fetch joins the Mesh, or has no Mesh sections once cleared; no restart. Admin entries allowed. A browser form submit (the stats page has one per row with a User record) is answered with `303` to `/ssm/server/v1/users`. `400` whitespace inside the key, `404` if the name has no User record.
+`200 {"username": "alice", "ts_auth_key": "<key>"}`. Spaces at the ends are trimmed; empty clears the Mesh key (`null`). The check is loose because headscale's key format changes between versions: only whitespace inside the key is refused. Key changes preserve all routing defaults. Clearing the key does not revoke enrolled devices in Headscale. Without a key, a fetch with inherited or explicit aliases returns `400`. Restore the key, remove the saved aliases, or append `&ts.via=` for one fetch without Mesh. Admin entries allowed. A browser form submit (the stats page has one per row with a User record) is answered with `303` to `/ssm/server/v1/users`. `400` whitespace inside the key, `404` if the name has no User record.
 
 ### Set a Managed user's Mesh routing defaults
 
@@ -107,13 +107,29 @@ curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
 curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
   -d 'username=alice' -d 'ts.accept_routes=true' \
   -d 'ts.advertise_routes=192.168.1.0/24,fd00::/64' \
-  -d 'ts.advertise_exit_node=false' -d 'ts.exit_node=gateway' \
+  -d 'ts.via=2,192.168.0.101,10.254.2.101' \
+  -d 'ts.via=3,192.168.0.101,10.254.3.101' \
   https://$APP_HOST/ssm/mesh-routing
 ```
 
-`POST /ssm/mesh-routing` replaces all four defaults for one user. Omitted switches become `false` and omitted text fields become empty. Sending only `username` resets routing. The Mesh key is managed separately. Saved defaults apply whenever the user has a Mesh key.
+`POST /ssm/mesh-routing` replaces all routing defaults for one user. Submit one `ts.via` field per alias in the desired order. Omit `ts.via` to clear all saved aliases. Each submitted row must be complete. Omitted switches become `false`, blank switches are invalid and omitted text fields become empty. Sending only `username` resets routing. Hostname, ephemeral mode and exit node LAN access remain device-specific.
 
-A JSON client receives the normalized settings, for example `{"username":"alice","accept_routes":true,"advertise_routes":["192.168.1.0/24","fd00::/64"],"advertise_exit_node":false,"exit_node":"gateway"}`. The same [Mesh option validation](#mesh-options) applies as on `/c`. Invalid input returns `400` and leaves all four settings unchanged. A missing user returns `404`.
+Aliases require `ts.accept_routes=true` and an empty `ts.exit_node`. The server checks [alias and route conflicts](#mesh-options) when saving and again after applying device overrides. You can prepare defaults without a Mesh key. They remain inactive until you set one, and inheriting aliases without a key returns HTTP 400.
+
+A successful JSON response includes the saved rows in order.
+
+```json
+{
+  "username": "alice",
+  "accept_routes": true,
+  "advertise_routes": ["192.168.1.0/24", "fd00::/64"],
+  "advertise_exit_node": false,
+  "exit_node": "",
+  "via": ["2,192.168.0.101,10.254.2.101", "3,192.168.0.101,10.254.3.101"]
+}
+```
+
+HTML submissions redirect to the dashboard with `303`. Invalid input returns `400` and leaves every saved field unchanged. A missing user returns `404`.
 
 ### Set a Managed user's WARP key
 
@@ -281,7 +297,7 @@ Unknown `ts.*` names, invalid booleans or CIDRs, and advertising a default route
 
 Dial `10.254.2.101` for Site 2 or `10.254.3.101` for Site 3, using the original service port. The real IP keeps its usual routing.
 
-- Omit `ts.via` to use the defaults. One or more mappings replace the entire list in request order for this fetch.
+- Omit `ts.via` to inherit the saved aliases on existing import links. The authenticated Help page shows them. One or more mappings replace the entire list in request order for this fetch.
 - Use exactly one `ts.via=` to clear the list for this fetch. Repeated empty values and mixtures of empty and nonempty values are invalid.
 - A bad row or conflicting setting rejects the entire request with HTTP 400. The error identifies the row and field or the conflict. No profile options are saved. Only successful deliveries update Last fetch.
 

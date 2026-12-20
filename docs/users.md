@@ -40,7 +40,9 @@ Use the eye icon inside a Mesh or WARP key field to reveal or hide just that key
 headscale preauthkeys create --user alice --reusable --expiration 1y
 ```
 
-A user with a Mesh key gets the `ts-ep` Tailscale endpoint and a route to `100.64.0.0/10`. The hostname defaults to the username. The server sets `control_url` from `APP_TS_CONTROL_URL`. Set, change or clear the key by expanding the user on the dashboard or with `POST /ssm/mesh`. Clearing it removes Mesh routing and DNS from the next Profile config.
+A user with a Mesh key gets the `ts-ep` Tailscale endpoint and a route to `100.64.0.0/10`. The hostname defaults to the username. The server sets `control_url` from `APP_TS_CONTROL_URL`. Set, change or clear the key by expanding the user on the dashboard or with `POST /ssm/mesh`. Setting, replacing or clearing the key preserves routing defaults. Clearing the key does not revoke devices already enrolled in Headscale.
+
+Without a key, routing defaults are inactive. Requests that inherit IPv4 host aliases return **HTTP 400**. Restore the key or remove the aliases and save. For one fetch, append `&ts.via=` to receive a profile without Mesh.
 
 ### Mesh routing
 
@@ -48,7 +50,11 @@ See the [Mesh routing walkthrough](mesh-routing.md) for examples with two device
 
 In **Managed users**, expand a user and find **Mesh routing**. Enter comma-separated IPv4 or IPv6 subnets under **Advertise routes**. Check **Accept routes** to use subnets offered by other devices. To send traffic through a peer, enter its name or IP under **Use exit node**. To offer this device as an exit node, leave that field empty and check **Advertise as exit node**.
 
-Choose **Save Mesh routing**. All devices for that user get the defaults on their next profile refresh, including devices using an existing import link. Clear the fields and uncheck both boxes to reset them. Removing the Mesh key leaves the defaults saved but inactive.
+For [overlapping LANs](mesh-routing.md#save-aliases-for-a-user), enable **Accept routes**, leave **Use exit node** blank and select **Add alias**. Enter the remote **Site ID** (for example, `2`), **Real IPv4** (`192.168.0.101`) and an unused **Alias IPv4** (`10.254.2.101`). Check each device’s LAN and peer routes for conflicts. Edit a row in place or choose **Remove alias**. Removing the last row clears the list when you save.
+
+Choose **Save Mesh routing** to apply all changes together. You can prepare defaults before setting a Mesh key. If a field shows an error, correct it and save again. The previous settings stay in effect until the save succeeds. Existing import links pick up the defaults on refresh.
+
+The authenticated Help page shows your saved aliases. To replace the entire list for one fetch, append `&ts.via=2,192.168.0.101,10.254.2.101` and repeat `ts.via` for each additional mapping. To use an exit node instead of saved aliases, append `&ts.via=&ts.exit_node=gateway`. Neither choice changes other devices’ profiles.
 
 To override a default on one device, append [Mesh options](api.md#mesh-options) to its raw `/c` URL. For example, `&ts.hostname=laptop&ts.accept_routes=true` names the device and lets it use subnets advertised by peers. Selecting an exit node with `&ts.exit_node=gateway` sends device traffic through that peer ahead of the usual direct, proxy and WARP rules. Add `&ts.exit_node_allow_lan_access=true` to reach other private IPs directly. Headscale may require approval before peers can use advertised routes or exit nodes.
 

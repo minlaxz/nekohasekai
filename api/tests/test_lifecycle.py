@@ -534,3 +534,32 @@ def test_stats_read_and_reset_use_one_snapshot(ssm, monkeypatch):
         assert (await usage.stats())[0]["uplinkBytes"] == 20
 
     asyncio.run(concurrent_read_and_reset())
+
+
+def test_alias_migration_preserves_existing_mesh_settings(tmp_path, monkeypatch):
+    from alembic import command
+    from alembic.config import Config
+    from sqlmodel import create_engine
+
+    url = f"sqlite:///{tmp_path / 'upgrade.db'}"
+    cfg = Config("alembic.ini")
+    cfg.set_main_option("sqlalchemy.url", url)
+    command.upgrade(cfg, "0005")
+    engine = create_engine(url)
+    with engine.begin() as connection:
+        connection.exec_driver_sql("""
+            INSERT INTO users (name, password, admin, disabled, ts_auth_key, ts_advertise_routes,
+                               ts_accept_routes, ts_exit_node, ts_advertise_exit_node)
+            VALUES ('alice', 'psk', 0, 0, 'key', '192.168.1.0/24,fd00::/64', 1, 'gateway', 0),
+                   ('bob', 'other', 0, 0, 'other-key', NULL, 0, NULL, 1)
+        """)
+
+    command.upgrade(cfg, "head")
+    monkeypatch.setattr(store, "engine", engine)
+    _add("carol")
+    alice, bob, carol = store.records()
+    assert alice["password"] == "psk" and alice["ts_auth_key"] == "key"
+    assert alice["ts_advertise_routes"] == "192.168.1.0/24,fd00::/64"
+    assert alice["ts_accept_routes"] and alice["ts_exit_node"] == "gateway"
+    assert bob["ts_auth_key"] == "other-key" and bob["ts_advertise_exit_node"]
+    assert alice["ts_via"] == bob["ts_via"] == carol["ts_via"] == []
