@@ -234,3 +234,48 @@ Approval changes take time to propagate. If a repeat run differs, first
 check the serving prefixes, the route selected by the client, and whether
 the expected receiver logged a request. A slow boot or route update can
 also cause a timeout.
+
+## Smoke check with a generated profile
+
+This separate [#125](https://github.com/minlaxz/nekohasekai/issues/125)
+check exercises one alias through the real `/c` handler and Client template.
+Use the [lab prerequisites](#run-the-lab) above. Activate a Python environment
+with the dependencies from [the API image](../../../api/Dockerfile) so
+`python3` can run the API on the host. From the repository root, run
+
+```bash
+log=$(mktemp)
+docs/research/4via6-alias-lab/run.sh smoke > "$log"
+grep -E '^Generated|^===|^(SOCKS|OS) |^Lab finished' "$log"
+```
+
+[The generator](generated.py) supplies test credentials, a fake user and a
+local WARP rule set. The pinned sing-box binary checks both responses before
+any lab edits. The guest runs the non-WARP profile with fresh Headscale
+credentials. It captures only the lab alias subnet, contacts Headscale
+without the VPS detour, uses inline fixtures under the remote rule-set tags,
+moves the Clash controller off Headscale's port and disables external
+URL tests. The generated routing rules, final outbound, DNS servers and
+DNS rules stay intact.
+
+On 2026-12-20, all 20 attempts matched the table below. The eight requests
+without approval hit the explicit reject rule. No outbound dial or new
+receiver entry appeared for those requests.
+
+Check all 20 attempts in the log. The route to `10.254.2.101` should use
+`labtun` and the route to `192.168.0.101` should use loopback. Each group
+includes TCP and UDP through SOCKS5 and ordinary sockets. The probe checks
+the UDP reply address and port. Compare the cumulative counts after each
+group with the actual route selections and receiver logs.
+
+| Step | Four expected results | Site 2 | Site 3 | Local |
+| --- | --- | ---: | ---: | ---: |
+| Local control | `upstairs` | 0 | 0 | 4 |
+| Site 2 unapproved | Reject, no service replies | 0 | 0 | 4 |
+| Approved | `site2` | 4 | 0 | 4 |
+| Withdrawn | Reject, no service replies | 4 | 0 | 4 |
+| Restored | `site2` | 8 | 0 | 4 |
+
+In the withdrawn group, look for explicit rejects on the encoded
+`/128` and no outbound dials. Site 2 should see only router 2's
+`192.168.0.100` connecting to `192.168.0.101:8081`.

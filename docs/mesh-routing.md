@@ -275,6 +275,13 @@ reaches two sites that use the same IPv4 address.
 
 #### Verify alias routing
 
+For a single-host check, append
+`&ts.accept_routes=true&ts.via=2,192.168.0.101,10.254.2.101` on A.
+Try the service on both IPv4 addresses, then withdraw the downstairs
+route and check that only the alias fails. The [generated-profile smoke
+check](research/4via6-alias-lab/README.md#smoke-check-with-a-generated-profile)
+reproduces this sequence in a disposable Linux VM.
+
 The isolated prototype demonstrated [the routing decision](adr/0008-mesh-host-aliases.md)
 on Linux. Repeat the following checks on generated profiles with a patched
 router in a dual-stack Mesh. Test TCP and UDP through both SOCKS5 and TUN.

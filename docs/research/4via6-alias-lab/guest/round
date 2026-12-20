@@ -44,11 +44,12 @@ grep -q 'sing-box started' /a.log || { tail /a.log; exit 1; }
 sleep 4
 headscale nodes list-routes
 /sbin/ip route get 10.254.2.101
+/sbin/ip route get 192.168.0.101
 probe() {
     echo "=== $1"
     line=$(wc -l </a.log)
     python3 /probe.py "$2" "$3"
-    tail -n +$((line+1)) /a.log | grep -E '=> (reject|route\()|missing Tailscale IPv6|outbound (packet )?connection to .fd7a' | sort -u || true
+    tail -n +$((line+1)) /a.log | grep -E '=> (reject|route\()|missing Tailscale IPv6|outbound (packet )?connection to' | sort -u || true
     echo "service requests so far (site 2, site 3, local)"
     wc -l /service2 /service3 /local
 }
@@ -58,17 +59,26 @@ headscale nodes approve-routes -i 1 -r $MAP/128
 sleep 4
 headscale nodes list-routes
 probe approved 10.254.2.101 8081
-probe other-site 10.254.3.101 8081
+if ! grep -qw smoke /proc/cmdline; then
+    probe other-site 10.254.3.101 8081
+fi
 if ! grep -qw ipv4only /proc/cmdline; then
-    probe denied 10.254.2.101 8082
-    probe dns 10.254.2.101 53
+    if ! grep -qw smoke /proc/cmdline; then
+        probe denied 10.254.2.101 8082
+        probe dns 10.254.2.101 53
+    fi
     headscale nodes approve-routes -i 1 -r ''
     sleep 4
+    headscale nodes list-routes
     probe withdrawn 10.254.2.101 8081
-    probe still-up 10.254.3.101 8081
+    grep -qw smoke /proc/cmdline || probe still-up 10.254.3.101 8081
     headscale nodes approve-routes -i 1 -r $MAP/128
     sleep 4
     probe restored 10.254.2.101 8081
+    if grep -qw smoke /proc/cmdline; then
+        cat /service2 /service3 /local
+        exit 0
+    fi
     site=2
     router /sbin/ip link set uplink down
     sleep 3
