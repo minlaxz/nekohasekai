@@ -11,4 +11,9 @@ Built over time. Add a line when a new file lands.
 4. [outbound-tls](outbound-tls.md) — the client half: how a sing-box outbound verifies the server and shapes its ClientHello; `insecure`, SNI, `utls`, `reality`.
 5. [hysteria2](hysteria2.md) — a QUIC proxy dressed as an HTTP/3 site; every inbound field, Brutal vs BBR, obfs vs masquerade.
 6. [fake-handshake-stall](fake-handshake-stall.md) — why a TUN IPv6 address with no IPv6 path makes sites hang instead of falling back to IPv4; Happy Eyeballs, DNS blocking limits.
-7. [4via6](4via6.md) — how to reach two devices with the same IPv4 address on different networks, decode a site ID, and choose an optional IPv4 alias.
+7. [tailscale-endpoint](tailscale-endpoint.md) — how a device joins a tailnet, gets a name and keeps its identity across restarts.
+8. [subnet-router](subnet-router.md) — how to reach a device behind a peer and why advertising, approving, accepting and allowing a route are separate decisions.
+9. [exit-node](exit-node.md) — how a peer can carry internet traffic and what happens to local devices when you select it.
+10. [4via6](4via6.md) — how to reach two devices with the same IPv4 address on different networks, decode a site ID, and choose an optional IPv4 alias.
+
+For a worked example using all four Mesh concepts, follow the [Mesh routing walkthrough](../mesh-routing.md).

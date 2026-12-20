@@ -42,6 +42,8 @@ A user with a Mesh key gets the `ts-ep` Tailscale endpoint and a route to `100.6
 
 ### Mesh routing
 
+See the [Mesh routing walkthrough](mesh-routing.md) for examples with two devices, an exit node and overlapping subnets.
+
 In **Managed users**, expand a user and find **Mesh routing**. Enter comma-separated IPv4 or IPv6 subnets under **Advertise routes**. Check **Accept routes** to use subnets offered by other devices. To send traffic through a peer, enter its name or IP under **Use exit node**. To offer this device as an exit node, leave that field empty and check **Advertise as exit node**.
 
 Choose **Save Mesh routing**. All devices for that user get the defaults on their next profile refresh, including devices using an existing import link. Clear the fields and uncheck both boxes to reset them. Removing the Mesh key leaves the defaults saved but inactive.

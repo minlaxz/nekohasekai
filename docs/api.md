@@ -241,6 +241,8 @@ The old `r` parameter returns HTTP 400 because it was renamed to `r4`. The API i
 
 ### Mesh options
 
+Follow the [Mesh routing walkthrough](mesh-routing.md) to choose options for each device, from a peer connection to two LANs with identical addresses.
+
 These options configure the [sing-box Tailscale endpoint](https://sing-box.sagernet.org/en/docs/configuration/endpoint/tailscale/) for one Profile config. Without a [Mesh key](users.md#mesh-key), valid options have no effect. The API keeps the key and control URL under server control.
 
 The table shows initial defaults. [Saved routing defaults](#set-a-managed-users-mesh-routing-defaults) apply when a parameter is missing. An explicit `false`, `ts.exit_node=` or `ts.advertise_routes=` clears that setting for this fetch. Choosing an exit node in the URL turns off saved exit-node advertising for that device. Advertising one in the URL overrides a saved exit node.

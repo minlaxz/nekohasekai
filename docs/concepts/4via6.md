@@ -27,9 +27,11 @@ now takes A downstairs. A still has no way to choose a printer per connection.
 
 ## With 4via6
 
-Pick site ID **2** for downstairs. B acts as a **subnet router**, a device
+Pick site ID **2** for downstairs. B acts as a [subnet router](subnet-router.md), a device
 that forwards traffic from the tailnet to its local network. B advertises a
 special IPv6 route for site 2. A keeps its ordinary IPv4 route upstairs.
+Leave the overlapping IPv4 prefix out of B's advertisements. If A accepts
+that prefix as well, even the plain IPv4 address could take it downstairs.
 
 ```text
 From A
