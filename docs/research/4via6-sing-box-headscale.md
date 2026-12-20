@@ -1,6 +1,6 @@
 # 4via6 with sing-box and Headscale on two identical LANs
 
-Research note, 2026-12-19. Source review and isolated network tests for [nekohasekai `dev` at `b2aa9a0`](https://github.com/minlaxz/nekohasekai/tree/b2aa9a0f5eebac24c067a1946d7ac0b51e827fee). Repository links below refer to that revision.
+Research note, 2026-12-19. Source review and isolated network tests for [nekohasekai `dev` at `b2aa9a0`](https://github.com/minlaxz/nekohasekai/tree/b2aa9a0f5eebac24c067a1946d7ac0b51e827fee). On 2026-12-20 we added a [separate Linux lab with all 96 IPv4 alias attempts](4via6-alias-lab/README.md).
 
 - **sing-box v1.14.2** pins **SagerNet/tailscale v1.102.1-sing-box-1.14-mod.5** and **sing-tun `ddaa4ca25e3b`** ([go.mod](https://github.com/SagerNet/sing-box/blob/v1.14.2/go.mod#L58-L62)). The fork supplies the endpoint's embedded Tailscale client. The repo's [Dockerfile](https://github.com/minlaxz/nekohasekai/blob/b2aa9a0f5eebac24c067a1946d7ac0b51e827fee/scaffolds/Dockerfile#L1) follows `latest` and does not identify either device's binary.
 - **Headscale v0.29.3** is the [repo reference](https://github.com/minlaxz/nekohasekai/blob/b2aa9a0f5eebac24c067a1946d7ac0b51e827fee/docs/concepts/magicdns.md?plain=1#L151-L152). The Mesh is [deployed separately](https://github.com/minlaxz/nekohasekai/blob/b2aa9a0f5eebac24c067a1946d7ac0b51e827fee/CONTEXT.md?plain=1#L58-L59). Its running version, policy, IP allocation and installed clients are **unverified**.
@@ -10,7 +10,7 @@ Research note, 2026-12-19. Source review and isolated network tests for [nekohas
 
 **Keep `192.168.0.101` for upstairs. Use `[fd7a:115c:a1e0:b1a:0:2:c0a8:65]` in URLs for downstairs.** Give B site ID 2 and advertise only its encoded IPv6 route. A accepts that route. Neither LAN needs renumbering, public IPv6 or an exit node. Only B needs to advertise for this direction.
 
-**TCP and UDP worked through the SOCKS5 proxy on A** with dual-stack Mesh addresses. The generated profile can do this without WARP. The IPv4-only Mesh test failed even with a serving route. The automatic `-via-2` hostname also failed. Transparent access from ordinary apps still requires IPv6 capture on A.
+**TCP and UDP worked through the SOCKS5 proxy on A** with dual-stack Mesh addresses. The generated profile can do this without WARP. The IPv4-only Mesh test failed even with a serving route. The automatic `-via-2` hostname also failed. Dialing the IPv6 literal from an ordinary app requires IPv6 capture on A. The [IPv4 alias prototype](#8-ipv4-host-alias-prototype) worked with IPv4 capture and a Mesh IPv6 address.
 
 **Production recommendation.** Keep sing-box on A. Use a current official Tailscale subnet router on B with the [TS-2026-011 fix](https://tailscale.com/security-bulletins#ts-2026-011), or verify the equivalent protection in B's exact build first. The sing-box 1.14.2 router tested here lacked the expected destination protection. For access to just one service, advertise the mapped host `fd7a:115c:a1e0:b1a:0:2:c0a8:65/128` and grant only the required port. The wider `/120` below explains the whole-subnet option.
 
@@ -173,6 +173,12 @@ I also tested a single, unused IPv4 alias on A using a temporary [route override
 }
 ```
 
+### Why the alias needs a separate TUN test
+
+Source review, 2026-12-20. In sing-box 1.14.2, the [Tailscale endpoint](https://github.com/SagerNet/sing-box/blob/v1.14.2/protocol/tailscale/port.go#L21-L30) requests packet forwarding. For an IP override, [the router](https://github.com/SagerNet/sing-box/blob/v1.14.2/route/route.go#L499-L525) can pass the new IPv6 destination to that path. The pinned sing-tun [selects the source address family from the incoming packet](https://github.com/SagerNet/sing-tun/blob/ddaa4ca25e3b/flow_dispatch.go#L378-L438) and [rewrites the existing IPv4 header in place](https://github.com/SagerNet/sing-tun/blob/ddaa4ca25e3b/flow_rewrite.go#L20-L45). That path appears unable to turn the IPv4 packet into IPv6. This is a source finding. The lab above did not exercise it.
+
+The [follow-up prototype](#8-ipv4-host-alias-prototype) tested a different path through TUN with application proxies disabled. A successful request to the literal IPv6 address skips the address-family change and cannot establish that the alias works.
+
 ## 7. Verification on the two physical LANs
 
 1. Record `sing-box version` on each device, including [build tags](https://github.com/SagerNet/sing-box/blob/v1.14.2/release/DEFAULT_BUILD_TAGS#L1), and `headscale version`. Inspect sanitized generated profiles and run `sing-box check` on each. A config check cannot prove route delivery.
@@ -187,3 +193,39 @@ I also tested a single, unused IPv4 alias on A using a temporary [route override
 
 4. Correlate A's `ts-ep` selection, B's translated inbound and direct outbound, and the downstairs service log. With IPv6 TUN capture confirmed, repeat the IPv6 request with `--noproxy '*'` and no SOCKS option. Compare DNS answers separately. Test UDP only with an allowed UDP service and corresponding grant.
 5. In the lab, withdraw B's /120 or disable A's acceptance, allow maps to converge and open fresh connections. The downstairs marker must disappear while the upstairs marker remains. Check a denied port and a different site ID too. Restore the route and repeat after reconnect. If the proxy works and transparent access fails, inspect OS IPv6 routing before changing Headscale.
+
+## 8. IPv4 host alias prototype
+
+**2026-12-20, [#122](https://github.com/minlaxz/nekohasekai/issues/122).** An IPv4-only application reached two remote copies of `192.168.0.101` through distinct aliases on Linux. TCP and UDP both worked through the OS TUN and through SOCKS5. This establishes feasibility for the planned profile generator. The API still rejects `ts.via`.
+
+### Configuration that worked
+
+1. Match device traffic to the alias as a literal IPv4 /32. Reject alias port 53 before DNS interception and retain the existing TCP blocks. Use `route-options` to replace the address with an internal lookup label such as `site2.alias.invalid`, preserving the port.
+2. Use an explicit `resolve` action with a dedicated `hosts` server, IPv6-only lookup and caching disabled. Each label has one fixed 4via6 destination. Ordinary DNS requests for these labels are configured to receive NXDOMAIN. The app needs no hostname, public DNS entry or IPv6 support.
+3. Match the original IPv4 version and the resolved /128. Route through `ts-ep` when `preferred_by` matches. Immediately reject the same set of destinations otherwise, ahead of normal device routing. Keep the ban on selected exit nodes. A route preference alone cannot prove reachability or authorization.
+
+The [sing-box 1.14.2 router](https://github.com/SagerNet/sing-box/blob/v1.14.2/route/route.go#L498-L525) defers packet forwarding for a non-fake domain. [Resolve](https://github.com/SagerNet/sing-box/blob/v1.14.2/route/route.go#L898-L922) attaches addresses while retaining the label. This lets the userspace stack accept an IPv4 flow and the Mesh endpoint open a separate IPv6 connection. The risky literal IPv6 packet rewrite in section 6 was excluded from the TUN experiment.
+
+An earlier variant sent the private label straight to the endpoint without checking route preference. After approval returned, the remote service logged empty TCP connections from earlier attempts that had already timed out. With the explicit check and reject in place, the service saw only the expected payloads during the withdrawal and recovery sequence.
+
+### What ran
+
+QEMU booted Linux 6.12.117 with no external network interface. The client ran sing-box 1.14.2 with a gVisor TUN and a mixed inbound. Two official Tailscale 1.106.6 userspace routers in separate namespaces each served a distinct 4via6 /128 through Headscale 0.29.8. Each router reached its own LAN service across a virtual Ethernet pair. Both services saw their own router's `192.168.0.100` source. The local service ran on loopback. Linux routed the alias range through TUN. The local address used its existing local route.
+
+An earlier run with Headscale 0.29.3 showed serving routes and peer discovery but the peer handshake timed out. The same client and router versions worked with 0.29.8, consistent with its [mixed-version compatibility fix](https://github.com/juanfont/headscale/blob/v0.29.8/CHANGELOG.md?plain=1#L3-L10). This is a tested combination, not a minimum version claim.
+
+| Fresh connections over both transports and both app paths | Observation |
+| --- | --- |
+| Original address, port 8081 | Upstairs replied in all four cases. |
+| `10.254.2.101` and `10.254.3.101`, port 8081 | Site 2 and site 3 each returned their own marker. UDP replies preserved the alias and port. |
+| Site 2 before approval and after approval was withdrawn | Explicit rejection. Site 3 still worked during withdrawal. Restoring approval restored all four site 2 paths. |
+| Port 8082 with a listening service and no grant | No reply or service request. |
+| Alias port 53 | Rejected before DNS interception. |
+| Site 2 router link down | No reply or additional service request. |
+| Separate IPv4-only Mesh with both /128s approved | Both aliases failed with `missing Tailscale IPv6 address`. The local service still worked. |
+
+The third run repeated the dual-stack scenarios with Full mode, a WireGuard endpoint in the WARP rule position and a tagged direct outbound standing in for the proxy. The WireGuard peer pointed at an unused loopback port. Neither the WARP rule nor the fallback outbound was selected.
+
+Across three boots, 24 scenarios produced 96 connection attempts. Each dual-stack run recorded eight requests at each remote service and four at the local one. The IPv4-only run recorded only the four local requests. No run logged a fallback connection. These observations concern new connections in the isolated profiles. Existing sessions, production profiles, live WARP, physical LANs and mobile platforms still need separate verification.
+
+The [lab walkthrough](4via6-alias-lab/README.md) follows one request through approval and withdrawal, lists [every attempt](4via6-alias-lab/README.md#all-96-results) and includes [instructions to reproduce all three boots](4via6-alias-lab/README.md#run-the-lab).

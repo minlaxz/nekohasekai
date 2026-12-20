@@ -145,6 +145,25 @@ This shortcut works only for traffic that reaches A's rule. B advertises
 the encoded route and never sees the alias. Other clients need their own
 rule to use the shortcut. The mesh still carries IPv6.
 
+## How can you tell which printer answered?
+
+Give each printer a different name. Check that the original address returns
+the upstairs name and the alias returns the downstairs name. Then take the
+downstairs route away. The alias should fail. An upstairs reply would mean
+the request reached the wrong printer.
+
+Run that check through both paths if the app supports them.
+
+```text
+App with SOCKS5    → proxy receives the alias directly → mesh
+App without proxy  → OS routes the alias into the TUN → mesh
+```
+
+The first path can work even if the OS sends the alias to the local LAN
+instead of the [TUN](tun-inbound.md). Check TCP and UDP separately, too.
+A successful TCP connection to the printer's web page tells you nothing
+about where a UDP datagram went.
+
 ## References
 
 - [Tailscale's 4via6 guide](https://tailscale.com/docs/features/subnet-routers/4via6-subnets)
