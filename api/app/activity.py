@@ -77,7 +77,7 @@ class LastActivity:
             self.flush()
             # Invalidate the previous baseline if this observation fails or is cancelled.
             previous, self._counters = self._counters, {}
-            revision = (identity.counter_revision, store.ambiguity_revision)
+            revision = identity.membership_revision()
         boot = usage.confirmed_boot()
         if boot < 0:
             return
@@ -92,7 +92,7 @@ class LastActivity:
             return
 
         async with usage.counter_lock:
-            if boot != usage.confirmed_boot() or revision != (identity.counter_revision, store.ambiguity_revision):
+            if boot != usage.confirmed_boot() or revision != identity.membership_revision():
                 return
 
             now = self._now().astimezone(UTC)

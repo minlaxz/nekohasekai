@@ -719,7 +719,7 @@ def test_full_stress_reset_then_one_extra_flow_sheds_only_user_detail(connection
     assert connections.connection_subscriptions == 2 and connections.subscriptions == 1
 
 
-@pytest.mark.parametrize("fault", ["history", "bytes", "missing-id", "update", "missing-flow", "missing-owner", "negative"])
+@pytest.mark.parametrize("fault", ["history", "bytes", "missing-id", "update", "missing-flow", "missing-owner", "missing-tag", "negative"])
 def test_reject_incomplete_or_oversized_reset_before_publication(connections, browser, fault):
     events = [opened("valid")]
     if fault == "history":
@@ -730,6 +730,8 @@ def test_reject_incomplete_or_oversized_reset_before_publication(connections, br
         events.append(opened(""))
     elif fault == "update":
         events.append(pb.ConnectionEvent(id="partial", type=pb.CONNECTION_EVENT_UPDATE))
+    elif fault == "missing-tag":
+        events.append(opened("untagged", inbound=""))
     elif fault == "missing-owner":
         events.append(opened("unattributed", name=""))
     elif fault == "negative":
@@ -808,8 +810,11 @@ def test_stalled_observation_cannot_block_profiles_quota_reset_or_reconciliation
     assert lost["observed_at"] == first["observed_at"] and not lost["counts"]
 
 
-def test_brief_resets_do_not_defeat_backoff_under_repeated_overload(connections, browser):
+def test_brief_resets_do_not_defeat_backoff_under_repeated_overload(connections, browser, monkeypatch):
+    monkeypatch.setattr("app.status.RETRY_RESET_SECONDS", 0.1)
     for _ in range(2):
+        wait_for_users(browser, "Connecting")
+        time.sleep(0.15)  # Waiting for the first reset is not healthy observation time.
         connections.batches.put(pb.ConnectionEvents(reset=True))
         wait_for_users(browser)
         connections.batches.put(pb.ConnectionEvents(events=[opened("old", closed=1)] * 4097))
@@ -867,3 +872,20 @@ def test_pending_names_from_overload_do_not_follow_a_verified_restart(
     ref = directory(browser)["later"]
     connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("new", "later")]))
     assert wait_for_users(browser)["counts"][ref] == 1
+
+
+@pytest.mark.parametrize("operation", ["create", "import"])
+def test_rejected_reset_cannot_assign_a_surviving_flow_to_a_new_owner(connections, browser, operation):
+    survivor = opened("orphan", "later")
+    events = [survivor] + [opened(str(i)) for i in range(2000)]
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=events))
+    wait_for_users(browser, "Unavailable")
+    if operation == "create":
+        browser.post("/ssm/create", auth=ADMIN, data={"username": "later"}).raise_for_status()
+    else:
+        csv = "name,password,admin,expires_at,disabled,warp_key,warp_ipv6\n"
+        csv += f"later,{'b' * 20}==,false,,false,,\n"
+        browser.post("/ssm/import", auth=ADMIN, files={"file": ("users.csv", csv)}).raise_for_status()
+    refs = directory(browser)
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[survivor, opened("ok")]))
+    assert wait_for_users(browser)["counts"] == {refs["later"]: None, refs["alice"]: 1}

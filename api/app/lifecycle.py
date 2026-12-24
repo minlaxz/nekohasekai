@@ -145,7 +145,7 @@ async def _exists(username: str) -> bool:
     boot = usage.confirmed_boot()
     if username in await _ssm_usernames():
         return True
-    if identity.observe(username, None, boot):
+    if identity.observe(username, None, boot) or identity.uncertain_owner(boot):
         store.reconcile_ambiguity({username}, boot)
     return False
 

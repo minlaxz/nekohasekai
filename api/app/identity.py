@@ -50,9 +50,16 @@ _transient: dict[str, tuple[bytes, str]] = {}
 # NEW can arrive between directory snapshots. Check these authenticated names
 # before admitting a new owner, even when the next full poll hasn't run yet.
 _pending: dict[str, int] = {}
+# A rejected frame may contain more names than we can retain. Until a complete
+# reset, a newly admitted name may already have a surviving flow on this boot.
+_gap_boot: int | None = None
 # A User record keeps its identity through disable and enable. Its SSM counters do not.
 _counter_generations: dict[str, object] = {}
 counter_revision = 0
+
+
+def membership_revision() -> tuple[int, int]:
+    return counter_revision, store.ambiguity_revision
 
 
 def counter_generation(name: str) -> object:
@@ -72,6 +79,15 @@ def note_connection(name: str, boot: int) -> None:
     if len(_pending) >= 4_096 and name not in _pending:
         raise ConnectionError
     _pending[name] = boot
+
+
+def connection_gap(boot: int | None) -> None:
+    global _gap_boot
+    _gap_boot = boot
+
+
+def uncertain_owner(boot: int) -> bool:
+    return _gap_boot is not None and (_gap_boot < 0 or boot <= _gap_boot)
 
 
 def _may_survive(name: str, boot: int) -> bool:
@@ -114,7 +130,10 @@ def resolve(records: dict[str, dict], live: dict[str, dict], boot: int,
     # A matching SSM-only import has an existing owner. An unknown name
     # with a surviving flow needs the same boot marker as a deleted user.
     pending = {name for name in _pending if _may_survive(name, boot)}
-    changed = pending - live.keys() - (records.keys() - set(imported))
+    admissions = set(imported)
+    if uncertain_owner(boot):
+        pending.update(admissions)
+    changed = pending - live.keys() - (records.keys() - admissions)
     for name in _transient.keys() | live.keys():
         if name in records:
             # A matching import changes the reference but keeps the same live user.

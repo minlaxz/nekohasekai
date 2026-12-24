@@ -12,6 +12,8 @@ The [Phase 2 preview](api.md#open-connections-by-user) shares one connection str
 
 FastAPI reads one message at a time with transport flow control and no application queue. It clears decoded messages after processing. Only two successive sets of recently closed IDs are needed for deduplication. The event budget also bounds temporary byte changes while publication waits. Pending names survive a failed read to guard against immediate reuse until SSM resolution or evidence of a later boot.
 
+If a frame is rejected, FastAPI cannot safely enumerate every possible previous owner. Until a successful rebuild, a new name admitted through creation or import without an existing SSM identity receives the same ambiguity protection as a reused name. An established ambiguity warning requires a verified later boot to clear. Other users can recover on the same boot.
+
 A broken stream, malformed reset, exceeded limit or failed verification invalidates the user snapshot. FastAPI discards the window and waits for a new complete reset. Transient retries use 80–100% of 1, 2, 4, 8, 16 and then 30 seconds. A brief successful reset cannot restart the sequence. Six seconds of observations restores the initial delay. Membership and instance checks share a two-second deadline per publication. Neither network read holds the Usage lock. Changes in membership or boot during verification invalidate the read. The status stream and background Last activity checks run independently.
 
 ## Reproduce the checks

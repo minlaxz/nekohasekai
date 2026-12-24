@@ -111,7 +111,7 @@ class ConnectionWindow:
                     self.incomplete.add(flow.name)
                     continue
             elif event.type == pb.CONNECTION_EVENT_NEW:
-                if not event.HasField("connection") or not conn.inboundType:
+                if not conn.inbound or not conn.inboundType:
                     raise ConnectionError
                 if conn.inbound != self.inbound or conn.inboundType != "shadowsocks":
                     continue
@@ -159,6 +159,16 @@ class ConnectionWindow:
             if not batch.reset or key not in closed:
                 identity.note_connection(name, self.boot)
 
+    def advance(self, received: float, trusted_refs: set[str], revoked_transfers: dict[str, datetime]) -> None:
+        self.previous_at = received
+        self.events = self.bytes_received = 0
+        self.previous_refs = trusted_refs
+        self.revoked_transfers = revoked_transfers
+        self.transfers.clear()
+        self.incomplete.clear()
+        # Keep recent closes across publication so a duplicate NEW cannot reopen a flow.
+        self.previously_closed, self.closed = self.closed, set()
+
 
 class LiveConnections(LiveFeed[UserConnections]):
     def __init__(self, activity: LastActivity | None) -> None:
@@ -179,11 +189,15 @@ class LiveConnections(LiveFeed[UserConnections]):
         async with native.connection_stream() as stream:
             window = ConnectionWindow(stream.inbound, boot)
             self._connecting()
-            async with asyncio.timeout(5):
-                first = await anext(stream.frames)
-                if not first.reset:
-                    raise ConnectionError
-                window.apply(first)
+            try:
+                async with asyncio.timeout(5):
+                    first = await anext(stream.frames)
+                    if not first.reset:
+                        raise ConnectionError
+                    window.apply(first)
+            except Exception:
+                identity.connection_gap(boot)
+                raise
 
             async def receive() -> None:
                 try:
@@ -192,9 +206,11 @@ class LiveConnections(LiveFeed[UserConnections]):
                             self._connecting()
                         window.apply(batch)
                     raise ConnectionError
-                finally:
+                except Exception:
                     # Invalidate before TaskGroup waits for an in-flight SSM read to cancel.
+                    identity.connection_gap(boot)
                     self._snapshot = UserConnections("Unavailable", self._snapshot.observed_at)
+                    raise
 
             try:
                 async with asyncio.TaskGroup() as group:
@@ -211,13 +227,13 @@ class LiveConnections(LiveFeed[UserConnections]):
         # Don't hold up profiles, reconciliation or resets on monitoring I/O.
         # Bracket the read so a concurrent change cannot revive an old owner.
         async with usage.counter_lock:
-            revision = identity.counter_revision, store.ambiguity_revision
+            revision = identity.membership_revision()
         live = {u["username"]: u for u in await ssm_api.client.list_users()}
         await stream.verify_instance()
         async with usage.counter_lock:
             if self._snapshot.availability == "Unavailable":
                 raise ConnectionError  # The reader stopped while this check was in flight.
-            if window.boot != usage.confirmed_boot() or revision != (identity.counter_revision, store.ambiguity_revision):
+            if window.boot != usage.confirmed_boot() or revision != identity.membership_revision():
                 raise ConnectionError
             records = {u["name"]: u for u in store.records()}
             users = identity.resolve(records, live, window.boot)
@@ -257,16 +273,10 @@ class LiveConnections(LiveFeed[UserConnections]):
                             last_revoked_transfer = transfer.window_started_at
                 if revoked is not None and last_revoked_transfer is not None and last_revoked_transfer >= revoked:
                     revoked_transfers[ref] = last_revoked_transfer
-            window.previous_at = received
-            window.events = window.bytes_received = 0
-            window.previous_refs = trusted_refs
-            window.revoked_transfers = revoked_transfers
             complete = not window.incomplete
-            window.transfers.clear()
-            window.incomplete.clear()
-            # Keep recent closes across publication so a duplicate NEW cannot reopen a flow.
-            window.previously_closed, window.closed = window.closed, set()
+            window.advance(received, trusted_refs, revoked_transfers)
             self._revision = store.ambiguity_revision
+            identity.connection_gap(None)
             self._snapshot = UserConnections("Live", datetime.now(UTC), counts, rates,
                                              traffic_after_revocation=list(revoked_transfers), complete=complete)
-            self._received = received
+            self._observed(received)

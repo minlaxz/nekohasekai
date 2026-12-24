@@ -150,6 +150,13 @@ def test_directory_refresh_is_bound_to_the_displayed_identity(dashboard):
     cell = page.locator("[data-connections-for]")
     assert cell.count() == 1
     assert cell.text_content() == "0"
+    page.evaluate("""() => {
+      const ref = document.querySelector("[data-connections-for]").dataset.connectionsFor;
+      window.users = {availability: "Live", complete: false, counts: {[ref]: 2}};
+    }""")
+    page.clock.run_for(2000)
+    assert page.locator("#users-availability").text_content() == "Incomplete"
+    assert cell.text_content() == "2"
     observed = page.locator("#users-observed-at")
     last = observed.get_attribute("datetime")
     assert last

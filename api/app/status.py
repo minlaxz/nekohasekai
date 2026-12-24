@@ -64,10 +64,17 @@ class LiveFeed(ABC, Generic[Sample]):
         self._task: asyncio.Task | None = None
         self._idle: asyncio.TimerHandle | None = None
         self._received = 0.0
+        self._live_since: float | None = None
 
     def _connecting(self) -> None:
         self._snapshot = self._sample("Connecting", self._snapshot.observed_at)
-        self._connected_at = self._received = monotonic()
+        self._received = monotonic()
+        self._live_since = None
+
+    def _observed(self, received: float) -> None:
+        if self._live_since is None:
+            self._live_since = received
+        self._received = received
 
     def view(self) -> Sample:
         if (os.getenv("SING_BOX_API_ENABLED") or "true") != "true":
@@ -88,7 +95,6 @@ class LiveFeed(ABC, Generic[Sample]):
         next_warning = 0.0
         while True:
             failure: Availability
-            self._connected_at = monotonic()
             try:
                 await self._subscribe()
                 failure = "Unavailable"  # Even a clean EOF ends observation.
@@ -104,8 +110,9 @@ class LiveFeed(ABC, Generic[Sample]):
             if self._task and self._task.cancelling():
                 return
             # One successful reset followed by immediate overload is still a failing stream.
-            if self._received - self._connected_at >= RETRY_RESET_SECONDS:
+            if self._live_since is not None and self._received - self._live_since >= RETRY_RESET_SECONDS:
                 backoff = 1
+            self._live_since = None
             self._snapshot = self._sample(failure, self._snapshot.observed_at)
             if monotonic() >= next_warning:
                 logging.getLogger(__name__).warning("Live sing-box %s: %s", self._label, failure)
@@ -140,7 +147,7 @@ class LiveStatus(LiveFeed[Snapshot]):
                 timeout.reschedule(asyncio.get_running_loop().time() + FRAME_TIMEOUT)
                 received = monotonic()
                 interval = received - self._received
-                self._received = received
+                self._observed(received)
                 upload = download = None
                 if (
                     frame.trafficAvailable and previous is not None

@@ -103,7 +103,7 @@
   function renderUsers(users) {
     latestUsers = users;
     const live = users.availability === "Live";
-    setState(usersAvailability, users.availability);
+    setState(usersAvailability, live && users.complete === false ? "Incomplete" : users.availability);
     setTime(usersObserved, users.observed_at);
     for (const cell of cells) {
       const count = live ? users.counts?.[cell.dataset.connectionsFor] : null;
