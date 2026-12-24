@@ -2,13 +2,13 @@ import os
 from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
-from app import lifecycle, store, usage
+from app import identity, lifecycle, store, usage
 from app.auth import check_browser_request, require_admin, same_origin
 from app.status import Snapshot
 from app.utils import MeshValidationError, mesh_defaults, profile_url
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.requests import Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -43,6 +43,7 @@ templates.env.filters["utc_input"] = utc_input
 
 # Invalid names and months fail request validation and surface through main.py's 400 handler.
 Username = Annotated[str, Form(pattern=lifecycle.USERNAME_PATTERN)]
+IdentityRef = Annotated[str | None, Form()]
 Months = Annotated[int, Form(ge=lifecycle.CREATE_MONTHS[0], le=lifecycle.CREATE_MONTHS[1])]
 RenewMonths = Annotated[int, Form(ge=lifecycle.RENEW_MONTHS[0], le=lifecycle.RENEW_MONTHS[1])]
 
@@ -152,37 +153,33 @@ async def get_stats() -> List[Dict[str, Any]]:
         "their User records with no traffic."
     ),
 )
-async def proxy_server_users(request: Request):
+async def proxy_server_users(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
     stats: List[Dict[str, Any]] = await get_stats()
     now = lifecycle.now()
     by_name = {u["name"]: u for u in store.records()}
+    seen = set()
     for row in stats:
-        entry = by_name.get(row["username"], {})
+        name = row["username"]
+        entry = by_name.get(name, {})
+        if row.pop("has_counters", False):
+            seen.add(name)
+        if row["identity"] == "Identity mismatch":
+            by_name[name] = {"admin": entry["admin"]}
+        elif row["identity"] == "Missing from SSM" and lifecycle.is_out(entry, now):
+            row.update(identity="Inactive", uPSK=entry["password"])
         row["expires_at"] = entry.get("expires_at")
         row["expired"] = lifecycle.is_expired(entry, now)
         row["disabled"] = bool(entry.get("disabled"))
         row["last_fetch"] = entry.get("last_fetch")
-    seen = {row["username"] for row in stats}
-    html = wants_html(request)
-    stats += [
-        {
-            "username": u["name"],
-            "uPSK": u["password"],
-            "expires_at": u.get("expires_at"),
-            "expired": lifecycle.is_expired(u, now),
-            "disabled": bool(u.get("disabled")),
-            "last_fetch": u.get("last_fetch"),
-        }
-        for u in by_name.values()
-        if u["name"] not in seen and (html or lifecycle.is_out(u, now))
-    ]
-    if html:
+    if wants_html(request):
         for name, entry in by_name.items():
-            if APP_HOST and entry["password"]:
+            if APP_HOST and entry.get("password"):
                 entry["import_url"] = profile_url(APP_HOST, "/i", name, entry["password"])
         return templates.TemplateResponse(
             request, "users.html",
-            {"users": stats, "entries": by_name, "counter_names": seen, "overview": overview(stats), "as_of": now},
+            {"users": stats, "entries": by_name, "counter_names": seen, "overview": overview(stats),
+             "as_of": now, "directory_ref": identity.directory_ref(stats)},
             headers={"Cache-Control": "no-store"},
         )
     return {"users": stats}
@@ -204,18 +201,18 @@ async def instance_status(request: Request, response: Response) -> Snapshot:
 
 
 @router.post("/reset-usage", summary="Reset one live Managed user's upload and download usage")
-async def reset_usage(request: Request, username: Annotated[str, Form(min_length=1)]):
+async def reset_usage(request: Request, username: Annotated[str, Form(min_length=1)], identity_ref: IdentityRef = None):
     require_same_origin(request)
-    await lifecycle.reset_usage(username)
+    await lifecycle.reset_usage(username, identity_ref)
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return {"username": username}
 
 
 @router.post("/reset-all-usage", summary="Reset upload and download usage for all live users")
-async def reset_all_usage(request: Request):
+async def reset_all_usage(request: Request, directory_ref: IdentityRef = None):
     require_same_origin(request)
-    count = await lifecycle.reset_all_usage()
+    count = await lifecycle.reset_all_usage(directory_ref)
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return {"reset": count}
@@ -280,7 +277,10 @@ async def import_users(request: Request, file: UploadFile):
 
 @router.get("/form", include_in_schema=False)
 async def get_form(request: Request):
-    return templates.TemplateResponse(request, "form.html", {"pattern": lifecycle.USERNAME_PATTERN})
+    return templates.TemplateResponse(
+        request, "form.html", {"pattern": lifecycle.USERNAME_PATTERN, "records": store.records()},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post(
@@ -323,8 +323,18 @@ async def create_user(request: Request, username: Username, months: Months = 0):
     ),
     responses={400: {"description": "Invalid username or months"}, 404: {"description": "Unknown username"}},
 )
-async def renew_user(request: Request, username: Username, months: RenewMonths):
-    entry = await lifecycle.renew(username, months)
+async def renew_user(
+    request: Request, months: RenewMonths,
+    username: Annotated[str | None, Form(pattern=lifecycle.USERNAME_PATTERN)] = None,
+    identity_ref: IdentityRef = None,
+):
+    if not username:
+        if not identity_ref:
+            raise HTTPException(400, "Username required")
+        username = next((u["name"] for u in store.records() if u["identity_ref"] == identity_ref), "")
+        if not username:
+            raise lifecycle.StaleIdentity()
+    entry = await lifecycle.renew(username, months, identity_ref)
     if wants_html(request):
         return templates.TemplateResponse(
             request, "form.html", {"renewed": {"username": username, "expires_at": entry["expires_at"]}}
@@ -343,8 +353,8 @@ async def renew_user(request: Request, username: Username, months: RenewMonths):
     ),
     responses={400: {"description": "Invalid username or expires_at"}, 404: {"description": "Unknown username"}},
 )
-async def set_expiry(request: Request, username: Username, expires_at: Annotated[str, Form()] = ""):
-    entry = await lifecycle.set_expiry(username, expires_at)
+async def set_expiry(request: Request, username: Username, expires_at: Annotated[str, Form()] = "", identity_ref: IdentityRef = None):
+    entry = await lifecycle.set_expiry(username, expires_at, identity_ref)
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return ExpirySet(username=username, expires_at=entry["expires_at"])
@@ -373,8 +383,9 @@ async def set_warp(
     username: Username,
     warp_key: Annotated[str, Form()] = "",
     warp_ipv6: Annotated[str, Form()] = "",
+    identity_ref: IdentityRef = None,
 ):
-    entry = lifecycle.set_warp_key(username, warp_key, warp_ipv6)
+    entry = lifecycle.set_warp_key(username, warp_key, warp_ipv6, identity_ref)
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return WarpSet(username=username, warp_key=entry["warp_key"], warp_ipv6=entry["warp_ipv6"])
@@ -396,8 +407,8 @@ class MeshSet(BaseModel):
     ),
     responses={400: {"description": "Invalid username or key"}, 404: {"description": "Unknown username"}},
 )
-async def set_mesh(request: Request, username: Username, ts_auth_key: Annotated[str, Form()] = ""):
-    entry = lifecycle.set_mesh_key(username, ts_auth_key)
+async def set_mesh(request: Request, username: Username, ts_auth_key: Annotated[str, Form()] = "", identity_ref: IdentityRef = None):
+    entry = lifecycle.set_mesh_key(username, ts_auth_key, identity_ref)
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return MeshSet(username=username, ts_auth_key=entry["ts_auth_key"])
@@ -406,6 +417,7 @@ async def set_mesh(request: Request, username: Username, ts_auth_key: Annotated[
 class MeshRoutingForm(lifecycle.MeshRouting):
     # A misspelled option must not silently clear the user's saved defaults.
     model_config = ConfigDict(extra="forbid", alias_generator=lambda field: f"ts.{field}")
+    identity_ref: str | None = Field(None, alias="identity_ref")
     username: str = Field(alias="username", pattern=lifecycle.USERNAME_PATTERN)
 
 
@@ -430,11 +442,11 @@ async def set_mesh_routing(request: Request):
             fields[name] = values if name in {"ts.advertise_routes", "ts.via"} or len(values) > 1 else values[0]
     try:
         form = MeshRoutingForm.model_validate(fields)
-        entry = lifecycle.set_mesh_routing(form.username, form)
+        entry = lifecycle.set_mesh_routing(form.username, form, form.identity_ref)
     except ValidationError as exc:
         error = exc.errors(include_input=False)[0]
         field, *location = error["loc"]
-        row = location[0] + 1 if field == "ts.via" and location else None
+        row = location[0] + 1 if field == "ts.via" and location and isinstance(location[0], int) else None
         return JSONResponse(status_code=400, content={"message": f"{field}: {error['msg']}", "field": field, "row": row})
     except MeshValidationError as exc:
         return JSONResponse(
@@ -444,16 +456,16 @@ async def set_mesh_routing(request: Request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     result = {"username": form.username, **mesh_defaults(entry), "via": entry["ts_via"]}
     if request.headers.get("X-Mesh-Fragments") == "1":
-        mesh = templates.get_template("admin/mesh-saved.html").module
+        mesh: Any = templates.get_template("admin/mesh-saved.html").module
         result["summary_html"] = mesh.summary(entry, result["advertise_routes"])
         result["saved_html"] = mesh.saved(entry, result["advertise_routes"])
     return result
 
 
 @router.post("/admin", summary="Set or clear a Managed user's admin flag")
-async def set_admin(request: Request, username: Username, admin: Annotated[Literal["true", "false"], Form()]):
+async def set_admin(request: Request, username: Username, admin: Annotated[Literal["true", "false"], Form()], identity_ref: IdentityRef = None):
     require_same_origin(request)
-    entry = await lifecycle.set_admin(username, admin == "true")
+    entry = await lifecycle.set_admin(username, admin == "true", identity_ref)
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return {"username": username, "admin": entry["admin"]}
@@ -477,8 +489,8 @@ def _disabled_set(request: Request, entry: Dict[str, Any]):
     ),
     responses={403: {"description": "Admin entry"}, 404: {"description": "Unknown username"}},
 )
-async def disable_user(request: Request, username: Username):
-    return _disabled_set(request, await lifecycle.disable(username))
+async def disable_user(request: Request, username: Username, identity_ref: IdentityRef = None):
+    return _disabled_set(request, await lifecycle.disable(username, identity_ref))
 
 
 @router.post(
@@ -492,8 +504,8 @@ async def disable_user(request: Request, username: Username):
     ),
     responses={404: {"description": "Unknown username"}},
 )
-async def enable_user(request: Request, username: Username):
-    return _disabled_set(request, await lifecycle.enable(username))
+async def enable_user(request: Request, username: Username, identity_ref: IdentityRef = None):
+    return _disabled_set(request, await lifecycle.enable(username, identity_ref))
 
 
 @router.post(
@@ -506,8 +518,8 @@ async def enable_user(request: Request, username: Username):
     ),
     responses={403: {"description": "Admin entry"}, 404: {"description": "Unknown username"}},
 )
-async def delete_user(request: Request, username: Username):
-    await lifecycle.delete(username)
+async def delete_user(request: Request, username: Username, identity_ref: IdentityRef = None):
+    await lifecycle.delete(username, identity_ref)
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return {"deleted": username}

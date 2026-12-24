@@ -5,6 +5,7 @@ import urllib.parse
 from contextlib import asynccontextmanager
 from typing import Any, Callable, Dict, Type, Union
 
+import anyio
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
@@ -16,13 +17,13 @@ from fastapi.responses import JSONResponse, Response, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import auth, lifecycle
+from . import auth, lifecycle, utils
 from .routes.ssm import router as ssm_router
 from .ssm_api import SsmUnavailable
 from .status import LiveStatus
 from .utils import (
     MeshOptions, MeshValidationError, build_profile, load_template, mesh_defaults, parse_host_aliases,
-    parse_mesh_exit_node, parse_mesh_routes, profile_url, user_entry, verify_user,
+    parse_mesh_exit_node, parse_mesh_routes, profile_url,
 )
 
 logging.basicConfig(
@@ -89,6 +90,8 @@ exceptions: Dict[Union[int, Type[Exception]], Callable[[Request, Any], Any]] = {
     SsmUnavailable: ssm_unavailable,
     # Lifecycle domain errors (app/lifecycle.py), with the bodies HTTPException gave before.
     lifecycle.UserNotFound: not_found,
+    lifecycle.StaleIdentity: _detail_handler(409, str),
+    lifecycle.IdentityMismatch: _detail_handler(409, str),
     lifecycle.UserExists: _detail_handler(409, str),
     lifecycle.AdminEntry: _detail_handler(403, str),
     lifecycle.InvalidField: invalid_field,
@@ -174,6 +177,13 @@ def read_root(request: Request):
         _TemplateResponse: _nginx default page_
     """
     return templates.TemplateResponse(request, "index.html")
+
+
+def verify_user(username: str, psk: str) -> dict:
+    try:
+        return anyio.from_thread.run(lifecycle.profile_record, username, psk, utils.APP_DEFAULT_QUOTA_IN_BYTES)
+    except (lifecycle.UserNotFound, lifecycle.IdentityMismatch, ValueError, SsmUnavailable):
+        raise HTTPException(status_code=400, detail="User verification failed or quota exceeded.") from None
 
 
 @app.get(
@@ -291,10 +301,10 @@ def read_config(
     )
     logging.info(f"Received request: {j}-{real_ip}")
 
-    verify_user(j, k)
+    user = verify_user(j, k)
     config = build_profile(
         load_template(),
-        user_entry(j),
+        user,
         username=j,  # Required
         psk=k,  # Required
         log_level=ll,
@@ -311,7 +321,7 @@ def read_config(
         mesh_options=mesh_options,
         via=via,
     )
-    lifecycle.record_fetch(j)
+    lifecycle.record_fetch(user)
     return config
 
 
@@ -335,7 +345,7 @@ def read_help(request: Request, j: str = "", k: str = ""):
     """Help page: every `/c` param with its meaning and default. Valid `j`/`k`
     only; anyone else gets the same 404 as an unknown path."""
     try:
-        verify_user(j, k)
+        user = verify_user(j, k)
     except HTTPException:
         raise HTTPException(status_code=404)
     defaults = {
@@ -344,7 +354,6 @@ def read_help(request: Request, j: str = "", k: str = ""):
         if name not in ("request", "j", "k")
     }
     config_url = f"https://{APP_HOST}/c?" + urllib.parse.urlencode({"j": j, "k": k})
-    user = user_entry(j)
     return templates.TemplateResponse(request, "help.html", {
         "defaults": defaults, "mesh": mesh_defaults(user), "config_url": config_url,
         "via": user.get("ts_via", []), "has_mesh_key": bool(user.get("ts_auth_key")),

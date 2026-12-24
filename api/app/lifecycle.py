@@ -10,12 +10,13 @@ import logging
 import re
 import secrets
 import string
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
-from app import ssm_api, store, usage
+from app import identity, ssm_api, store, usage
 from app.utils import (
     load_template, mesh_defaults, parse_host_alias_rows, parse_mesh_exit_node, parse_mesh_routes,
     ssm_key, validate_host_aliases,
@@ -34,6 +35,16 @@ TRIAL_DAYS = 3  # added on create, not on Renewal
 class UserNotFound(Exception):
     def __init__(self, username: str):
         super().__init__(f"User '{username}' not found")
+
+
+class IdentityMismatch(Exception):
+    def __init__(self):
+        super().__init__("Identity mismatch")
+
+
+class StaleIdentity(Exception):
+    def __init__(self):
+        super().__init__("Identity changed. Refresh the directory and try again.")
 
 
 class UserExists(Exception):
@@ -124,10 +135,53 @@ async def _add_live(username: str, key: str) -> None:
     await ssm_api.client.add_user(username, key)
 
 
-async def reset_usage(username: str) -> None:
+def _check_ref(entry: dict | None, ref: str | None) -> None:
+    if ref is not None and (not entry or entry["identity_ref"] != ref):
+        raise StaleIdentity()
+
+
+@asynccontextmanager
+async def _target(username: str, ref: str | None):
+    """Bind even a name-only operation before waiting behind a delete/import."""
+    before = store.get(username)
     async with usage.counter_lock:
         entry = store.get(username)
-        if entry and is_out(entry, now()):
+        if (before or {}).get("identity_ref") != (entry or {}).get("identity_ref"):
+            raise StaleIdentity()
+        if entry:
+            _check_ref(entry, ref)
+        yield entry
+
+
+async def _checked_live(username: str, entry: dict | None, ref: str | None = None) -> dict | None:
+    boot = usage.confirmed_boot()
+    live = await ssm_api.client.get_user(username)
+    if not entry and ref is not None:
+        if not live or identity.live_ref(live, store.ambiguous_names(set(), boot).get(username), boot) != ref:
+            raise StaleIdentity()
+    if live and entry and not identity.matches_live(entry, live):
+        store.ambiguous_names({username}, boot)
+        raise IdentityMismatch()
+    return live
+
+
+async def profile_record(username: str, psk: str, quota: int) -> dict:
+    """Return only the settings verified with the live credential. SSM-only users have none."""
+    async with usage.counter_lock:
+        live = await ssm_api.client.get_user(username)
+        if not live or live["username"] != username or live.get("uPSK") != ssm_key(psk):
+            raise UserNotFound(username)
+        entry = store.get(username)
+        if entry and (not identity.matches_live(entry, live) or is_out(entry, now())):
+            raise UserNotFound(username)
+        if usage.used_bytes(live) > quota:
+            raise UserNotFound(username)
+        return entry or {}
+
+
+async def reset_usage(username: str, ref: str | None = None) -> None:
+    async with _target(username, ref) as entry:
+        if (entry and is_out(entry, now())) or not await _checked_live(username, entry, ref):
             raise UserNotFound(username)
         boot_offset = usage.boot_log_size()
         rows = await ssm_api.client.stats()
@@ -138,14 +192,21 @@ async def reset_usage(username: str) -> None:
         raise UserNotFound(username)
 
 
-async def reset_all_usage() -> int:
+async def reset_all_usage(directory_ref: str | None = None) -> int:
     """Reset everyone eligible for the individual action, including live users awaiting import."""
     async with usage.counter_lock:
         boot_offset = usage.boot_log_size()
+        boot = usage.confirmed_boot()
         rows = await ssm_api.client.stats()
+        users = {u["username"]: u for u in await ssm_api.client.list_users()}
+        records = {u["name"]: u for u in store.records()}
+        identities = identity.resolve(records, users, boot)
+        if directory_ref is not None and directory_ref != identity.directory_ref(identities.values()):
+            raise StaleIdentity()
         at = now()
-        excluded = {u["name"] for u in store.records() if is_out(u, at)}
-        live = [row for row in rows if row["username"] not in excluded]
+        eligible = {name for name, info in identities.items()
+                    if info["identity"] in ("Matched", "SSM-only") and not is_out(records.get(name, {}), at)}
+        live = [row for row in rows if row["username"] in eligible]
         if live:
             usage.save_resets(live, boot_offset)
         return len(live)
@@ -168,16 +229,17 @@ async def create(username: str, months: int) -> Dict[str, Any]:
         return _get(username)  # UserNotFound when deleted meanwhile
 
 
-async def delete(username: str) -> None:
+async def delete(username: str, ref: str | None = None) -> None:
     """Also deletes a user who is in ssm-api but has no User record. ssm-api first: when it fails, the record is kept."""
-    async with usage.counter_lock:
-        entry = store.get(username)
+    async with _target(username, ref) as entry:
         if entry is not None and entry.get("admin"):
             raise AdminEntry(username)
-        if not await _exists(username):
+        live = await _checked_live(username, entry, ref)
+        if live:
+            await ssm_api.client.remove_user(username)
+        elif not entry:
             raise UserNotFound(username)
-        await ssm_api.client.remove_user(username)
-        store.delete(username)
+        store.delete(username, boot_offset=usage.boot_log_size())
 
 
 # --- Renewal, Expiry, disable and enable -----------------------------------------
@@ -198,9 +260,9 @@ def _update(username: str, **fields: Any) -> Dict[str, Any]:
     return entry
 
 
-async def renew(username: str, months: int) -> Dict[str, Any]:
+async def renew(username: str, months: int, ref: str | None = None) -> Dict[str, Any]:
     """Counts from the current Expiry, or from now when Expired or never expiring. No Trial period; does not enable."""
-    async with usage.counter_lock:
+    async with _target(username, ref):
         at = now()
         previous = _get(username)
         current = _expiry_of(previous)
@@ -210,7 +272,16 @@ async def renew(username: str, months: int) -> Dict[str, Any]:
 
 async def _set_access(previous: Dict[str, Any], at: datetime, **fields: Any) -> Dict[str, Any]:
     username = previous["name"]
-    if is_out(previous, at) and not is_out({**previous, **fields}, at):
+    restoring = is_out(previous, at) and not is_out({**previous, **fields}, at)
+    try:
+        live = await _checked_live(username, previous)
+    except ssm_api.SsmUnavailable:
+        # Keep the access decision for the next sweep. Restoration must first
+        # retire any old live counters, as in the normal renewal path.
+        if not restoring:
+            _update(username, **fields)
+        raise
+    if live and restoring:
         # The last sweep may not yet have removed the expired or disabled identity.
         await ssm_api.client.remove_user(username)
     entry = _update(username, **fields)
@@ -218,33 +289,33 @@ async def _set_access(previous: Dict[str, Any], at: datetime, **fields: Any) -> 
     return entry
 
 
-async def set_expiry(username: str, value: str) -> Dict[str, Any]:
+async def set_expiry(username: str, value: str, ref: str | None = None) -> Dict[str, Any]:
     """Set the exact expiry and immediately reconcile access."""
     expires_at = parse_expiry(value)
-    async with usage.counter_lock:
+    async with _target(username, ref):
         return await _set_access(_get(username), now(), expires_at=expires_at)
 
 
-async def set_admin(username: str, admin: bool) -> Dict[str, Any]:
+async def set_admin(username: str, admin: bool, ref: str | None = None) -> Dict[str, Any]:
     """Serialize with disable and delete so their protection checks stay valid."""
-    async with usage.counter_lock:
+    async with _target(username, ref):
         if admin and _get(username)["disabled"]:
             raise InvalidField("admin", "enable the user before making them an admin")
         return _update(username, admin=admin)
 
 
-async def disable(username: str) -> Dict[str, Any]:
+async def disable(username: str, ref: str | None = None) -> Dict[str, Any]:
     """Out of ssm-api until enabled; the User record, PSK and Expiry are kept."""
-    async with usage.counter_lock:
+    async with _target(username, ref):
         previous = _get(username)
         if previous["admin"]:
             raise AdminEntry(username)
         return await _set_access(previous, now(), disabled=True)
 
 
-async def enable(username: str) -> Dict[str, Any]:
+async def enable(username: str, ref: str | None = None) -> Dict[str, Any]:
     """Back into ssm-api, unless Expired."""
-    async with usage.counter_lock:
+    async with _target(username, ref):
         return await _set_access(_get(username), now(), disabled=False)
 
 
@@ -275,17 +346,19 @@ def parse_warp_key(key: str, ipv6: str) -> tuple[Optional[str], Optional[str]]:
     return key, str(iface)
 
 
-def set_warp_key(username: str, key: str, ipv6: str) -> Dict[str, Any]:
+def set_warp_key(username: str, key: str, ipv6: str, ref: str | None = None) -> Dict[str, Any]:
     """Both empty clears the WARP key."""
     warp_key, warp_ipv6 = parse_warp_key(key, ipv6)
+    _check_ref(store.get(username), ref)
     return _update(username, warp_key=warp_key, warp_ipv6=warp_ipv6)
 
 
-def set_mesh_key(username: str, key: str) -> Dict[str, Any]:
+def set_mesh_key(username: str, key: str, ref: str | None = None) -> Dict[str, Any]:
     """Trimmed at the ends; empty clears the Mesh key."""
     key = key.strip()
     if any(c.isspace() for c in key):  # loose on purpose: headscale's key format changes between versions
         raise InvalidField("ts_auth_key", "must not contain whitespace")
+    _check_ref(store.get(username), ref)
     return _update(username, ts_auth_key=key or None)
 
 
@@ -306,11 +379,12 @@ class MeshRouting(BaseModel):
         }
 
 
-def set_mesh_routing(username: str, routing: MeshRouting) -> Dict[str, Any]:
+def set_mesh_routing(username: str, routing: MeshRouting, ref: str | None = None) -> Dict[str, Any]:
     fields = routing.record_fields()
     aliases = parse_host_alias_rows(routing.via)
     if aliases:
         validate_host_aliases(aliases, load_template(), mesh_defaults(fields), [])
+    _check_ref(store.get(username), ref)
     return _update(username, **fields)
 
 
@@ -412,19 +486,21 @@ def _parse_csv(text: str) -> tuple[List[Dict[str, Any]], List[str]]:
 async def import_csv(text: str) -> List[str]:
     """Add-only and all-or-nothing: every row is checked first, then all are added in one transaction
     and Reconcile runs. Returns the added names."""
-    rows, errors = _parse_csv(text)
-    if errors:
-        raise ImportRejected(errors)
-    store.add_many(rows)
-    await reconcile()
+    async with usage.counter_lock:
+        rows, errors = _parse_csv(text)
+        if errors:
+            raise ImportRejected(errors)
+        store.add_many(rows)
+        await _reconcile()
     return [r["name"] for r in rows]
 
 
 # --- Last fetch -------------------------------------------------------------------
 
 
-def record_fetch(username: str) -> None:
-    store.update(username, last_fetch=now().isoformat())
+def record_fetch(entry: dict) -> None:
+    if entry:
+        store.record_fetch(entry["name"], entry["identity_ref"], now().isoformat())
 
 
 # --- Reconcile --------------------------------------------------------------------
@@ -443,10 +519,15 @@ async def reconcile() -> None:
 
 async def _reconcile() -> None:
     at = now()
-    users = store.records()
-    existing = await _ssm_usernames()
+    users = {u["name"]: u for u in store.records()}
+    boot = usage.confirmed_boot()
+    existing = {u["username"]: u for u in await ssm_api.client.list_users()}
+    disputed = identity.disputes(users, existing)
+    store.ambiguous_names(disputed, boot)
     added, removed = [], []
-    for u in users:
+    for u in users.values():
+        if u["name"] in disputed:
+            continue
         if is_out(u, at):
             if u["name"] in existing:
                 await ssm_api.client.remove_user(u["name"])

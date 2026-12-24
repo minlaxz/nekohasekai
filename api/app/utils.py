@@ -12,11 +12,10 @@ import time
 import urllib.parse
 from typing import Any, Callable, Dict, List, NamedTuple, TypedDict
 
-import anyio
 import httpx
 from fastapi import HTTPException
 
-from app import usage, store
+from app.identity import ssm_key
 
 # -------------------------------------------------------------------
 # Environment & Constants
@@ -44,7 +43,6 @@ logger = logging.getLogger(__name__)
 
 
 # A user's `k`: 20 base64 characters plus `==`. It is not a valid SS-2022 key by itself.
-K_PATTERN = re.compile(r"^[A-Za-z0-9+/]{20}==$")
 SS_METHOD = "2022-blake3-aes-128-gcm"
 
 
@@ -52,17 +50,6 @@ def profile_url(host: str, path: str, username: str, psk: str) -> str:
     # Preserve the familiar == padding, but escape + in imported PSKs.
     query = urllib.parse.urlencode({"j": username, "k": psk}, safe="=")
     return f"https://{host}{path}?{query}"
-
-
-def ssm_key(k: str) -> str:
-    """The SS-2022 user key for a `k` (#24): drop `==`, append the first 4 characters.
-    24 base64 characters, 18 bytes; sing-box hashes keys longer than 16 bytes down to 16.
-    `k` stays what the user holds; this is what ssm-api and the client outbounds get."""
-    if not K_PATTERN.match(k):
-        raise ValueError("PSK must be 20 base64 characters followed by '=='")
-    key = k[:-2] + k[:4]
-    assert len(base64.b64decode(key, validate=True)) == 18
-    return key
 
 
 def client_key(k: str) -> str:
@@ -76,11 +63,6 @@ def client_key(k: str) -> str:
 def load_json(path: str) -> Dict[str, Any]:
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
-
-
-def user_entry(username: str) -> Dict[str, Any]:
-    """The user's User record; {} when absent."""
-    return store.get(username) or {}
 
 
 def apply_full_mode(route: Dict[str, Any], admin: bool) -> None:
@@ -121,7 +103,7 @@ def parse_mesh_routes(values: list[str]) -> list[str]:
     """Accept repeated or comma-separated CIDRs. Tailscale requires masked prefixes."""
     if len(values) == 1 and not values[0].strip():
         return []
-    routes = []
+    routes: list[str] = []
     for value in values:
         for cidr in value.split(","):
             cidr = cidr.strip()
@@ -233,7 +215,7 @@ def parse_host_alias_rows(values: list[str]) -> list[HostAlias]:
     aliases = [_parse_host_alias(value, row) for row, value in enumerate(values, 1)]
 
     real_rows = {host.real: row for row, host in enumerate(aliases, 1)}
-    alias_rows = {}
+    alias_rows: dict[ipaddress.IPv4Address, int] = {}
     for row, host in enumerate(aliases, 1):
         if host.alias in alias_rows:
             raise MeshValidationError("ts.via", f"duplicate alias IPv4 from row {alias_rows[host.alias]}", row)
@@ -472,34 +454,6 @@ def apply_user_rules(route: Dict[str, Any], matchers: Dict[str, List[str]]) -> N
         for field, values in matchers.items():
             existing = target.setdefault(field, [])
             existing.extend(v for v in dict.fromkeys(values) if v not in existing)
-
-
-# -------------------------------------------------------------------
-# User check
-# -------------------------------------------------------------------
-
-
-def verify_user(username: str, psk: str) -> None:
-    """Raise 400 unless ssm-api holds `username` under the key derived from `psk` and quota is left."""
-    try:
-        # Sync routes run in an anyio worker thread; ssm-api is reached from the event loop.
-        data = anyio.from_thread.run(usage.get_user, username)
-        if data is None:
-            raise ValueError("No such user in ssm-api")
-
-        if data.get("uPSK") != ssm_key(psk):
-            raise ValueError("User or PSK mismatch")
-
-        used_bytes = data.get("uplinkBytes", 0) + data.get("downlinkBytes", 0)
-        if used_bytes > APP_DEFAULT_QUOTA_IN_BYTES:
-            raise ValueError("Quota exceeded")
-
-        logger.info("User %s verified", username)
-    except Exception as exc:
-        logger.error("User verification failed: %s", exc)
-        raise HTTPException(
-            status_code=400, detail="User verification failed or quota exceeded."
-        )
 
 
 # -------------------------------------------------------------------

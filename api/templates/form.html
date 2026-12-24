@@ -20,7 +20,12 @@
       <button class="primary">Create user</button>
     </form>
     <form class="panel form" id="renew" method="post" action="/ssm/renew">
-      <h2>Renew user</h2><label>Username<input name="username" required maxlength="32" pattern="{{ pattern[1:-1]|replace('_-', '_\\-') }}"></label>
+      <h2>Renew user</h2><label>Username
+        <select name="identity_ref" required>
+          <option value="">Select a user</option>
+          {% for entry in records %}<option value="{{ entry.identity_ref }}">{{ entry.name }}</option>{% endfor %}
+        </select>
+      </label>
       <label>Renewal months<input type="number" name="months" min="1" max="6" value="1" required></label>
       <button>Renew user</button>
     </form>

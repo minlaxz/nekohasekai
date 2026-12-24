@@ -1,4 +1,7 @@
-{% macro username() %}<input type="hidden" name="username" value="{{ user.username }}">{% endmacro %}
+{% macro username() %}
+  <input type="hidden" name="username" value="{{ user.username }}">
+  <input type="hidden" name="identity_ref" value="{{ user.identity_ref }}">
+{% endmacro %}
 {% macro key_field(name, label, value, field_id) %}
   <div class="key-field">
     <label for="{{ field_id }}">{{ label }}</label>

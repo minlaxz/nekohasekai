@@ -48,6 +48,11 @@ def mesh_client(client, monkeypatch):
 ALIASES = ["7,192.168.0.101,10.254.7.101", "4,192.168.0.101,10.254.4.101"]
 
 
+def _live(client, *names):
+    for name in names:
+        client.ssm.users[name] = {"username": name, "uPSK": name[0] * 24}
+
+
 def _store_names(client):
     return [u["name"] for u in store.records()]
 
@@ -148,8 +153,10 @@ def test_delete_unknown_is_404(client):
 def test_stats_json(client, monkeypatch):
     client.ssm.stats_rows = [{"username": "alice", "downlinkBytes": 1}]
     r = client.get("/ssm/server/v1/users", headers=JSON)
-    assert r.json() == {"users": [{
-        "username": "alice", "downlinkBytes": 1, "uPSK": ssm_key("a" * 20 + "=="), "downlinkBytesHuman": "1 B",
+    result = r.json()
+    assert result["users"][0].pop("identity_ref")
+    assert result == {"users": [{
+        "username": "alice", "identity": "Matched", "ambiguous": False, "downlinkBytes": 1, "uPSK": ssm_key("a" * 20 + "=="), "downlinkBytesHuman": "1 B",
         "expires_at": None, "expired": False, "disabled": False, "last_fetch": None,
     }]}
     r = client.get("/ssm/server/v1/users", headers=HTML)
@@ -160,6 +167,7 @@ def test_dashboard_import_links_use_stored_psks(client, frozen):
     store.update("alice", admin=True)
     _add_entry(client, "old", expires_at="2026-01-01T00:00:00+00:00")
     _add_entry(client, "bob", disabled=True)
+    _live(client, "live-only")
     client.ssm.stats_rows = [{"username": "alice"}, {"username": "live-only", "uPSK": "live-key"}]
     response = client.get("/ssm/server/v1/users", headers=HTML)
     assert response.headers["cache-control"] == "no-store"
@@ -180,6 +188,7 @@ def test_dashboard_import_link_preserves_base64_characters(client, monkeypatch):
     monkeypatch.setattr(main, "APP_HOST", "vpn.example")
     psk = "+/" * 10 + "=="
     store.update("alice", password=psk)
+    client.ssm.users["alice"]["uPSK"] = ssm_key(psk)
     html = client.get("/ssm/server/v1/users", headers=HTML).text
     link = unescape(html.split('data-import-url="')[1].split('"')[0])
     page = client.get(link)
@@ -207,6 +216,7 @@ def test_reset_usage(client, monkeypatch, kind):
     monkeypatch.setattr(utils, "APP_DEFAULT_QUOTA_IN_BYTES", 10)
     alice = client.ssm.users["alice"]
     alice.update(uplinkBytes=20, downlinkBytes=80, tcpSessions=3)
+    _live(client, "bob")
     client.ssm.stats_rows = [alice, {"username": "bob", "downlinkBytes": 9}]
     params = {"j": "alice", "k": "a" * 20 + "=="}
     action = "/ssm/reset-usage"
@@ -242,6 +252,7 @@ def test_reset_all_usage_includes_admins_and_live_users_awaiting_import(client, 
     _add_entry(client, "waiting")
     alice = client.ssm.users["alice"]
     alice.update(uplinkBytes=20, downlinkBytes=30, tcpSessions=2)
+    _live(client, "root", "live", "old", "bob")
     client.ssm.stats_rows = [
         alice, {"username": "root", "uplinkBytes": 25}, {"username": "live", "downlinkBytes": 10},
         {"username": "old", "downlinkBytes": 50}, {"username": "bob", "downlinkBytes": 15},
@@ -275,6 +286,7 @@ def test_reset_all_usage_empty_and_unavailable(client):
 def test_bulk_reset_rolls_back_on_write_failure(client):
     from sqlalchemy.exc import IntegrityError
 
+    _live(client, "bob")
     client.ssm.stats_rows = [{"username": "alice", "downlinkBytes": 5}, {"username": "bob", "uplinkBytes": 3}]
     with store.engine.begin() as db:
         db.exec_driver_sql("""
@@ -310,6 +322,7 @@ def test_last_fetch_kept_in_user_record(client, monkeypatch, frozen):
     def verify_user(username, psk):
         if psk != "good":
             raise HTTPException(status_code=403, detail="bad PSK")
+        return store.get(username)
 
     monkeypatch.setattr(main, "verify_user", verify_user)
     monkeypatch.setattr(main, "load_template", dict)
@@ -387,10 +400,12 @@ def test_stats_lists_expired_users(client, monkeypatch, frozen):
 
     client.ssm.stats_rows = [{"username": "alice", "downlinkBytes": 1}]
     rows = client.get("/ssm/server/v1/users", headers=JSON).json()["users"]
+    for row in rows:
+        assert row.pop("identity_ref")
     assert rows == [
-        {"username": "alice", "downlinkBytes": 1, "uPSK": ssm_key("a" * 20 + "=="), "downlinkBytesHuman": "1 B",
+        {"username": "alice", "identity": "Matched", "ambiguous": False, "downlinkBytes": 1, "uPSK": ssm_key("a" * 20 + "=="), "downlinkBytesHuman": "1 B",
          "expires_at": "2026-12-01T00:00:00+00:00", "expired": False, "disabled": False, "last_fetch": None},
-        {"username": "old", "uPSK": "o" * 20 + "==", "expires_at": "2026-01-01T00:00:00+00:00", "expired": True,
+        {"username": "old", "identity": "Inactive", "ambiguous": False, "uPSK": "o" * 20 + "==", "expires_at": "2026-01-01T00:00:00+00:00", "expired": True,
          "disabled": False, "last_fetch": None},
     ]
     html = client.get("/ssm/server/v1/users", headers=HTML).text
@@ -495,6 +510,7 @@ def test_stats_lists_disabled_users_with_buttons(client, monkeypatch, frozen):
     _add_entry(client, "bob", disabled=True)
     _add_entry(client, "root", admin=True)
 
+    _live(client, "root", "stranger")
     client.ssm.stats_rows = [{"username": "alice"}, {"username": "root"}, {"username": "stranger"}]
     rows = client.get("/ssm/server/v1/users", headers=JSON).json()["users"]
     assert [(r["username"], r["disabled"]) for r in rows] == [
@@ -782,6 +798,7 @@ def test_stats_page_shows_prefilled_warp_form(client, monkeypatch):
     store.update("alice", warp_key=WG_KEY, warp_ipv6="2606:4700::1/128")
     _add_entry(client, "bob")
 
+    _live(client, "bob", "stranger")
     client.ssm.stats_rows = [{"username": "alice"}, {"username": "bob"}, {"username": "stranger"}]
     json_rows = client.get("/ssm/server/v1/users", headers=JSON).json()["users"]
     assert all("warp_key" not in r for r in json_rows)  # stats JSON unchanged
@@ -844,6 +861,7 @@ def test_stats_page_shows_mesh_form_above_warp_form(client, monkeypatch):
     store.update("alice", ts_auth_key="test-mesh-key")
     _add_entry(client, "bob")
 
+    _live(client, "bob", "stranger")
     client.ssm.stats_rows = [{"username": "alice"}, {"username": "bob"}, {"username": "stranger"}]
     json_rows = client.get("/ssm/server/v1/users", headers=JSON).json()["users"]
     assert all("ts_auth_key" not in r for r in json_rows)  # stats JSON unchanged
@@ -867,6 +885,7 @@ def _dashboard_users(client):
 
 def test_collapsed_mesh_summary_distinguishes_saved_settings_from_live_only_users(mesh_client):
     client = mesh_client
+    _live(client, "live-only")
     client.ssm.stats_rows = [{"username": "live-only"}]
     _add_entry(client, "bob")
     assert _set_mesh(client, "private-alice-key").status_code == 200
@@ -1250,6 +1269,7 @@ def test_mesh_editor_reloads_alias_rows_and_warns_before_inheriting_without_a_ke
 def test_reset_live_name_and_browser_origin(client, monkeypatch):
     monkeypatch.setattr(ssm, "APP_HOST", "")
     name = "alice.smith"
+    _live(client, "alice.smith")
     client.ssm.stats_rows = [{"username": name, "uplinkBytes": 10, "downlinkBytes": 30}]
     form = {"username": name}
     page = client.get("/ssm/server/v1/users", headers=HTML)
@@ -1356,6 +1376,7 @@ def test_session_lifetime_and_credential_rotation(client, monkeypatch):
 
 
 def test_overview_summarizes_and_links_to_highest_total_user(client):
+    _live(client, "bob")
     client.ssm.stats_rows = [
         {"username": "alice", "downlinkBytes": 400, "tcpSessions": 3},
         {"username": "bob", "uplinkBytes": 750, "udpSessions": 2},
@@ -1370,4 +1391,130 @@ def test_overview_summarizes_and_links_to_highest_total_user(client):
     assert "alice" in no_traffic and "Traffic will appear here" in no_traffic
     assert "/ssm/reset-usage" not in no_traffic
     store.delete("alice")
+    client.ssm.users.clear()
     assert "No managed users yet" in client.get("/ssm/server/v1/users", headers=HTML).text
+
+
+def test_conflicting_import_warns_without_credentials_or_traffic(client, frozen):
+    live = ssm_key("x" * 20 + "==")
+    client.ssm.users["bob"] = {"username": "bob", "uPSK": live}
+    client.ssm.stats_rows = [{"username": "bob", "downlinkBytes": 555, "uPSK": live}]
+    assert _import(client, HEADER, BOB).status_code == 200
+    page = "/ssm/server/v1/users"
+    for headers in (HTML, JSON):
+        response = client.get(page, headers=headers)
+        assert "Identity mismatch" in response.text
+        assert all(secret not in response.text for secret in (live, "b" * 20 + "==", ssm_key("b" * 20 + "==")))
+        assert "555 B" not in response.text
+    assert client.ssm.users["bob"]["uPSK"] == live
+
+
+def test_directory_uses_exact_live_names_even_without_stats(client, frozen):
+    client.ssm.users["Alice"] = {"username": "Alice", "uPSK": "legacy-key"}
+    _add_entry(client, "missing")
+    _add_entry(client, "inactive", disabled=True)
+    rows = client.get("/ssm/server/v1/users", headers=JSON).json()["users"]
+    assert {u["username"]: u["identity"] for u in rows} == {
+        "alice": "Matched", "Alice": "SSM-only", "missing": "Missing from SSM", "inactive": "Inactive",
+    }
+    users = _dashboard_users(client)
+    assert "SSM-only" in users["Alice"][0] and "Missing from SSM" in users["missing"][0]
+    assert "SSM-only" not in users["inactive"][0]
+    assert "Alice," not in client.get("/ssm/export", headers=ADMIN).text
+
+
+def test_disputed_profile_cannot_inherit_stored_settings(mesh_client):
+    store.update("alice", admin=True, ts_auth_key="private-mesh")
+    psk = "x" * 20 + "=="
+    mesh_client.ssm.users["alice"]["uPSK"] = ssm_key(psk)
+    for path, status in (("/c", 400), ("/help", 404)):
+        response = mesh_client.get(path, params={"j": "alice", "k": psk, "dp": "/q"})
+        assert response.status_code == status
+        assert "private-mesh" not in response.text and psk not in response.text
+
+
+def test_old_actions_rejected_after_same_key_reimport(client, frozen, monkeypatch):
+    page = "/ssm/server/v1/users"
+    form = {"username": "alice"}
+    original = client.get(page, headers=JSON).json()["users"][0]
+    stale = {**form, "identity_ref": original["identity_ref"]}
+    assert f'name="identity_ref" value="{stale["identity_ref"]}"' in _dashboard_users(client)["alice"][1]
+    assert client.post("/ssm/delete", data=stale, headers=JSON).status_code == 200
+    admin = f"alice,{'a' * 20}==,true,,false,,"
+    assert _import(client, HEADER, admin).status_code == 200
+    for action, fields in (("admin", {"admin": "false"}), ("expiry", {"expires_at": "2020-01-01"}),
+                           ("disable", {}), ("delete", {}), ("mesh", {"ts_auth_key": "stale"}),
+                           ("mesh-routing", {}), ("warp", {}), ("renew", {"months": 1}), ("reset-usage", {})):
+        result = client.post("/ssm/" + action, data={**stale, **fields}, headers=JSON)
+        assert result.status_code == 409, (action, result.text)
+    monkeypatch.setattr(lifecycle, "now", lambda: frozen.replace(year=2030))
+    replacement = client.get(page, headers=JSON).json()["users"][0]
+    assert replacement["identity_ref"] != stale["identity_ref"]
+    assert replacement["ambiguous"] is True
+    assert "Username reused" in _dashboard_users(client)["alice"][0]
+    assert admin in client.get("/ssm/export", headers=ADMIN).text
+    assert "alice" in client.ssm.users
+
+
+def test_dispute_remains_ambiguous_until_a_new_proxy_boot(client, tmp_path, monkeypatch):
+    from app import usage
+
+    monkeypatch.setattr(usage, "SSM_CACHE", tmp_path / "ssm-cache.json")
+    page = "/ssm/server/v1/users"
+    client.ssm.users["alice"]["uPSK"] = "x" * 24
+    row = client.get(page, headers=JSON).json()["users"][0]
+    assert row["ambiguous"] and row["identity"] == "Identity mismatch"
+    client.ssm.users["alice"]["uPSK"] = "a" * 24
+    row = TestClient(app).get(page, headers=JSON).json()["users"][0]
+    assert row["ambiguous"] and row["identity"] == "Matched"
+    (tmp_path / "ssm-boots").write_text("e" * 64 + "\n")
+    row = client.get(page, headers=JSON).json()["users"][0]
+    assert not row["ambiguous"]
+
+
+def test_ssm_only_form_cannot_delete_a_matching_import(client):
+    _live(client, "bob")
+    page = "/ssm/server/v1/users"
+    before = next(u for u in client.get(page, headers=JSON).json()["users"] if u["username"] == "bob")
+    assert _import(client, HEADER, BOB).status_code == 200
+    stale = {"username": "bob", "identity_ref": before["identity_ref"]}
+    assert client.post("/ssm/delete", headers=JSON, data=stale).status_code == 409
+    after = next(u for u in client.get(page, headers=JSON).json()["users"] if u["username"] == "bob")
+    assert after["identity"] == "Matched" and not after["ambiguous"]
+    assert client.get("/help", params={"j": "bob", "k": "b" * 20 + "=="}).status_code == 200
+
+
+def test_renewal_form_targets_the_displayed_record(client):
+    page = client.get("/ssm/form", headers=HTML)
+    ref = client.get("/ssm/server/v1/users", headers=JSON).json()["users"][0]["identity_ref"]
+    assert f'<option value="{ref}">alice</option>' in page.text
+    data = {"identity_ref": ref, "months": 1}
+    assert client.post("/ssm/renew", headers=HTML, data=data).status_code == 200
+    assert client.post("/ssm/delete", headers=JSON, data={"username": "alice"}).status_code == 200
+    assert client.post("/ssm/create", headers=JSON, data={"username": "alice"}).status_code == 200
+    assert client.post("/ssm/renew", headers=HTML, data=data).status_code == 409
+
+
+def test_bulk_reset_from_an_old_dashboard_does_not_reset_a_replacement(client):
+    import re
+
+    html = client.get("/ssm/server/v1/users", headers=HTML).text
+    ref = re.search(r'name="directory_ref" value="([^"]+)"', html)[1]
+    assert client.post("/ssm/reset-all-usage", headers=JSON, data={"directory_ref": ref}).status_code == 200
+    assert client.post("/ssm/delete", headers=JSON, data={"username": "alice"}).status_code == 200
+    assert client.post("/ssm/create", headers=JSON, data={"username": "alice"}).status_code == 200
+    client.ssm.stats_rows = [{"username": "alice", "downlinkBytes": 300}]
+    assert client.post("/ssm/reset-all-usage", headers=JSON, data={"directory_ref": ref}).status_code == 409
+    row = client.get("/ssm/server/v1/users", headers=JSON).json()["users"][0]
+    assert row["downlinkBytes"] == 300 and row["ambiguous"]
+
+
+def test_failed_ssm_check_does_not_lose_disable_policy(mesh_client):
+    mesh_client.ssm.down = True
+    form = {"username": "alice"}
+    assert mesh_client.post("/ssm/disable", headers=JSON, data=form).status_code == 502
+    mesh_client.ssm.down = False
+    params = {"j": "alice", "k": "a" * 20 + "==", "dp": "/q"}
+    assert mesh_client.get("/c", params=params).status_code == 400
+    assert mesh_client.get("/help", params=params).status_code == 404
+    assert mesh_client.get("/ssm/server/v1/users", headers=JSON).json()["users"][0]["disabled"]

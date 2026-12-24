@@ -2,10 +2,11 @@
 Records go in and out as plain dicts with every field present (None / False when not set)."""
 
 import os
+import secrets
 from typing import Any, Dict, List, Optional
 
-from sqlmodel import Field, Session, SQLModel, create_engine, select
-from sqlalchemy import JSON, delete as sql_delete
+from sqlmodel import Field, col, Session, SQLModel, create_engine, select
+from sqlalchemy import JSON, delete as sql_delete, update as sql_update
 
 APP_DB_PATH = os.getenv("APP_INTERNAL_DB_PATH", "/data/users.db")
 DB_URL = f"sqlite:///{APP_DB_PATH}"
@@ -15,6 +16,7 @@ class User(SQLModel, table=True):
     __tablename__ = "users"
 
     name: str = Field(primary_key=True)
+    identity_ref: str = Field(default_factory=lambda: secrets.token_hex(16))
     password: str = Field(unique=True)  # the PSK `k`; SS-2022 identifies a user by key
     admin: bool = False
     # ISO 8601 instant as given, zone kept; a SQLite DateTime would drop the zone.
@@ -29,6 +31,14 @@ class User(SQLModel, table=True):
     warp_key: Optional[str] = None
     warp_ipv6: Optional[str] = None
     last_fetch: Optional[str] = None  # ISO UTC instant of the last Profile config delivered by /c
+
+
+class AmbiguousName(SQLModel, table=True):
+    __tablename__ = "ambiguous_names"
+
+    name: str = Field(primary_key=True)
+    boot_offset: int
+    revision: str = Field(default_factory=lambda: secrets.token_hex(16))
 
 
 class UsageBaseline(SQLModel, table=True):
@@ -80,7 +90,7 @@ def save_usage_baselines(baselines: list[UsageBaseline]) -> None:
 
 
 def _delete_baseline(session: Session, name: str) -> None:
-    session.execute(sql_delete(UsageBaseline).where(UsageBaseline.name == name))
+    session.execute(sql_delete(UsageBaseline).where(col(UsageBaseline.name) == name))
 
 
 def forget_usage_baseline(name: str) -> None:
@@ -115,9 +125,35 @@ def update(name: str, **fields: Any) -> Optional[Dict[str, Any]]:
         return u.model_dump()
 
 
-def delete(name: str) -> None:
+def record_fetch(name: str, identity_ref: str, at: str) -> None:
+    # Profile construction can outlast deletion and recreation in another thread.
+    with _session() as s:
+        s.execute(sql_update(User).where(col(User.name) == name, col(User.identity_ref) == identity_ref)
+                  .values(last_fetch=at))
+        s.commit()
+
+
+def ambiguous_names(disputed: set[str], boot_offset: int) -> dict[str, AmbiguousName]:
+    """One marker per disputed or retired name, only for the current sing-box boot."""
+    with _session() as s:
+        changes = {}
+        for row in s.exec(select(AmbiguousName)):
+            if row.boot_offset < boot_offset:
+                s.delete(row)
+            else:
+                changes[row.name] = row
+        for name in disputed - changes.keys():
+            changes[name] = AmbiguousName(name=name, boot_offset=boot_offset)
+            s.add(changes[name])
+        s.commit()
+        return changes
+
+
+def delete(name: str, *, boot_offset: int | None = None) -> None:
     with _session() as s:
         _delete_baseline(s, name)
+        if boot_offset is not None:
+            s.merge(AmbiguousName(name=name, boot_offset=boot_offset))
         u = s.get(User, name)
         if u is not None:
             s.delete(u)
@@ -133,7 +169,7 @@ class AdminSession(SQLModel, table=True):
 
 def start_session(digest: str, now: int, expires: int) -> None:
     with _session() as s:
-        s.execute(sql_delete(AdminSession).where(AdminSession.expires <= now))
+        s.execute(sql_delete(AdminSession).where(col(AdminSession.expires) <= now))
         s.add(AdminSession(digest=digest, expires=expires))
         s.commit()
 
@@ -146,5 +182,5 @@ def session_valid(digest: str, now: int) -> bool:
 
 def end_session(digest: str) -> None:
     with _session() as s:
-        s.execute(sql_delete(AdminSession).where(AdminSession.digest == digest))
+        s.execute(sql_delete(AdminSession).where(col(AdminSession.digest) == digest))
         s.commit()

@@ -223,6 +223,8 @@ Use the seven [User export](#user-export) fields shown in [example-users.csv](..
 
 `200 {"added": ["alice", "bob"]}`. Add-only and all-or-nothing. Every row is checked first: unknown, missing or repeated column, wrong number of cells, bad username, bad PSK, bad `expires_at`, `admin` / `disabled` not `true`, `false` or empty, a WARP key that `/ssm/warp` would reject, a name or PSK that repeats an earlier row or already exists in the store. Any failure adds nothing and returns `400 {"detail": ["row 2: bad username '-x'", "row 4: name 'alice' already exists"]}` with every bad row (the header is row 1). On success all rows are added in one transaction, and live users are in ssm-api before the response returns; Expired and Disabled users stay out. A browser form submit (the stats page has one) is answered with `303` to `/ssm/server/v1/users`. To change an existing user through import, delete them first.
 
+Import can adopt an existing SSM-only account. With the same username and a different key, the record is saved but reconciliation leaves the live account untouched, even for an expired or disabled row. Check the directory for **Identity mismatch** after importing.
+
 A row with both `admin=true` and `disabled=true` rejects the entire import. For a legacy record with both flags, enable the user or remove the Admin flag before exporting it for reimport.
 
 ### Live sing-box status
@@ -259,13 +261,21 @@ The dashboard administrator can select **Reset usage** on any live user's row, i
 
 `POST /ssm/reset-usage` takes the form field `username`. It returns `200 {"username": "alice"}` for a JSON client or redirects a browser to the stats page with `303`. An unknown, expired, or disabled username returns `404`. An unavailable ssm-api returns `502`.
 
-`POST /ssm/reset-all-usage` takes no fields. It applies the same reset to every live user with counters, including admins and users awaiting import. It skips disabled and expired users. The API takes one traffic snapshot and saves all resets in one transaction. It returns the number of users reset, for example `200 {"reset": 3}`, or redirects a browser to the dashboard with `303`. If ssm-api is unavailable, the request returns `502` and usage stays unchanged.
+`POST /ssm/reset-all-usage` takes no fields. It applies the same reset to every live user with counters, including admins and users awaiting import. It skips disabled, expired and disputed users. The API takes one traffic snapshot and saves all resets in one transaction. It returns the number of users reset, for example `200 {"reset": 3}`, or redirects a browser to the dashboard with `303`. If ssm-api is unavailable, the request returns `502` and usage stays unchanged.
 
 ```
 GET /ssm/server/v1/users
 ```
 
-`{"users": [...]}` sorted by download bytes, descending. Each entry includes the user’s upload and download bytes since their last reset, other ssm-api traffic counters, and their `uPSK`, `expires_at` (`null` = never), `expired` and `disabled`. The HTML overview summarizes traffic, sessions and access. Select a traffic bar or expand a user to inspect the counters and PSK, edit expiry, keys and Mesh routing, or manage access. Mesh and WARP keys are masked. The directory also offers CSV import and export. Expired and Disabled users are no longer in ssm-api, so they are appended from their User records with no traffic fields.
+`{"users": [...]}` sorted by download bytes, descending. Each entry includes the user’s upload and download bytes since their last reset, other ssm-api traffic counters, and their `uPSK`, `expires_at` (`null` = never), `expired` and `disabled`. The HTML overview summarizes traffic, sessions and access. Select a traffic bar or expand a user to inspect the counters and PSK, edit expiry, keys and Mesh routing, or manage access. Mesh and WARP keys are masked. The directory also offers CSV import and export. Stored users absent from ssm-api appear without traffic fields.
+
+The `identity` field distinguishes **Matched**, **SSM-only**, **Missing from SSM** (expected live), **Inactive** (absent as intended) and **Identity mismatch**. Matching uses the exact username and derived SSM key. A mismatch hides both credentials and traffic in the directory. Access changes, deletion and individual resets return `409` for disputed live identities. Check the original credentials and resolve the conflict explicitly. The API never rotates a conflicting key or removes that live user during a sweep. CSV export remains a plaintext backup of stored records.
+
+For a delayed single-user action, send the row’s opaque `identity_ref` form field along with the username. Dashboard forms do this automatically. After deletion and recreation or adoption of an SSM-only user, stale references return `409`. Refresh the directory and confirm the target again. A name-only API request targets the current identity when the operation begins. The dashboard also binds Reset all usage to the displayed directory.
+
+Names can be reused immediately. A row with `ambiguous: true` may have tunnels belonging to a previous identity. Do not attribute those connections to the current user. The warning survives API restarts and elapsed time. A later sing-box boot recorded by Init and a successful SSM read clear the warning if credentials agree. Usage still comes from SSM counters.
+
+For stored users, `/c` and `/help` require matching credentials, enabled and unexpired access and sufficient quota, even while SSM removal is pending. SSM-only users can fetch without stored settings.
 
 ## Profile routes
 

@@ -27,9 +27,9 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.5 var(--sans); }
-button, input { font: inherit; color: inherit; }
+button, input, select { font: inherit; color: inherit; }
 a { color: var(--accent); }
-a, button, summary, input { scroll-margin: 16px; }
+a, button, summary, input, select { scroll-margin: 16px; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 h1, h2, h3, p { margin: 0; }
 h1 { font-size: clamp(38px, 4.2vw, 64px); line-height: 1.03; letter-spacing: -.06em; }
@@ -63,7 +63,7 @@ button:hover, .button:hover { background: var(--paper); }
 .danger { color: var(--accent); }
 .form { display: grid; align-content: start; gap: var(--gap); }
 label { display: grid; gap: 5px; color: var(--ink); font-weight: 600; font-size: 13px; }
-input { min-width: 0; max-width: 100%; padding: 9px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); }
+input, select { min-width: 0; max-width: 100%; padding: 9px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); }
 summary { font-weight: 600; }
 .pill { width: fit-content; gap: 5px; padding: 2px 8px; font-size: 12px; border-radius: 20px; background: color-mix(in srgb, var(--swatch) 13%, var(--surface)); }
 .active { --swatch: var(--active); }

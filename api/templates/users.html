@@ -82,6 +82,7 @@
       <a class="button" href="/ssm/form#renew">Renew user</a>
       <form method="post" action="/ssm/reset-all-usage"
             onsubmit="return confirm('Reset upload and download usage for all live users, including admins? This cannot be undone.')">
+        <input type="hidden" name="directory_ref" value="{{ directory_ref }}">
         <button class="danger">Reset all usage</button>
       </form>
     </div>
@@ -104,14 +105,16 @@
             <i class="avatar tone-{{ loop.index0 % 4 }}">{{ user.username[:2]|upper }}</i><b>{{ user.username }}</b>
           </span>
           <span class="statuses">
+            {% if user.identity not in ("Matched", "Inactive") %}<span class="pill disabled">{{ user.identity }}</span>{% endif %}
+            {% if user.ambiguous and user.identity != "Identity mismatch" %}<span class="pill disabled">Username reused</span>{% endif %}
             {% if entry and entry.admin %}<span class="pill admin">Admin</span>{% endif %}
             {% for state, enabled in [('Active', not user.disabled and not user.expired), ('Expired', user.expired), ('Disabled', user.disabled)] if enabled %}
               <span class="pill {{ state|lower }}"><i class="dot"></i>{{ state }}</span>
             {% endfor %}
           </span>
           <span class="user-stats">
-            <span class="cell"><small>Download</small>{{ user.downlinkBytesHuman or "0 B" }}</span>
-            <span class="cell"><small>Upload</small>{{ user.uplinkBytesHuman or "0 B" }}</span>
+            <span class="cell"><small>Download</small>{{ user.downlinkBytesHuman or ("—" if user.identity == "Identity mismatch" else "0 B") }}</span>
+            <span class="cell"><small>Upload</small>{{ user.uplinkBytesHuman or ("—" if user.identity == "Identity mismatch" else "0 B") }}</span>
             <span class="cell" title="{{ user.last_fetch or '' }}"><small>Last fetch</small>{{ user.last_fetch|ago }}</span>
           </span>
           <button type="button" class="copy-link" aria-label="Copy import link for {{ user.username }}"
@@ -123,9 +126,15 @@
             </svg>
           </button>
           <span class="chevron" aria-hidden="true">&#x203a;</span>
-          {{ mesh.summary(entry, routes) }}
+          {% if user.identity != "Identity mismatch" %}{{ mesh.summary(entry, routes) }}{% endif %}
         </summary>
-        <div class="user-detail">{% include "admin/user-detail.html" %}</div>
+        <div class="user-detail">
+          {% if user.identity == "Identity mismatch" %}
+            <p>The stored and live credentials disagree. Verify the account before changing access.</p>
+          {% else %}
+            {% include "admin/user-detail.html" %}
+          {% endif %}
+        </div>
       </details>
     {% endfor %}
   {% else %}<p class="empty">No managed users yet. Create a user or import a CSV to get started.</p>{% endif %}

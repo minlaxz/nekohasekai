@@ -31,7 +31,7 @@ Debug logs can contain usernames and destinations. Restore `SING_BOX_LOG_LEVEL=w
 
 Phase 1 enables read-only instance status by default with sing-box 1.14.2 (API version 4). [Review the measurements and limits](phase1.md) before upgrading. The dashboard does not provide per-user live activity or disconnect actions.
 
-1. [Retain the running pair and take a consistent backup](rollback.md). Keep the volume and SQLite store. No migration beyond revision `0006` is needed. Check that only ShadowTLS is published and remove any custom management port mappings or reverse proxy rules.
+1. [Retain the running pair and take a consistent backup](rollback.md). Keep the volume and SQLite store. The API automatically migrates to revision `0007` for user identity references and ambiguous names. Check that only ShadowTLS is published and remove any custom management port mappings or reverse proxy rules.
 2. Update Compose and compare `.env` with the sample. Choose both images from the same tested release. For the development channel use `NEKO_IMAGE_TAG=neko-dev` and `NEKO_API_IMAGE_TAG=neko-api-dev`. Remove a previous `SING_BOX_API_ENABLED=false` to activate monitoring or keep it for opt-out. Leave `SING_BOX_API_PORT=9091` unless the port is in use.
 3. Recreate both services. This briefly interrupts proxy connections. Either upgrade order works. A mixed pair continues to serve profiles and SSM. An older dashboard has no status row. A newer dashboard can report **Misconfigured** or **Unavailable** until the new proxy is running.
 
