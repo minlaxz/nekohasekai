@@ -9,10 +9,9 @@ x-logging: &default-logging
 services:
   sing-box-api:
     image: ghcr.io/minlaxz/nekohasekai:${NEKO_API_IMAGE_TAG?}
-    # Resource limits
-    mem_limit: 128m
-    mem_reservation: 64m
-    memswap_limit: -1 # no swap limit
+    mem_limit: 256m
+    mem_reservation: 128m
+    memswap_limit: 512m # RAM plus up to 256 MiB of swap
     # Networks and ports
     networks:
       - caddy-net
@@ -37,10 +36,9 @@ services:
 
   sing-box:
     image: ghcr.io/minlaxz/nekohasekai:${NEKO_IMAGE_TAG?}
-    # Resource limits
-    mem_limit: 128m
-    mem_reservation: 64m
-    memswap_limit: -1 # no swap limit
+    mem_limit: 512m
+    mem_reservation: 256m
+    memswap_limit: 1024m # RAM plus up to 512 MiB of swap
     # Networks and ports
     networks:
       - sing-box-net

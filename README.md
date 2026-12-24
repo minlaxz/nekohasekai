@@ -27,7 +27,7 @@ Client profiles keep the `shadowsocks-uot` outbound for Shadowsocks over ShadowT
 
 ## Deploy
 
-Prerequisites: Docker with the Compose plugin. Swap is strongly recommended on a 512 MB VPS (see below).
+Install Docker with the Compose plugin. The default limits target a VPS with 2 GB of RAM and 2 GB of host swap. FastAPI can use up to 256 MiB of RAM and sing-box up to 512 MiB, leaving room for the OS, Docker and Caddy. Each container can also use up to its RAM limit in swap when the host supports swap accounting. Compose does not create host swap.
 
 ```sh
 git clone https://github.com/minlaxz/nekohasekai.git && cd nekohasekai
