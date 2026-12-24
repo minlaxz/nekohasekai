@@ -80,7 +80,7 @@ def seed(root, count, gateway):
 
 def listening(ip, port):
     with socket.socket() as sock:
-        sock.settimeout(1)
+        sock.settimeout(0.2)
         return sock.connect_ex((ip, port)) == 0
 
 
@@ -105,19 +105,22 @@ def container(image, root, gateway, server, flag):
         info = json.loads(docker("inspect", cid))[0]
         ip = info["NetworkSettings"]["Networks"]["phase1"]["IPAddress"]
         assert not info["HostConfig"]["PortBindings"]
-        for _ in range(200):
-            if listening(ip, 8888 if server else 8000):
-                break
-            time.sleep(0.1)
-        else:
-            raise TimeoutError(image)
+        deadline = time.monotonic() + 20
+        while not listening(ip, 8888 if server else 8000):
+            if docker("inspect", "-f", "{{.State.Running}}", cid) != "true":
+                raise RuntimeError(f"{image} exited during startup")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(image)
+            time.sleep(0.2)
         path = Path(f"/proc/{info['State']['Pid']}/cgroup").read_text().strip().split("::")[1]
         assert path.startswith("/phase1.slice/")
         yield ip, Path("/sys/fs/cgroup" + path)
     finally:
         docker("stop", "-t", "30", cid)
-        assert docker("inspect", "-f", "{{.State.ExitCode}}", cid) in ("0", "143")
+        code = docker("inspect", "-f", "{{.State.ExitCode}}", cid)
         docker("rm", cid)
+        if sys.exc_info()[0] is None and code not in ("0", "143"):
+            raise RuntimeError(f"{image} stopped with exit code {code}")
 
 
 def verify(admin, ip, pair, flag, count):
@@ -138,7 +141,8 @@ def verify(admin, ip, pair, flag, count):
         if flag == "false":
             expected = {"Disabled"}
         state = None
-        for _ in range(100):
+        # A peer upgraded after a credential failure can take a minute to retry.
+        for _ in range(650):
             state = admin.get("/ssm/status").raise_for_status().json()["availability"]
             if state in expected:
                 break
@@ -150,18 +154,20 @@ def verify(admin, ip, pair, flag, count):
 
 def drill(root, gateway, flag):
     seed(root, 3, gateway)
+
     def records():
         with sqlite3.connect(root / "data/users.db") as db:
             assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
             return (db.execute("SELECT * FROM users WHERE name='user0'").fetchone(),
                     db.execute("SELECT * FROM usage_baselines").fetchall())
+
     original = records()
     for first in (0, 1):
         pair: list[str] = list(OLD)
         with ExitStack() as stack:
             services = [stack.enter_context(ExitStack()) for _ in pair]
             peers = {}
-            for index in (first, 1-first, first, 1-first, first, 1-first):
+            for index in (first, 1 - first, first, 1 - first, first, 1 - first):
                 if index in peers:
                     services[index].close()
                     pair[index] = NEW[index] if pair[index] == OLD[index] else OLD[index]
@@ -279,6 +285,7 @@ async def bench(root, gateway, pair, flag, stress):
                     for base in range(0, total, 25):
                         flows.extend(await asyncio.gather(*(connect(base + i, online) for i in range(25))))
                     await asyncio.sleep(3)
+                    print("after opening", total, "flows, server MiB", memory(server))
                     if stress:
                         await sample("stress", groups, admin, flows, online, tabs)
                     else:
@@ -301,7 +308,7 @@ def main(tmp, gateway, flag):
         try:
             async def measure():
                 async with await asyncio.start_server(echo, gateway, 18080, backlog=512):
-                    for stress in (False, True):
+                    for stress in (True, False):
                         for pair in (OLD, NEW):
                             await bench(Path(tempfile.mkdtemp(dir=tmp)), gateway, pair, flag, stress)
             asyncio.run(measure())

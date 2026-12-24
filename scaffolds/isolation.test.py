@@ -194,7 +194,12 @@ def check_proxy(root, socks, ssm, profile, target, *, native_port, admin):
     ss_out, tls_out = profile["outbounds"][:2]
     tls_out["tls"]["insecure"] = True
     public_port, private_port = ports(2, socket.SOCK_DGRAM)
-    (transfer,) = ports(1)
+    transfer, controller = ports(2)
+    experimental = profile["experimental"]
+    clash = experimental["clash_api"]
+    assert clash["external_controller"] == "127.0.0.1:9090" and clash["default_mode"] == "Partial"
+    assert experimental["cache_file"] == {"enabled": True, "path": "cache.db", "store_dns": True}
+    clash["external_controller"] = f"{HOST}:{controller}"
     udp = {"type": "direct", "network": "udp", "listen": HOST, "override_port": ssm}
     client = root / "probe.json"
     client.write_text(json.dumps({
@@ -207,8 +212,13 @@ def check_proxy(root, socks, ssm, profile, target, *, native_port, admin):
             dict(udp, listen_port=private_port, override_address="10.1.2.3"),
         ],
         "outbounds": [ss_out, tls_out],
+        "experimental": experimental,
+        "route": {"rules": [{"clash_mode": "Partial", "outbound": ss_out["tag"]}]},
     }))
-    with running(["sing-box", "run", "-c", client], socks):
+    with running(["sing-box", "run", "-c", client], socks, cwd=root / "client"):
+        with httpx.Client(base_url=f"http://{HOST}:{controller}", trust_env=False) as control:
+            assert control.get("/configs").raise_for_status().json()["mode"] == "Partial"
+        assert (root / "client/cache.db").is_file()
         check_udp(public_port, private_port, ssm)
         if admin:
             check_status(admin, transfer, target)

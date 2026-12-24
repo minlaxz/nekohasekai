@@ -38,7 +38,7 @@ jobs:
         run: |
           free -h
           sudo systemctl set-property --runtime phase1.slice MemoryMax=2G MemorySwapMax=2G
-          sudo env PATH="$PATH" "$(which python)" -u scripts/phase1.py "$OPT_IN" &
+          sudo env PATH="$PATH" prlimit --nofile=16384:16384 "$(which python)" -u scripts/phase1.py "$OPT_IN" &
           drill=$!
           sing-box version
           sh scaffolds/entrypoint.test.sh
