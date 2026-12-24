@@ -1,0 +1,314 @@
+"""Disposable Docker drill on a dedicated Linux runner. See docs/phase1.md."""
+
+import asyncio
+import json
+import math
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+
+import httpx
+
+REPO = "ghcr.io/minlaxz/nekohasekai@sha256:"
+OLD = (REPO + "508ba4b4754a521fa8669260115a15dba074e68dc544f643fe70bda86e9c8988",
+       REPO + "74d9d38a58b939929969fc18dc1c3452d19831d6142a3a4abf0cf4ce5c861dfc")
+NEW = ("candidate-server", "candidate-api")
+HOST = "127.0.0.1"
+MIB = 1 << 20
+
+
+def docker(*args):
+    return subprocess.check_output(["docker", *args], text=True).strip()
+
+
+def key(i):
+    return f"{i:020d}=="
+
+
+def seed(root, count, gateway):
+    """Old SS-2022 volume with no private guard and a local stand-in for the Internet."""
+    volume = root / "volume"
+    data = root / "data"
+    data.mkdir(parents=True)
+    docker("run", "--rm", "-v", f"{data}:/data", OLD[1], "alembic", "upgrade", "head")
+    with sqlite3.connect(data / "users.db") as db:
+        db.executemany("INSERT INTO users(name,password,admin,disabled) VALUES (?,?,0,0)",
+                       [(f"user{i}", key(i)) for i in range(count)])
+        db.execute("""UPDATE users SET ts_auth_key='mesh', ts_advertise_routes='10.0.0.0/24',
+                   ts_via='["1,10.0.0.1,10.0.0.2"]', warp_key='warp', warp_ipv6='fd00::1'
+                   WHERE name='user0'""")
+        db.execute("""INSERT INTO usage_baselines
+                   (name,uplink,downlink,cached_uplink,cached_downlink,boot_offset)
+                   VALUES ('user0',100,300,100,300,0)""")
+    for name in ("server", "client", "cache"):
+        shutil.copytree(Path("scaffolds") / name, volume / name)
+        (volume / name / ".initialized").touch()
+    server = volume / "server"
+    (server / ".ss2022").touch()
+    inbound = json.loads((server / "inbounds.json").read_text())
+    inbound["inbounds"][1]["handshake"]["server_port"] = 14443
+    (server / "inbounds.json").write_text(json.dumps(inbound))
+    (server / "experimental.json").write_text(json.dumps({"experimental": {
+        "clash_api": {"external_controller": "0.0.0.0:7777"},
+        "cache_file": {"enabled": True, "path": "cache.db", "store_dns": True},
+    }}))
+    (server / "route.json").write_text(json.dumps({"route": {"rules": [{
+        "inbound": "shadowsocks", "ip_cidr": "1.1.1.1/32", "port": 18080,
+        "outbound": "direct-out", "override_address": gateway, "override_port": 18080,
+    }], "final": "direct-out"}}))
+    cache = volume / "cache/ssm-cache.json"
+    config = json.loads(cache.read_text())
+    endpoint = config["endpoints"]["/"]
+    for i in range(count + 1):
+        name = f"user{i}" if i < count else "legacy"
+        endpoint["users"][name] = key(i)[:-2] + key(i)[:4]
+        endpoint["user_uplink"][name] = 700
+        endpoint["user_downlink"][name] = 1100
+    cache.write_text(json.dumps(config))
+
+
+def listening(ip, port):
+    with socket.socket() as sock:
+        sock.settimeout(1)
+        return sock.connect_ex((ip, port)) == 0
+
+
+@contextmanager
+def container(image, root, gateway, server, flag):
+    memory = 512 if server else 256
+    env = {"SHADOWSOCKS_PORT": "8895", "SHADOWTLS_PORT": "8896", "SHADOWTLS_SNI": gateway,
+           "SHADOWSOCKS_PASSWORD": "AAAAAAAAAAAAAAAAAAAAAA==", "SHADOWTLS_PASSWORD": "test",
+           "PUBLIC_IP": "127.0.0.1"} if server else {
+               "APP_ADMIN_PASSWORD": "test", "APP_DEFAULT_DNS_PATH": "/",
+               "APP_INTERNAL_SSM_UPSTREAM": "http://sing-box:8888"}
+    if flag:
+        env["SING_BOX_API_ENABLED"] = flag
+    options = ["--network", "phase1", "--cgroup-parent", "phase1.slice", "-m", f"{memory}m",
+               "--memory-reservation", f"{memory // 2}m", "--memory-swap", f"{memory * 2}m",
+               "-v", f"{root}/volume:/sing-box" + ("" if server else ":ro")]
+    options += ["--network-alias", "sing-box"] if server else ["-v", f"{root}/data:/data"]
+    for name, value in env.items():
+        options += ["-e", f"{name}={value}"]
+    cid = docker("run", "-d", *options, image)
+    try:
+        info = json.loads(docker("inspect", cid))[0]
+        ip = info["NetworkSettings"]["Networks"]["phase1"]["IPAddress"]
+        assert not info["HostConfig"]["PortBindings"]
+        for _ in range(200):
+            if listening(ip, 8888 if server else 8000):
+                break
+            time.sleep(0.1)
+        else:
+            raise TimeoutError(image)
+        path = Path(f"/proc/{info['State']['Pid']}/cgroup").read_text().strip().split("::")[1]
+        assert path.startswith("/phase1.slice/")
+        yield ip, Path("/sys/fs/cgroup" + path)
+    finally:
+        docker("stop", "-t", "30", cid)
+        assert docker("inspect", "-f", "{{.State.ExitCode}}", cid) in ("0", "143")
+        docker("rm", cid)
+
+
+def verify(admin, ip, pair, flag, count):
+    users = admin.get("/ssm/server/v1/users").raise_for_status().json()["users"]
+    rows = {row["username"]: row for row in users}
+    assert len(rows) == count + 1
+    for name, upload, download in (("user0", 600, 800), ("legacy", 700, 1100)):
+        assert (rows[name]["uplinkBytes"], rows[name]["downlinkBytes"]) == (upload, download)
+    assert admin.get("/c", params={"j": "user1", "k": key(1)}).status_code == 200
+    native = pair[0] == NEW[0] and flag != "false"
+    assert listening(ip, 9091) == native
+    if flag != "false":
+        assert listening(ip, 7777) == (pair[0] == OLD[0] or flag == "true")
+    if pair[1] == NEW[1]:
+        assert admin.get("/ssm/status", auth=None).status_code == 401
+        assert admin.get("/ssm/status", headers={"Origin": "https://other.test"}).status_code == 403
+        expected = {"Live"} if native else {"Unavailable", "Misconfigured"}
+        if flag == "false":
+            expected = {"Disabled"}
+        state = None
+        for _ in range(100):
+            state = admin.get("/ssm/status").raise_for_status().json()["availability"]
+            if state in expected:
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError(state)
+    print("verified", *(("new" if image in NEW else "old") for image in pair), flag or "default")
+
+
+def drill(root, gateway, flag):
+    seed(root, 3, gateway)
+    def records():
+        with sqlite3.connect(root / "data/users.db") as db:
+            assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+            return (db.execute("SELECT * FROM users WHERE name='user0'").fetchone(),
+                    db.execute("SELECT * FROM usage_baselines").fetchall())
+    original = records()
+    for first in (0, 1):
+        pair: list[str] = list(OLD)
+        with ExitStack() as stack:
+            services = [stack.enter_context(ExitStack()) for _ in pair]
+            peers = {}
+            for index in (first, 1-first, first, 1-first, first, 1-first):
+                if index in peers:
+                    services[index].close()
+                    pair[index] = NEW[index] if pair[index] == OLD[index] else OLD[index]
+                peers[index] = services[index].enter_context(container(pair[index], root, gateway, index == 0, flag))
+                if len(peers) == 2:
+                    with httpx.Client(base_url=f"http://{peers[1][0]}:8000", auth=("admin", "test")) as admin:
+                        verify(admin, peers[0][0], pair, flag, 3)
+                    assert records() == original
+    with container(NEW[0], root, gateway, True, "false") as (ip, _), \
+            container(NEW[1], root, gateway, False, "false") as (api, _), \
+            httpx.Client(base_url=f"http://{api}:8000", auth=("admin", "test")) as admin:
+        verify(admin, ip, NEW, "false", 3)
+
+
+async def echo(reader, writer):
+    try:
+        while data := await reader.read(8192):
+            writer.write(data)
+            await writer.drain()
+    finally:
+        writer.close()
+
+
+def cpu(group):
+    return int(dict(line.split() for line in (group / "cpu.stat").read_text().splitlines())["usage_usec"])
+
+
+def memory(group):
+    info = dict(line.split() for line in (group / "memory.stat").read_text().splitlines())
+    current = int((group / "memory.current").read_text())
+    swap = int((group / "memory.swap.current").read_text())
+    return [(current - int(info["inactive_file"])) / MIB, current / MIB, swap / MIB]
+
+
+async def connect(i, online):
+    reader, writer = await asyncio.open_connection(HOST, 20000 + i % online)
+    writer.write(b"x")
+    assert await asyncio.wait_for(reader.readexactly(1), 10) == b"x"
+    return reader, writer
+
+
+async def sample(name, groups, admin, flows, online, tabs, seconds=20):
+    peaks = [[0., 0., 0.] for _ in groups]
+    latency = []
+    before = list(map(cpu, groups))
+    start = time.monotonic()
+
+    async def poll():
+        sent = time.monotonic()
+        status = (await admin.get("/ssm/status")).raise_for_status().json()
+        latency.append(1000 * (time.monotonic() - sent))
+        if name in ("active", "stress") and sent - start >= 6:
+            assert status["availability"] == "Live" and status["open_connections"] == len(flows), status
+
+    async def transfer(flow):
+        reader, writer = flow
+        writer.write(b"x" * 1024)
+        assert await asyncio.wait_for(reader.readexactly(1024), 5) == b"x" * 1024
+
+    for tick in range(seconds):
+        if tabs and tick % 2 == 0:
+            await asyncio.gather(*(poll() for _ in range(tabs)))
+        # Replace 50/s or reconnect all 500 twice in bursts.
+        if name == "churn" or (name == "reconnect" and tick % 10 == 0):
+            for batch in range(1 if name == "churn" else 10):
+                indices = [((tick + batch) * 50 + i) % len(flows) for i in range(50)]
+                for i in indices:
+                    flows[i][1].close()
+                for i, flow in zip(indices, await asyncio.gather(*(connect(i, online) for i in indices))):
+                    flows[i] = flow
+        if flows:
+            await asyncio.gather(*(transfer(flow) for flow in flows[:online]))
+        for index, group in enumerate(groups):
+            peaks[index] = list(map(max, peaks[index], memory(group)))
+        await asyncio.sleep(max(0, start + tick + 1 - time.monotonic()))
+    elapsed = time.monotonic() - start
+    cores = [(cpu(group) - initial) / elapsed / 10000 for group, initial in zip(groups, before)]
+    p95 = sorted(latency)[math.ceil(0.95 * len(latency)) - 1] if latency else None
+    print(name, "server then API [working MiB, charged MiB, swap MiB]", [[round(v, 2) for v in p] for p in peaks],
+          "CPU %", [round(v, 2) for v in cores], "p95 ms", round(p95, 2) if p95 else "-", "seconds", round(elapsed, 1))
+
+
+async def bench(root, gateway, pair, flag, stress):
+    count, online, total, tabs = (200, 50, 2000, 5) if stress else (50, 15, 500, 1)
+    if pair == OLD:
+        tabs = 0
+    print("candidate" if pair == NEW else "baseline", count, online, total, tabs)
+    seed(root, count, gateway)
+    with container(pair[0], root, gateway, True, flag) as (ip, server), \
+            container(pair[1], root, gateway, False, flag) as (api, backend):
+        async with httpx.AsyncClient(base_url=f"http://{api}:8000", auth=("admin", "test")) as admin:
+            client = {"log": {"level": "warn"}, "inbounds": [], "outbounds": [], "route": {"rules": []}}
+            for i in range(online):
+                profile = (await admin.get("/c", params={"j": f"user{i+1}", "k": key(i+1)})).raise_for_status().json()
+                ss, tls = profile["outbounds"][:2]
+                if not i:
+                    tls["server"] = ip
+                    tls["tls"]["insecure"] = True
+                    client["outbounds"].append(tls)
+                tag = f"user{i+1}"
+                ss["tag"] = tag
+                client["outbounds"].append(ss)
+                client["inbounds"].append({"type": "direct", "listen": HOST, "listen_port": 20000 + i,
+                                           "tag": tag, "override_address": "1.1.1.1", "override_port": 18080})
+                client["route"]["rules"].append({"inbound": tag, "outbound": tag})
+            path = root / "client.json"
+            path.write_text(json.dumps(client))
+            groups = [server, backend]
+            with subprocess.Popen(["sing-box", "run", "-c", path]) as proc:  # noqa: ASYNC220
+                flows = []
+                try:
+                    await asyncio.sleep(1)
+                    if not stress:
+                        await sample("idle", groups, admin, flows, online, 0, 10)
+                    for base in range(0, total, 25):
+                        flows.extend(await asyncio.gather(*(connect(base + i, online) for i in range(25))))
+                    await asyncio.sleep(3)
+                    if stress:
+                        await sample("stress", groups, admin, flows, online, tabs)
+                    else:
+                        await sample("churn", groups, admin, flows, online, 0)
+                        await sample("active", groups, admin, flows, online, tabs)
+                        await sample("reconnect", groups, admin, flows, online, tabs)
+                    (await admin.get("/ssm/server/v1/users")).raise_for_status()
+                finally:
+                    for _, writer in flows:
+                        writer.close()
+                    proc.terminate()
+
+
+def main(tmp, gateway, flag):
+    drill(tmp / "drill", gateway, flag)
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
+                    "-keyout", tmp / "key", "-out", tmp / "cert"], check=True, stderr=subprocess.DEVNULL)
+    with subprocess.Popen(["openssl", "s_server", "-accept", f"{gateway}:14443", "-quiet",
+                           "-key", tmp / "key", "-cert", tmp / "cert", "-www"], stderr=subprocess.DEVNULL) as tls:
+        try:
+            async def measure():
+                async with await asyncio.start_server(echo, gateway, 18080, backlog=512):
+                    for stress in (False, True):
+                        for pair in (OLD, NEW):
+                            await bench(Path(tempfile.mkdtemp(dir=tmp)), gateway, pair, flag, stress)
+            asyncio.run(measure())
+        finally:
+            tls.terminate()
+
+
+if __name__ == "__main__":
+    docker("network", "create", "--internal", "phase1")
+    try:
+        bridge = docker("network", "inspect", "phase1", "-f", "{{(index .IPAM.Config 0).Gateway}}")
+        with tempfile.TemporaryDirectory() as directory:
+            main(Path(directory), bridge, "true" if sys.argv[1] == "true" else "")
+    finally:
+        docker("network", "rm", "phase1")
