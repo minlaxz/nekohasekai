@@ -52,6 +52,11 @@ def seed(root, count, gateway):
     server = volume / "server"
     (server / ".ss2022").touch()
     inbound = json.loads((server / "inbounds.json").read_text())
+    inbound["inbounds"][0]["password"] = "AAAAAAAAAAAAAAAAAAAAAA=="
+    client = volume / "client/outbounds.json"
+    config = json.loads(client.read_text())
+    config["outbounds"][0]["password"] = inbound["inbounds"][0]["password"]
+    client.write_text(json.dumps(config))
     inbound["inbounds"][1]["handshake"]["server_port"] = 14443
     (server / "inbounds.json").write_text(json.dumps(inbound))
     (server / "experimental.json").write_text(json.dumps({"experimental": {
