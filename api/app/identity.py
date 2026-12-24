@@ -47,6 +47,13 @@ def disputes(records: dict[str, dict], live: dict[str, dict]) -> set[str]:
 # A fresh random reference prevents an A -> B -> A transition reviving an old form.
 _secret = secrets.token_bytes(32)
 _transient: dict[str, tuple[bytes, str]] = {}
+# NEW can arrive between directory snapshots. Check these authenticated names
+# before admitting a new owner, even when the next full poll hasn't run yet.
+_pending: set[str] = set()
+
+
+def note_connection(name: str) -> None:
+    _pending.add(name)
 
 
 def forget(name: str) -> None:
@@ -63,11 +70,11 @@ def observe(name: str, live: dict | None) -> bool:
     previous = _transient.get(name)
     if not live:
         forget(name)
-    else:
-        fingerprint = hmac.digest(_secret, (live.get("uPSK") or "").encode(), "sha256")
-        if previous and previous[0] == fingerprint:
-            return False
-        _transient[name] = (fingerprint, secrets.token_hex(16))
+        return previous is not None or name in _pending
+    fingerprint = hmac.digest(_secret, (live.get("uPSK") or "").encode(), "sha256")
+    if previous and previous[0] == fingerprint:
+        return False
+    _transient[name] = (fingerprint, secrets.token_hex(16))
     return previous is not None
 
 
@@ -75,10 +82,13 @@ def has_live_identity(info: dict) -> bool:
     return info["identity"] in ("Matched", "SSM-only")
 
 
-def resolve(records: dict[str, dict], live: dict[str, dict], boot: int) -> dict[str, dict]:
+def resolve(records: dict[str, dict], live: dict[str, dict], boot: int,
+            *, imported: Iterable[str] = ()) -> dict[str, dict]:
     """Resolve one SSM snapshot. Only references from the same generation can own an observation."""
     disputed = disputes(records, live)
-    changed = set()
+    # A matching SSM-only import has an existing owner. An unknown name
+    # with a surviving flow needs the same boot marker as a deleted user.
+    changed = _pending - live.keys() - (records.keys() - set(imported))
     for name in _transient.keys() | live.keys():
         if name in records:
             # A matching import changes the reference but keeps the same live user.
@@ -88,6 +98,7 @@ def resolve(records: dict[str, dict], live: dict[str, dict], boot: int) -> dict[
         elif observe(name, live.get(name)):
             changed.add(name)
     changes = store.reconcile_ambiguity(disputed | changed, boot)
+    _pending.clear()
     result = {}
     for name in dict.fromkeys([*live, *records]):
         change = changes.get(name)

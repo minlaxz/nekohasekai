@@ -98,8 +98,9 @@ class NativeService(rpc.StartedServiceServicer):
         context.add_callback(self.connections_closed.set)
         while context.is_active():
             try:
-                batch = self.batches.get(timeout=0.05)
+                batch = self.batches.get_nowait()
             except Empty:
+                time.sleep(0.01)
                 continue
             if batch is None:
                 return
@@ -142,10 +143,12 @@ def native(monkeypatch, tmp_path):
                 peer.frames.put(None)
 
 
-def wait_for_snapshot(browser, availability, *, after=None):
-    deadline = time.monotonic() + 3
+def wait_for_snapshot(browser, availability, *, after=None, users=False):
+    deadline = time.monotonic() + 4
     while True:
-        result = browser.get(STATUS, auth=ADMIN).json()
+        result = browser.get(STATUS, auth=ADMIN).raise_for_status().json()
+        if users:
+            result = result["user_connections"]
         if result["availability"] == availability and (after is None or result["observed_at"] != after):
             return result
         assert time.monotonic() < deadline, result
@@ -394,7 +397,7 @@ def test_repaired_peer_with_silent_stream_no_longer_reports_a_bad_credential(nat
 
 
 @pytest.fixture
-def connections(native, browser, tmp_path, monkeypatch):
+def connections(native, tmp_path, monkeypatch):
     monkeypatch.setenv("SING_BOX_USER_ACTIVITY_ENABLED", "true")
     (tmp_path / "sing-box-api.inbound").write_text('"shadowsocks"')
     return native
@@ -406,13 +409,7 @@ def directory(browser):
 
 
 def wait_for_users(browser, state="Live", *, after=None):
-    deadline = time.monotonic() + 4
-    while True:
-        sample = browser.get(STATUS, auth=ADMIN).raise_for_status().json()["user_connections"]
-        if sample["availability"] == state and (not after or sample["observed_at"] != after):
-            return sample
-        assert time.monotonic() < deadline, sample
-        time.sleep(0.025)
+    return wait_for_snapshot(browser, state, after=after, users=True)
 
 
 def opened(key, name="alice", inbound="shadowsocks", kind="shadowsocks", closed=0):
@@ -433,7 +430,7 @@ def test_directory_counts_only_open_authenticated_connections(connections, brows
     )
     connections.batches.put(pb.ConnectionEvents(reset=True, events=[
         private, opened("private-flow"), opened("other-case", "Alice"),
-        opened("second", "Alice"), opened("unknown", "ALICE"), opened("closed", closed=123),
+        opened("second", "Alice"), opened("unknown", "ALICE"), opened("closed", closed=123), opened("closed"),
         opened("ignored", inbound="secondary"), opened("wrong-type", kind="mixed"),
     ]))
     first = wait_for_users(browser)
@@ -511,12 +508,20 @@ def test_restart_requires_a_new_reset_and_connection_failure_does_not_hide_statu
     assert wait_for_users(browser)["counts"] == {ref: 0}
 
 
-def test_unowned_connection_cannot_move_to_a_new_record(connections, browser):
-    connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("orphan", "later")]))
-    before = wait_for_users(browser)
-    browser.post("/ssm/create", auth=ADMIN, data={"username": "later"}).raise_for_status()
-    ref = directory(browser)["later"]
-    assert wait_for_users(browser, after=before["observed_at"])["counts"][ref] is None
+def test_unowned_connection_cannot_move_to_a_new_record(connections, user_store, monkeypatch):
+    monkeypatch.setenv("APP_ADMIN_PASSWORD", "secret")
+    monkeypatch.delenv("APP_ADMIN_USER", raising=False)
+    with TestClient(app) as browser:
+        connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("orphan", "later")]))
+        before = wait_for_users(browser)
+        browser.post("/ssm/create", auth=ADMIN, data={"username": "later"}).raise_for_status()
+        ref = directory(browser)["later"]
+        assert wait_for_users(browser, after=before["observed_at"])["counts"][ref] is None
+    # Restart FastAPI while the same proxy and tunnel survive.
+    with TestClient(app) as browser:
+        wait_for_users(browser, "Connecting")
+        connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("orphan", "later")]))
+        assert wait_for_users(browser)["counts"][ref] is None
 
 
 def test_silent_subscription_ends_after_last_viewer(connections, browser, monkeypatch):
@@ -525,3 +530,32 @@ def test_silent_subscription_ends_after_last_viewer(connections, browser, monkey
     wait_for_users(browser)
     assert connections.connections_closed.wait(2)
     assert browser.get(STATUS, auth=ADMIN).json()["user_connections"]["availability"] == "Connecting"
+
+
+@pytest.mark.parametrize("operation", ["create", "import"])
+def test_new_flow_before_creation_is_not_assigned_between_snapshots(connections, browser, operation):
+    connections.batches.put(pb.ConnectionEvents(reset=True))
+    first = wait_for_users(browser)
+    connections.batches.put(pb.ConnectionEvents(events=[opened("survivor", "later")]))
+    time.sleep(0.15)  # deliver the native event inside the two-second observation interval
+    if operation == "create":
+        browser.post("/ssm/create", auth=ADMIN, data={"username": "later"}).raise_for_status()
+    else:
+        csv = "name,password,admin,expires_at,disabled,warp_key,warp_ipv6\n"
+        csv += f"later,{'b' * 20}==,false,,false,,\n"
+        browser.post("/ssm/import", auth=ADMIN, files={"file": ("users.csv", csv)}).raise_for_status()
+    ref = directory(browser)["later"]
+    sample = wait_for_users(browser, after=first["observed_at"])
+    assert sample["counts"][ref] is None
+
+
+def test_dispute_detected_by_directory_immediately_withholds_cached_count(connections, browser, fake_ssm):
+    ref = directory(browser)["alice"]
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("survivor")]))
+    assert wait_for_users(browser)["counts"][ref] == 1
+    fake_ssm.users["alice"]["uPSK"] = "disputed"
+    page = browser.get(auth.OVERVIEW, auth=ADMIN, headers={"Accept": "text/html"}).text
+    assert "Identity mismatch" in page
+    sample = browser.get(STATUS, auth=ADMIN).json()["user_connections"]
+    assert sample["counts"].get(ref) is None
+    assert f'data-connections-for="{ref}"' not in page

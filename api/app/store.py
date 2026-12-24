@@ -132,8 +132,13 @@ def record_fetch(name: str, identity_ref: str, at: str) -> None:
         s.commit()
 
 
+# The single worker can invalidate published counts without a DB read per tab.
+ambiguity_revision = 0
+
+
 def reconcile_ambiguity(disputed: set[str], boot_offset: int) -> dict[str, AmbiguousName]:
     """One marker per disputed or retired name, only for the current sing-box boot."""
+    global ambiguity_revision
     with _session() as s:
         changes = {}
         for row in s.exec(select(AmbiguousName)):
@@ -144,14 +149,18 @@ def reconcile_ambiguity(disputed: set[str], boot_offset: int) -> dict[str, Ambig
                 s.delete(row)
                 continue
             changes[row.name] = row
-        for name in disputed - changes.keys():
+        added = disputed - changes.keys()
+        for name in added:
             changes[name] = AmbiguousName(name=name, boot_offset=boot_offset)
             s.add(changes[name])
         s.commit()
+        if added:
+            ambiguity_revision += 1
         return changes
 
 
 def delete(name: str, *, boot_offset: int | None = None) -> None:
+    global ambiguity_revision
     with _session() as s:
         _delete_baseline(s, name)
         if boot_offset is not None:
@@ -160,6 +169,7 @@ def delete(name: str, *, boot_offset: int | None = None) -> None:
         if u is not None:
             s.delete(u)
         s.commit()
+        ambiguity_revision += 1
 
 
 class AdminSession(SQLModel, table=True):

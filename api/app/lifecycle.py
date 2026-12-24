@@ -507,7 +507,7 @@ async def import_csv(text: str) -> List[str]:
         if errors:
             raise ImportRejected(errors)
         store.add_many(rows)
-        await _reconcile()
+        await _reconcile(imported={r["name"] for r in rows})
     return [r["name"] for r in rows]
 
 
@@ -533,12 +533,12 @@ async def reconcile() -> None:
         await _reconcile()
 
 
-async def _reconcile() -> None:
+async def _reconcile(*, imported: set[str] | None = None) -> None:
     at = now()
     users = {u["name"]: u for u in store.records()}
     boot = usage.confirmed_boot()
     existing = {u["username"]: u for u in await ssm_api.client.list_users()}
-    identities = identity.resolve(users, existing, boot)
+    identities = identity.resolve(users, existing, boot, imported=imported or ())
     added, removed = [], []
     for u in users.values():
         if identities[u["name"]]["identity"] == "Identity mismatch":

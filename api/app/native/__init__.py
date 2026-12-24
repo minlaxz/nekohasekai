@@ -8,6 +8,7 @@ import re
 import stat
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 import grpc.aio
@@ -105,10 +106,15 @@ def _managed_inbound() -> str:
     return tag
 
 
+@dataclass(frozen=True)
+class ConnectionStream:
+    inbound: str
+    frames: AsyncIterator[ConnectionEvents]
+    verify_instance: Callable[[], Awaitable[None]]
+
+
 @asynccontextmanager
-async def connection_stream() -> AsyncIterator[
-    tuple[int, str, AsyncIterator[ConnectionEvents], Callable[[], Awaitable[None]]]
-]:
+async def connection_stream() -> AsyncIterator[ConnectionStream]:
     async with _service() as (client, metadata, started):
         inbound = await asyncio.to_thread(_managed_inbound)
 
@@ -120,6 +126,6 @@ async def connection_stream() -> AsyncIterator[
         request = SubscribeConnectionsRequest(interval=2_000_000_000)
         stream = client.SubscribeConnections(request, metadata=metadata)
         try:
-            yield started, inbound, aiter(stream), verify_instance
+            yield ConnectionStream(inbound, aiter(stream), verify_instance)
         finally:
             stream.cancel()

@@ -126,7 +126,7 @@
           </span>
           <span class="user-stats">
             {% if show_connections %}
-              <span class="cell"><small>Open connections</small><span data-connections-for="{{ user.identity_ref }}">—</span></span>
+              <span class="cell"><small>Open connections</small><span{% if not user.ambiguous %} data-connections-for="{{ user.identity_ref }}"{% endif %}>—</span></span>
             {% endif %}
             <span class="cell"><small>Download</small>{{ user.downlinkBytesHuman or ("—" if user.identity == "Identity mismatch" else "0 B") }}</span>
             <span class="cell"><small>Upload</small>{{ user.uplinkBytesHuman or ("—" if user.identity == "Identity mismatch" else "0 B") }}</span>

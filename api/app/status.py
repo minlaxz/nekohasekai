@@ -54,13 +54,16 @@ class LiveFeed(ABC, Generic[Sample]):
         self._idle: asyncio.TimerHandle | None = None
         self._received = 0.0
 
+    def _connecting(self) -> None:
+        self._snapshot = self._sample("Connecting", self._snapshot.observed_at)
+        self._received = monotonic()
+
     def view(self) -> Sample:
         if (os.getenv("SING_BOX_API_ENABLED") or "true") != "true":
             return self._sample("Disabled")
         loop = asyncio.get_running_loop()
         if self._task is None or self._task.done():
-            self._snapshot = self._sample("Connecting", self._snapshot.observed_at)
-            self._received = monotonic()
+            self._connecting()
             self._task = loop.create_task(self._observe())
         if self._idle:
             self._idle.cancel()
@@ -114,8 +117,7 @@ class LiveStatus(LiveFeed[Snapshot]):
         previous: native.Status | None = None
         async with asyncio.timeout(FRAME_TIMEOUT) as timeout, native.status_stream() as (started_ms, frames):
             # A successful handshake clears any previous fault, even if the first frame stalls.
-            self._received = monotonic()
-            self._snapshot = self._sample("Connecting", self._snapshot.observed_at)
+            self._connecting()
             timeout.reschedule(asyncio.get_running_loop().time() + FRAME_TIMEOUT)
             async for frame in frames:
                 timeout.reschedule(asyncio.get_running_loop().time() + FRAME_TIMEOUT)

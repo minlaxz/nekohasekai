@@ -173,7 +173,21 @@ def check_status(admin, transfer, target):
             check_received(client, upload, "download", "upload")
 
 
-def check_user_connections(root, admin, transfer, target):
+def probe_config(profile, socks, transfer, target):
+    ss, tls = profile["outbounds"][:2]
+    tls["tls"]["insecure"] = True  # local self-signed handshake
+    return {
+        "log": {"level": "warn"},
+        "inbounds": [
+            {"type": "socks", "listen": HOST, "listen_port": socks},
+            {"type": "direct", "network": "tcp", "listen": HOST, "listen_port": transfer,
+             "override_address": "1.1.1.1", "override_port": target},
+        ],
+        "outbounds": [ss, tls],
+    }
+
+
+def check_user_connections(root, admin, transfer, target, ssm):
     # Alice is SSM-only and already has a UDP flow. Bob has a stored record.
     created = admin.post("/ssm/create", data={"username": "bob"}).raise_for_status().json()
     profile = admin.get("/c", params={"j": "bob", "k": created["uPSK"]}).raise_for_status().json()
@@ -193,15 +207,7 @@ def check_user_connections(root, admin, transfer, target):
 
     port, ready = ports(2)
     client = root / "bob.json"
-    ss, tls = profile["outbounds"][:2]
-    tls["tls"]["insecure"] = True
-    client.write_text(json.dumps({
-        "log": {"level": "warn"},
-        "inbounds": [{"type": "socks", "listen": HOST, "listen_port": ready},
-                     {"type": "direct", "network": "tcp", "listen": HOST, "listen_port": port,
-                      "override_address": "1.1.1.1", "override_port": target}],
-        "outbounds": [ss, tls],
-    }))
+    client.write_text(json.dumps(probe_config(profile, ready, port, target)))
     with running(["sing-box", "run", "-c", client], ready), socket.create_server((HOST, target)) as listener:
         listener.settimeout(4)
         expect(1, 0)
@@ -223,7 +229,12 @@ def check_user_connections(root, admin, transfer, target):
             alice.close()
             alice_peer.close()
             expect(1, 1)
-        expect(1, 0)
+            # A conflicting live key must suppress even the surviving transfer.
+            users = f"http://{HOST}:{ssm}/server/v1/users"
+            with httpx.Client(trust_env=False) as live:
+                live.post(users, json={"username": "bob", "uPSK": "b" * 24}).raise_for_status()
+                expect(1, None)
+                live.delete(users + "/bob").raise_for_status()
     admin.post("/ssm/delete", data={"username": "bob"}).raise_for_status()
 
 
@@ -246,8 +257,6 @@ def check_proxy(root, socks, ssm, profile, target, *, native_port, admin):
                                "--socks5-hostname", f"{HOST}:{socks}",
                                f"http://{host}:{port}/server/v1/"], check=False, capture_output=True)
 
-    ss_out, tls_out = profile["outbounds"][:2]
-    tls_out["tls"]["insecure"] = True
     public_port, private_port = ports(2, socket.SOCK_DGRAM)
     transfer, controller = ports(2)
     experimental = profile["experimental"]
@@ -257,19 +266,14 @@ def check_proxy(root, socks, ssm, profile, target, *, native_port, admin):
     clash["external_controller"] = f"{HOST}:{controller}"
     udp = {"type": "direct", "network": "udp", "listen": HOST, "override_port": ssm}
     client = root / "probe.json"
-    client.write_text(json.dumps({
-        "log": {"level": "warn"},
-        "inbounds": [
-            {"type": "socks", "listen": HOST, "listen_port": socks},
-            {"type": "direct", "network": "tcp", "listen": HOST, "listen_port": transfer,
-             "override_address": "1.1.1.1", "override_port": target},
-            dict(udp, listen_port=public_port, override_address="1.1.1.1"),
-            dict(udp, listen_port=private_port, override_address="10.1.2.3"),
-        ],
-        "outbounds": [ss_out, tls_out],
-        "experimental": experimental,
-        "route": {"rules": [{"clash_mode": "Partial", "outbound": ss_out["tag"]}]},
-    }))
+    config = probe_config(profile, socks, transfer, target)
+    config["inbounds"].extend([
+        dict(udp, listen_port=public_port, override_address="1.1.1.1"),
+        dict(udp, listen_port=private_port, override_address="10.1.2.3"),
+    ])
+    config["experimental"] = experimental
+    config["route"] = {"rules": [{"clash_mode": "Partial", "outbound": config["outbounds"][0]["tag"]}]}
+    client.write_text(json.dumps(config))
     with running(["sing-box", "run", "-c", client], socks, cwd=root / "client"):
         with httpx.Client(base_url=f"http://{HOST}:{controller}", trust_env=False) as control:
             assert control.get("/configs").raise_for_status().json()["mode"] == "Partial"
@@ -277,7 +281,7 @@ def check_proxy(root, socks, ssm, profile, target, *, native_port, admin):
         check_udp(public_port, private_port, ssm)
         if admin:
             check_status(admin, transfer, target)
-            check_user_connections(root, admin, transfer, target)
+            check_user_connections(root, admin, transfer, target, ssm)
         for host in ("1.1.1.1", "public.test"):
             assert json.loads(request(host).stdout)["apiVersion"] == "v1"
         for host in (HOST, "0.0.0.0", "172.18.0.2", "10.1.2.3", "192.168.1.2",
