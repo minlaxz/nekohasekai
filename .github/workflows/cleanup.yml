@@ -23,7 +23,6 @@ jobs:
         with:
           # Both services share one package. Never age out a deployed rollback index.
           exclude-tags: "neko,neko-api,neko-dev,neko-api-dev,rollback-*"
-          older-than: 7 days
           validate: true
           keep-n-tagged: 4
           delete-untagged: true

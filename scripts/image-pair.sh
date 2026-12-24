@@ -18,9 +18,8 @@ for ref do
     fi
     repo=${ref%@*}
     index=$(crane manifest "$ref")
-    for arch in amd64 arm64; do
-        child=$(printf '%s\n' "$index" | jq -er --arg arch "$arch" '
-            .manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest')
+    children=$(printf '%s\n' "$index" | jq -er -f "$(dirname "$0")/image-platforms.jq")
+    for child in $children; do
         crane manifest "$repo@$child" >/dev/null
     done
 done

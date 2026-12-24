@@ -17,9 +17,18 @@ done
 docker compose exec -T sing-box-api alembic current
 ```
 
-Choose each GHCR index from the corresponding output. If Docker only knows a platform digest, find the parent index in the build summary or via `crane digest REPOSITORY:BUILD_TAG`. Check the local platform's config digest against the printed image ID with `crane manifest --platform linux/amd64 "$server" | jq -r .config.digest` (substitute arm64 when appropriate). Repeat for the API. If the build cannot be identified, keep the running images and resolve the discrepancy first.
+Choose each GHCR index from the corresponding output. If Docker only knows a platform digest, find the parent index in the build summary or via `crane digest REPOSITORY:BUILD_TAG`. Set `server` and `api` to the full candidate references. Depending on Docker's image store, the printed ID can be the index, platform manifest or image configuration digest. Match **one** of these per service, using the deployed architecture.
 
-On a release workstation logged into GHCR with package write access, set `server` and `api` to the full verified references. Designate the tested rollback pair **before** advancing either tag.
+```sh
+platform=linux/amd64  # or linux/arm64
+for ref in "$server" "$api"; do
+  echo "${ref##*@}"
+  crane digest --platform "$platform" "$ref"
+  crane manifest --platform "$platform" "$ref" | jq -er .config.digest
+done
+```
+
+If there is no match, keep the running images and resolve the discrepancy first. On a release workstation logged into GHCR with package write access, use the verified references. Designate the tested rollback pair **before** advancing either tag.
 
 ```sh
 umask 077
@@ -73,13 +82,13 @@ If both match, skip the downgrade. If the database is ahead, read the intervenin
 
 ```sh
 trial=$(mktemp -d)
-cp -a ./data/. "$trial/"
-docker run --rm -v "$trial:/data" "$newer_api" alembic downgrade "$target"
-docker run --rm -v "$trial:/data" "$api" alembic current
-sqlite3 -readonly "$trial/users.db" 'PRAGMA integrity_check;'
+cp -a ./data "$trial/data"
+docker run --rm -v "$trial/data:/data" "$newer_api" alembic downgrade "$target"
+docker run --rm -v "$trial/data:/data" "$api" alembic current
+sqlite3 -readonly "$trial/data/users.db" 'PRAGMA integrity_check;'
 ```
 
-Verify users, credentials, reset baselines and settings on the copy. A downgrade can discard newer fields, including Last activity timestamps once present. Going from `0006` to `0005` drops Mesh host aliases. If acceptable, run the tested downgrade against `"$PWD/data:/data"` in place of `"$trial:/data"` and verify again. Never use `alembic stamp` to bypass missing migrations.
+Keep the private parent directory intact. Verify users, credentials, reset baselines and settings on the copy, then remove the trial directory and its contents. A downgrade can discard newer fields, including Last activity timestamps once present. Going from `0006` to `0005` drops Mesh host aliases. If acceptable, run the tested downgrade against `"$PWD/data:/data"` in place of `"$trial/data:/data"` and verify again. Never use `alembic stamp` to bypass missing migrations.
 
 If a downgrade is unsafe, stay on the newer image or restore the matched pre-upgrade snapshot. Restoring loses changes since the snapshot, including revocations and traffic. With both services stopped, move the current data directory aside and copy back the saved directory with `cp -a`. Restore the matching configuration archive into the existing volume after moving its current contents, including hidden files, to safe storage. Avoid mixing newer files or journals with the backup. Recheck access decisions before admitting clients.
 
@@ -117,7 +126,7 @@ Keep using the selected override for future Compose commands until intentionally
 
 ## Disposable drill
 
-Run `sh scripts/image-pair.test.sh` with crane and jq. It creates a loopback registry, retains a pair, moves the server tag independently, then moves the API tag and resolves the original digests and both architectures again.
+Run `sh scripts/image-pair.test.sh` with crane and jq. It creates a loopback registry, retains a pair, moves the server tag independently, then moves the API tag and resolves the original digests and both architectures again. It also deletes a platform manifest and checks that verification fails.
 
 For the data drill on 2026-12-24, the following GHCR indexes were resolved for both Linux platforms. They identify the test inputs. Operators designate their own retained pair.
 
@@ -126,8 +135,10 @@ For the data drill on 2026-12-24, the following GHCR indexes were resolved for b
 | sing-box | `508ba4b4754a521fa8669260115a15dba074e68dc544f643fe70bda86e9c8988` | `cc99dd0653bcbe6634f647b39b53a94a4d4e6dd0558d3e6494d8cdf7753c67af` |
 | FastAPI | `74d9d38a58b939929969fc18dc1c3452d19831d6142a3a4abf0cf4ce5c861dfc` | `f7bd1e944b86ea4f8edeb52d08689a85f1a35120839c2e2dcea68d5d35b5fd73` |
 
+The drill copied all four indexes by digest to a loopback registry with `crane copy`. It retained the release pair with `--retain`, moved each local release tag to its development image in turn and checked that both rollback tags still resolved to the original digests. The recovered override matched the saved file byte for byte. The rollback used fresh exports of those retained digests. No public tags were changed for the drill.
+
 The host lacked a Docker daemon. The drill used `crane export --platform linux/amd64` and ran the images' entrypoints, sing-box binaries (1.14.10 and 1.14.11), Python runtimes, Alembic and FastAPI directly with loopback listeners and disposable directories. Compose resolved the override separately.
 
 1. Start the release pair with a stored user, Mesh and WARP settings and an SSM-only user. Seed raw upload/download of 700/1100 bytes and a 100/300 reset baseline for the stored user, 50/80 for the other. Save SQLite with its backup API and copy the stopped volume.
-2. Upgrade sing-box, upgrade FastAPI, revert sing-box, then revert FastAPI. Reuse the same directories. All five boots returned 600/800 and 50/80 through the authenticated admin endpoint. Raw SSM users and counters, credentials, SQLite rows, server files and client outbounds matched. The boot log grew by one record per start. Clash listened and server multiplexing was enabled on the legacy configuration.
+2. Upgrade sing-box, upgrade FastAPI, revert sing-box, then revert FastAPI. Repeat in reverse order, starting FastAPI first. Reuse the same directories. SSM answered before FastAPI started in the first sequence. The API served the sign-in form before sing-box started in the second. All nine boots returned 600/800 and 50/80 through the authenticated admin endpoint. Raw SSM users and counters, credentials, SQLite rows, server files and client outbounds matched. The boot log grew by one record per start. Clash listened and server multiplexing was enabled on the legacy configuration.
 3. Both API images used revision `0006`. Separately downgrade the disposable database to `0005` with the development API. Credentials and reset baselines survived, aliases were removed. Restore the matched backups and restart the release pair. The original rows, aliases and counters returned and SQLite integrity passed.

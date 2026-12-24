@@ -7,7 +7,9 @@ on:
       - master
       - dev
     paths:
+      - ".github/workflows/build-image.yml"
       - ".github/scripts/record-image.sh"
+      - "scripts/image-platforms.jq"
       - ".github/workflows/neko-api.yml"
       - "api/**/*.py"
       - "api/**/*.html"
@@ -16,55 +18,14 @@ on:
       - "api/alembic.ini"
       - "api/migrations/**"
 
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
-  # dev branch builds neko-api-dev; master keeps neko-api
-  TAG: neko-api${{ github.ref_name == 'dev' && '-dev' || '' }}
-  # A rerun can resolve different base images even for the same commit.
-  BUILD: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-
 jobs:
   Build:
-    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-      id-token: write
-
-    steps:
-      - uses: actions/checkout@v5
-      - uses: docker/setup-qemu-action@v3.0.0
-      - uses: docker/setup-buildx-action@v3.0.0
-
-      - uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # ghcr doesn't support ipv6 yet.
-      - uses: docker/login-action@v3
-        with:
-          username: ${{ github.actor }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - id: build
-        uses: docker/build-push-action@v6
-        with:
-          push: true
-          platforms: linux/amd64, linux/arm64
-          context: ./api
-          file: ./api/Dockerfile
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          tags: |
-            ${{ env.IMAGE_NAME }}:${{ env.TAG }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.TAG }}
-            ${{ env.IMAGE_NAME }}:${{ env.TAG }}-${{ env.BUILD }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.TAG }}-${{ env.BUILD }}
-
-      - name: Record the multi-platform image
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: bash .github/scripts/record-image.sh
+    uses: ./.github/workflows/build-image.yml
+    with:
+      tag: neko-api
+      context: ./api
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

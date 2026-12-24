@@ -46,4 +46,12 @@ if sh image-pair.sh "$repo:neko" "$repo:neko-api" >"$tmp/invalid.yaml" 2>/dev/nu
     exit 1
 fi
 [ ! -s "$tmp/invalid.yaml" ]
+# An index can survive while cleanup has broken one architecture.
+arm=$(crane digest --platform linux/arm64 "$repo@$server")
+crane delete "$repo@$arm"
+if sh image-pair.sh "$repo@$server" "$repo@$api" >"$tmp/broken.yaml" 2>/dev/null; then
+    echo "accepted an index with a missing arm64 manifest" >&2
+    exit 1
+fi
+[ ! -s "$tmp/broken.yaml" ]
 echo "image-pair.test: ok"
