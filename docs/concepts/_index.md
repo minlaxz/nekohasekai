@@ -18,5 +18,6 @@ Built over time. Add a line when a new file lands.
 11. [4via6](4via6.md) — how to reach two devices with the same IPv4 address on different networks, decode a site ID, and choose an optional IPv4 alias.
 12. [ipv4-host-alias](ipv4-host-alias.md) — how sing-box uses a private DNS lookup and five route rules to take an IPv4 connection to the right site.
 13. [bridge-outbound](bridge-outbound.md) — how sing-box can forward IP packets and let an app and a printer handle one TCP connection end to end.
+14. [sing-box-api](sing-box-api.md) — how to watch live connections and why closing a connection differs from removing a Shadowsocks user.
 
 For a worked example using these Mesh concepts, follow the [Mesh routing walkthrough](../mesh-routing.md).
