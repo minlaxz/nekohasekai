@@ -49,7 +49,8 @@ def test_status_requires_admin_and_same_origin_even_for_allowed_cors_origins(bro
     assert automation.json() == {
         "availability": "Disabled", "observed_at": None, "open_connections": None,
         "memory_bytes": None, "uptime_seconds": None,
-        "user_connections": {"availability": "Disabled", "observed_at": None, "counts": {}},
+        "user_connections": {"availability": "Disabled", "observed_at": None, "counts": {}, "rates": {},
+                             "last_activity": {}, "traffic_after_revocation": []},
         "upload_bytes_per_second": None, "download_bytes_per_second": None,
     }
 
@@ -167,7 +168,8 @@ def test_tabs_share_one_observation_independent_of_accounting(native, browser, f
     assert first == {
         "availability": "Live", "observed_at": first["observed_at"], "open_connections": 7,
         "upload_bytes_per_second": None, "download_bytes_per_second": None,
-        "user_connections": {"availability": "Disabled", "observed_at": None, "counts": {}},
+        "user_connections": {"availability": "Disabled", "observed_at": None, "counts": {}, "rates": {},
+                             "last_activity": {}, "traffic_after_revocation": []},
         "memory_bytes": 12345678, "uptime_seconds": int(observed.timestamp() - native.started / 1000),
     }
     assert browser.get(STATUS, auth=ADMIN).json() == first
@@ -417,6 +419,70 @@ def opened(key, name="alice", inbound="shadowsocks", kind="shadowsocks", closed=
         id=key, inbound=inbound, inboundType=kind, user=name, closedAt=closed))
 
 
+def test_directory_estimates_each_users_speed_from_new_bytes(connections, browser, fake_ssm):
+    fake_ssm.users["guest"] = {"username": "guest", "uPSK": "b" * 24}
+    refs = directory(browser)
+    alice, guest = refs["alice"], refs["guest"]
+    existing = opened("existing")
+    existing.connection.uplinkTotal = 1000
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[existing, opened("history", closed=1)]))
+    first = wait_for_users(browser)
+    assert first["rates"] == {alice: None, guest: None}
+
+    upload = pb.ConnectionEvent(id="existing", type=pb.CONNECTION_EVENT_UPDATE, uplinkDelta=800)
+    close = pb.ConnectionEvent(id="existing", type=pb.CONNECTION_EVENT_CLOSED)
+    close.connection.uplinkTotal = 2000
+    close.connection.downlinkTotal = 400
+    guest_close = pb.ConnectionEvent(id="quick", type=pb.CONNECTION_EVENT_CLOSED, downlinkDelta=1000)
+    connections.batches.put(pb.ConnectionEvents(events=[upload, upload]))
+    connections.batches.put(pb.ConnectionEvents(events=[opened("quick", "guest"), guest_close, guest_close, close]))
+    second = wait_for_users(browser, after=first["observed_at"])
+    assert second["counts"] == {alice: 0, guest: 0}
+    assert second["rates"][alice]["upload_bytes_per_second"] == pytest.approx(500, rel=0.15)
+    assert second["rates"][alice]["download_bytes_per_second"] == pytest.approx(200, rel=0.15)
+    assert second["rates"][guest]["upload_bytes_per_second"] == 0
+    assert second["rates"][guest]["download_bytes_per_second"] == pytest.approx(500, rel=0.15)
+
+    quiet = wait_for_users(browser, after=second["observed_at"])
+    assert quiet["rates"][alice] == quiet["rates"][guest] == {
+        "upload_bytes_per_second": 0, "download_bytes_per_second": 0,
+    }
+
+
+@pytest.mark.parametrize("revoke", ["disable", "expiry"])
+def test_surviving_bytes_update_activity_and_warn_only_after_revocation(
+        connections, browser, fake_ssm, user_store, revoke):
+    browser.post("/ssm/create", auth=ADMIN, data={"username": "bob"}).raise_for_status()
+    fake_ssm.stats_rows = [{"username": "bob", "uplinkBytes": 250, "downlinkBytes": 70}]
+    ref = directory(browser)["bob"]
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("survivor", "bob")]))
+    first = wait_for_users(browser)
+    assert ref not in first["last_activity"]
+    update = pb.ConnectionEvent(id="survivor", type=pb.CONNECTION_EVENT_UPDATE, uplinkDelta=1000)
+    connections.batches.put(pb.ConnectionEvents(events=[update]))
+    active = wait_for_users(browser, after=first["observed_at"])
+    original = active["last_activity"][ref]
+    assert active["traffic_after_revocation"] == []
+    assert user_store.get("bob")["last_activity"] is None  # scheduled persistence, not one write per sample
+    rows = browser.get(auth.OVERVIEW, auth=ADMIN).raise_for_status().json()["users"]
+    bob = next(row for row in rows if row["username"] == "bob")
+    assert bob["last_activity"] == original and bob["uplinkBytes"] == 250
+
+    browser.post(f"/ssm/{revoke}", auth=ADMIN, data={
+        "username": "bob", "expires_at": "2000-01-01T00:00:00Z",
+    }).raise_for_status()
+    assert "bob" not in fake_ssm.users
+    idle = wait_for_users(browser, after=active["observed_at"])
+    assert idle["counts"][ref] == 1 and idle["last_activity"][ref] == original
+    assert idle["traffic_after_revocation"] == []
+
+    connections.batches.put(pb.ConnectionEvents(events=[update]))
+    surviving = wait_for_users(browser, after=idle["observed_at"])
+    assert surviving["rates"][ref]["upload_bytes_per_second"] > 0
+    assert surviving["last_activity"][ref] > original
+    assert surviving["traffic_after_revocation"] == [ref]
+
+
 def test_directory_counts_only_open_authenticated_connections(connections, browser, fake_ssm, caplog):
     fake_ssm.users["Alice"] = {"username": "Alice", "uPSK": "b" * 24}
     refs = directory(browser)
@@ -435,7 +501,9 @@ def test_directory_counts_only_open_authenticated_connections(connections, brows
     ]))
     first = wait_for_users(browser)
     assert first == {"availability": "Live", "observed_at": first["observed_at"],
-                     "counts": {refs["alice"]: 1, refs["Alice"]: 2}}
+                     "counts": {refs["alice"]: 1, refs["Alice"]: 2},
+                     "rates": {refs["alice"]: None, refs["Alice"]: None},
+                     "last_activity": {}, "traffic_after_revocation": []}
     assert first["observed_at"]
     response = browser.get(STATUS, auth=ADMIN).text
     for value in ("private-flow", "192.0.2.", "private.test", "/bin/test", "b" * 24):
@@ -486,6 +554,8 @@ def test_connections_survive_revocation_but_never_follow_a_reused_name(
     second = wait_for_users(browser, after=first["observed_at"])
     assert second["counts"][refs["disabled"]] == 1
     assert second["counts"][refs["reused"]] is None and old["reused"] not in second["counts"]
+    assert second["rates"][refs["reused"]] is None and old["reused"] not in second["rates"]
+    assert refs["reused"] not in second["last_activity"] and old["reused"] not in second["last_activity"]
     fake_ssm.down = True
     assert wait_for_users(browser, "Unavailable")["counts"] == {}
 
@@ -497,15 +567,20 @@ def test_restart_requires_a_new_reset_and_connection_failure_does_not_hide_statu
     live = wait_for_users(browser)
     connections.started += 5000
     lost = wait_for_users(browser, "Unavailable")
-    assert lost["counts"] == {} and lost["observed_at"] == live["observed_at"]
+    assert lost["counts"] == lost["rates"] == {} and lost["observed_at"] == live["observed_at"]
     assert wait_for_snapshot(browser, "Live")["memory_bytes"] == 3456
     assert connections.connections_closed.wait(1)
     wait_for_users(browser, "Connecting")
     connections.batches.put(pb.ConnectionEvents(events=[opened("partial")]))
     assert wait_for_users(browser, "Unavailable")["counts"] == {}
     wait_for_users(browser, "Connecting")
-    connections.batches.put(pb.ConnectionEvents(reset=True))
-    assert wait_for_users(browser)["counts"] == {ref: 0}
+    history = opened("old", closed=1)
+    history.connection.uplinkTotal = 2 ** 20
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[history]))
+    recovered = wait_for_users(browser)
+    assert recovered["counts"] == {ref: 0} and recovered["rates"] == {ref: None}
+    quiet = wait_for_users(browser, after=recovered["observed_at"])
+    assert quiet["rates"][ref]["upload_bytes_per_second"] == 0 and quiet["last_activity"] == {}
 
 
 def test_unowned_connection_cannot_move_to_a_new_record(connections, user_store, monkeypatch):

@@ -81,13 +81,13 @@
       <div class="eyebrow">Directory</div><h2>Managed users</h2>
       {% if show_connections %}
         <div class="row user-observation">
-          Open connections
+          User observations
           <span class="pill disabled" role="status"><i class="dot"></i><span id="users-availability">Connecting</span></span>
           <time id="users-observed-at" title="Last verified in local time"></time>
         </div>
-        <small>Connections can be idle. A dash means the count is unavailable or ownership is uncertain.</small>
+        <small>Connections can be idle. A dash means the observation is unavailable or ownership is uncertain.</small>
       {% endif %}
-      {% if show_activity %}<small class="activity-note">Last activity is approximate. Background proxy traffic counts. Traffic that bypasses the VPS is invisible.</small>{% endif %}
+      {% if show_activity %}<small class="activity-note">Current speed and Last activity are approximate. Automatic checks count. Short flows can be missed. Traffic that bypasses the VPS is invisible.</small>{% endif %}
     </div>
     <div class="toolbar">
       <a class="button" href="/ssm/form#renew">Renew user</a>
@@ -107,7 +107,7 @@
   </details>
   {% if users %}
     <div class="user-grid col-labels" aria-hidden="true"><span>User</span><span>Access</span>
-      {% if show_connections %}<span>Open connections</span>{% endif %}
+      {% if show_connections %}<span>Open connections</span><span>Current speed</span>{% endif %}
       <span>Download</span><span>Upload</span><span>Last fetch</span>
       {% if show_activity %}<span>Last activity</span>{% endif %}</div>
     {% for user in users %}
@@ -125,17 +125,28 @@
             {% for state, enabled in [('Active', not user.disabled and not user.expired), ('Expired', user.expired), ('Disabled', user.disabled)] if enabled %}
               <span class="pill {{ state|lower }}"><i class="dot"></i>{{ state }}</span>
             {% endfor %}
+            {% if show_connections and not user.ambiguous %}
+              <span class="pill disabled" data-revocation-for="{{ user.identity_ref }}" hidden>Traffic after revocation</span>
+            {% endif %}
           </span>
           <span class="user-stats">
             {% if show_connections %}
               <span class="cell"><small>Open connections</small><span{% if not user.ambiguous %} data-connections-for="{{ user.identity_ref }}"{% endif %}>—</span></span>
+              <span class="cell"><small>Current speed</small>
+                <span class="user-speed"{% if not user.ambiguous %} data-speed-for="{{ user.identity_ref }}"{% endif %}>
+                  <span><span role="img" aria-label="Upload" title="Upload">↑</span> <span data-upload-rate>—</span></span>
+                  <span><span role="img" aria-label="Download" title="Download">↓</span> <span data-download-rate>—</span></span>
+                </span>
+              </span>
             {% endif %}
             <span class="cell"><small>Download</small>{{ user.downlinkBytesHuman or ("—" if user.identity == "Identity mismatch" else "0 B") }}</span>
             <span class="cell"><small>Upload</small>{{ user.uplinkBytesHuman or ("—" if user.identity == "Identity mismatch" else "0 B") }}</span>
             <span class="cell" title="{{ user.last_fetch or '' }}"><small>Last fetch</small>{{ user.last_fetch|ago }}</span>
             {% if show_activity %}
               <span class="cell" title="{{ user.last_activity or 'No observed traffic' }}"><small>Last activity</small>
-                {% if user.last_activity %}<time datetime="{{ user.last_activity }}">{{ user.last_activity|ago }}</time>{% else %}—{% endif %}
+                <span{% if user.identity != "Identity mismatch" and not (user.ambiguous and user.identity == "SSM-only") %} data-activity-for="{{ user.identity_ref }}"{% endif %}>
+                  {% if user.last_activity %}<time datetime="{{ user.last_activity }}">{{ user.last_activity|ago }}</time>{% else %}<time>—</time>{% endif %}
+                </span>
               </span>
             {% endif %}
           </span>

@@ -28,8 +28,17 @@ class Observation:
 
 
 @dataclass(frozen=True)
+class UserRate:
+    upload_bytes_per_second: float
+    download_bytes_per_second: float
+
+
+@dataclass(frozen=True)
 class UserConnections(Observation):
     counts: dict[str, int | None] = field(default_factory=dict)
+    rates: dict[str, UserRate | None] = field(default_factory=dict)
+    last_activity: dict[str, str] = field(default_factory=dict)
+    traffic_after_revocation: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

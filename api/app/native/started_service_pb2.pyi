@@ -90,15 +90,19 @@ class ConnectionEvents(_message.Message):
     def __init__(self, events: _Optional[_Iterable[_Union[ConnectionEvent, _Mapping]]] = ..., reset: bool = ...) -> None: ...
 
 class Connection(_message.Message):
-    __slots__ = ("id", "inbound", "inboundType", "user", "closedAt")
+    __slots__ = ("id", "inbound", "inboundType", "user", "closedAt", "uplinkTotal", "downlinkTotal")
     ID_FIELD_NUMBER: _ClassVar[int]
     INBOUND_FIELD_NUMBER: _ClassVar[int]
     INBOUNDTYPE_FIELD_NUMBER: _ClassVar[int]
     USER_FIELD_NUMBER: _ClassVar[int]
     CLOSEDAT_FIELD_NUMBER: _ClassVar[int]
+    UPLINKTOTAL_FIELD_NUMBER: _ClassVar[int]
+    DOWNLINKTOTAL_FIELD_NUMBER: _ClassVar[int]
     id: str
     inbound: str
     inboundType: str
     user: str
     closedAt: int
-    def __init__(self, id: _Optional[str] = ..., inbound: _Optional[str] = ..., inboundType: _Optional[str] = ..., user: _Optional[str] = ..., closedAt: _Optional[int] = ...) -> None: ...
+    uplinkTotal: int
+    downlinkTotal: int
+    def __init__(self, id: _Optional[str] = ..., inbound: _Optional[str] = ..., inboundType: _Optional[str] = ..., user: _Optional[str] = ..., closedAt: _Optional[int] = ..., uplinkTotal: _Optional[int] = ..., downlinkTotal: _Optional[int] = ...) -> None: ...

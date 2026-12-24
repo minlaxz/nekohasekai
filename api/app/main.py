@@ -120,7 +120,7 @@ async def lifespan(app: FastAPI):
     scheduler.start()  # type: ignore
 
     app.state.status = LiveStatus()
-    app.state.connections = LiveConnections()
+    app.state.connections = LiveConnections(observer)
     try:
         yield
     finally:

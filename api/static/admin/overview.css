@@ -36,8 +36,9 @@
 .user-observation { flex-wrap: wrap; margin-top: 8px; font-size: 13px; }
 .user-observation time, .user-observation + small, .activity-note { color: var(--muted); font-size: 12px; }
 .activity-note { display: block; }
-.directory:has(.user-observation), .directory:has(.activity-note) { --stats-columns: 5; }
-.directory:has(.user-observation):has(.activity-note) { --stats-columns: 6; }
+.directory:has(.activity-note) { --stats-columns: 5; }
+.directory:has(.user-observation) { --stats-columns: 6; }
+.directory:has(.user-observation):has(.activity-note) { --stats-columns: 7; }
 .user-grid { display: grid; grid-template-columns: minmax(100px,1.5fr) repeat(var(--stats-columns, 4),minmax(0,1fr)) 32px 14px; align-items: center; gap: 10px; padding: 12px var(--pad); }
 .user-stats { display: contents; }
 .col-labels { background: var(--paper); color: var(--muted); font: 10px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
@@ -56,8 +57,10 @@
 .avatar { width: 31px; height: 31px; border-radius: 8px; display: grid; place-items: center; flex: none; font: 12px var(--mono); }
 .tone-0 { background: #dfe7cd; } .tone-1 { background: #f5dbc9; } .tone-2 { background: #e0e1f1; } .tone-3 { background: #d8e5e9; }
 .statuses { display: flex; flex-wrap: wrap; gap: 4px; }
+.statuses .pill[hidden] { display: none; }
 .pill.admin { --swatch: var(--focus); color: var(--focus); font-weight: 600; }
 .cell small { display: none; }
+.user-speed { display: grid; font-size: 12px; font-variant-numeric: tabular-nums; }
 .chevron { font-size: 23px; text-align: center; }
 .user[open] .chevron { transform: rotate(90deg); }
 .mesh-summary { grid-column: 1/-1; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }

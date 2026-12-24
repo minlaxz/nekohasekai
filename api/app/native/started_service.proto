@@ -64,11 +64,13 @@ message ConnectionEvents {
   bool reset = 2;
 }
 
-// Only the fields required to identify an open managed flow.
+// Only the fields required to identify a managed flow and compare byte counts.
 message Connection {
   string id = 1;
   string inbound = 2;
   string inboundType = 3;
   string user = 10;
   int64 closedAt = 13;
+  int64 uplinkTotal = 16;
+  int64 downlinkTotal = 17;
 }

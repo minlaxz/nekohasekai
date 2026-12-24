@@ -203,7 +203,11 @@ async def instance_status(request: Request, response: Response) -> Snapshot:
     else:
         require_same_origin(request)
     response.headers["Cache-Control"] = "no-store"
-    return replace(request.app.state.status.view(), user_connections=request.app.state.connections.view())
+    users = request.app.state.connections.view()
+    activity: LastActivity | None = request.app.state.activity
+    if activity:
+        users = replace(users, last_activity=activity.snapshot())
+    return replace(request.app.state.status.view(), user_connections=users)
 
 
 @router.post("/reset-usage", summary="Reset one live Managed user's upload and download usage")

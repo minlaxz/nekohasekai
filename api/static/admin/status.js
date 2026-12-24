@@ -5,6 +5,12 @@
   const usersAvailability = field("users-availability");
   const usersObserved = field("users-observed-at");
   const cells = document.querySelectorAll("[data-connections-for]");
+  const speeds = Array.from(document.querySelectorAll("[data-speed-for]"), cell => ({
+    ref: cell.dataset.speedFor, upload: cell.querySelector("[data-upload-rate]"),
+    download: cell.querySelector("[data-download-rate]")
+  }));
+  const activities = document.querySelectorAll("[data-activity-for] time");
+  const revocations = document.querySelectorAll("[data-revocation-for]");
   const pause = field("pause-status");
   const interval = 2000;
   const windowMs = 60000;
@@ -86,19 +92,44 @@
     }
   }
 
+  function ago(seconds) {
+    for (const [unit, size] of [["d", 86400], ["h", 3600], ["m", 60]]) {
+      if (seconds >= size) return Math.floor(seconds / size) + unit + " ago";
+    }
+    return "just now";
+  }
+
+  function renderUsers(users) {
+    const live = users.availability === "Live";
+    setState(usersAvailability, users.availability);
+    setTime(usersObserved, users.observed_at);
+    for (const cell of cells) {
+      const count = live ? users.counts?.[cell.dataset.connectionsFor] : null;
+      cell.textContent = count?.toLocaleString() ?? "—";
+    }
+    for (const {ref, upload, download} of speeds) {
+      const current = live ? users.rates?.[ref] : null;
+      upload.textContent = rate(current?.upload_bytes_per_second);
+      download.textContent = rate(current?.download_bytes_per_second);
+    }
+    const revoked = new Set(live ? users.traffic_after_revocation : []);
+    for (const warning of revocations) warning.hidden = !revoked.has(warning.dataset.revocationFor);
+    for (const element of activities) {
+      const cell = element.parentElement;
+      const latest = users.last_activity?.[cell.dataset.activityFor];
+      if (latest && (!element.dateTime || Date.parse(latest) >= Date.parse(element.dateTime))) {
+        element.dateTime = latest;
+        cell.parentElement.title = latest;
+      }
+      if (element.dateTime) element.textContent = ago((Date.now() - Date.parse(element.dateTime)) / 1000);
+    }
+  }
+
   function render(sample) {
     const {availability: state, observed_at, open_connections, memory_bytes, uptime_seconds, user_connections} = sample;
     setState(availability, state);
     setTime(observed, observed_at);
-    if (usersAvailability) {
-      const users = user_connections ?? {availability: stopped ? state : "Unavailable"};
-      setState(usersAvailability, users.availability);
-      setTime(usersObserved, users.observed_at);
-      for (const cell of cells) {
-        const count = users.availability === "Live" ? users.counts[cell.dataset.connectionsFor] : null;
-        cell.textContent = count?.toLocaleString() ?? "—";
-      }
-    }
+    if (usersAvailability) renderUsers(user_connections ?? {availability: stopped ? state : "Unavailable"});
     field("connections").textContent = open_connections?.toLocaleString() ?? "—";
     field("memory").textContent = memory_bytes ? formatBytes(memory_bytes) : "—";
     field("uptime").textContent = uptime_seconds == null ? "—" : uptime(uptime_seconds);
@@ -128,7 +159,7 @@
       if (!response.ok) throw new Error();
       const sample = await response.json();
       if (signal.aborted) return;
-      stopped = sample.availability === "Disabled";
+      stopped = sample.availability === "Disabled" && !activities.length;
       render(sample);
       // A valid snapshot reports native health. Only failed HTTP reads back off.
       backoff = 0;

@@ -116,6 +116,20 @@ def is_out(entry: Dict[str, Any], at: datetime) -> bool:
     return bool(entry.get("disabled")) or is_expired(entry, at)
 
 
+_revoked_since: dict[str, tuple[str, datetime]] = {}
+
+
+def revocation_started(entry: dict, at: datetime) -> datetime | None:
+    """When the current revocation took effect, for classifying live observations."""
+    if not is_out(entry, at):
+        return None
+    change = _revoked_since.get(entry["name"])
+    if change and change[0] == entry["identity_ref"]:
+        return change[1]
+    # Records already disabled at startup predate every observation in this worker.
+    return datetime.min.replace(tzinfo=timezone.utc) if entry["disabled"] else _expiry_of(entry)
+
+
 # --- Create and delete -----------------------------------------------------------
 
 
@@ -266,6 +280,7 @@ async def delete(username: str, ref: str | None = None) -> None:
             raise UserNotFound(username)
         store.delete(username, boot_offset=usage.confirmed_boot())
         identity.forget(username)
+        _revoked_since.pop(username, None)
 
 
 # --- Renewal, Expiry, disable and enable -----------------------------------------
@@ -307,13 +322,24 @@ async def _set_access(previous: Dict[str, Any], at: datetime, **fields: Any) -> 
         # Keep the access decision for the next sweep. Restoration must first
         # retire any old live counters, as in the normal renewal path.
         if not restoring:
-            _update(username, **fields)
+            _save_access(previous, fields)
         raise
     if live and restoring:
         # The last sweep may not yet have removed the expired or disabled identity.
         await _remove_live(username)
-    entry = _update(username, **fields)
+    entry = _save_access(previous, fields)
     await _reconcile()
+    return entry
+
+
+def _save_access(previous: dict, fields: dict) -> dict:
+    name = previous["name"]
+    entry = _update(name, **fields)
+    at = now()
+    if is_out(entry, at):
+        _revoked_since[name] = (entry["identity_ref"], revocation_started(previous, at) or at)
+    else:
+        _revoked_since.pop(name, None)
     return entry
 
 

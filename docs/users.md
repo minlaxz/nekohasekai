@@ -20,7 +20,9 @@ Expand a user and choose **Make admin** or **Remove admin**. The **Admin** badge
 
 ## Last activity
 
-With `SING_BOX_USER_ACTIVITY_ENABLED=true`, the directory shows the approximate time FastAPI last observed an increase in a user's proxy upload or download bytes. FastAPI compares raw SSM counters every minute, even with the dashboard closed. Background connectivity checks count. Last fetch records profile delivery separately. An idle connection or a Usage reset alone leaves Last activity unchanged. Traffic that bypasses the VPS is invisible.
+With `SING_BOX_USER_ACTIVITY_ENABLED=true`, the directory shows the approximate time FastAPI last observed an increase in a user's proxy upload or download bytes. It uses live observations while the dashboard is open and compares raw SSM counters every minute even when the dashboard is closed. Background connectivity checks count. Last fetch records profile delivery separately. An idle connection or a Usage reset alone leaves Last activity unchanged. Traffic that bypasses the VPS is invisible.
+
+**Current speed** shows estimated upload and download per second in the same row. A dash means a trustworthy speed is unavailable. The stream can miss short flows. **Traffic after revocation** appears when the current subscription has observed new bytes from a reliably attributed disabled or expired user.
 
 A missed observation, counter decrease, sing-box restart or account change starts a fresh comparison. FastAPI uses the Init boot log to confirm that counters belong to the same sing-box instance. One UTC timestamp per User record is saved in SQLite in a batch roughly once a minute. A crash can lose the latest unflushed minute. Renewal, disable, enable and Usage resets preserve the timestamp. Deletion removes it. SSM-only activity lasts in memory until the identity disappears or FastAPI restarts.
 

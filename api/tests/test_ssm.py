@@ -409,7 +409,11 @@ def test_background_activity_appears_on_dashboard_and_survives_worker_restart(me
         counters["downlinkBytes"] += 1
         clock.tick(browser)
         observed = clock.at.isoformat()
-        assert activity_row(browser)["last_activity"] == observed
+        row = activity_row(browser)
+        assert row["last_activity"] == observed
+        status = browser.get("/ssm/status", headers=ADMIN).raise_for_status().json()["user_connections"]
+        assert status["availability"] == "Disabled"
+        assert status["last_activity"] == {row["identity_ref"]: observed}
         page = browser.get("/ssm/server/v1/users", headers=HTML)
         assert f'<time datetime="{observed}">just now</time>' in page.text
         assert "Last activity" in page.text and "Last fetch" in page.text

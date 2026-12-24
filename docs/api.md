@@ -232,7 +232,7 @@ A row with both `admin=true` and `disabled=true` rejects the entire import. For 
 `GET /ssm/status` returns the latest instance sample with `Cache-Control: no-store`. Browser reads require the dashboard origin even if `APP_CORS_ORIGINS` lists other origins. HTTP Basic clients can omit the browser origin.
 
 ```json
-{"availability":"Live","observed_at":"2026-12-24T12:01:02Z","open_connections":7,"memory_bytes":52428800,"uptime_seconds":75,"upload_bytes_per_second":512.0,"download_bytes_per_second":2048.0,"user_connections":{"availability":"Disabled","observed_at":null,"counts":{}}}
+{"availability":"Live","observed_at":"2026-12-24T12:01:02Z","open_connections":7,"memory_bytes":52428800,"uptime_seconds":75,"upload_bytes_per_second":512.0,"download_bytes_per_second":2048.0,"user_connections":{"availability":"Disabled","observed_at":null,"counts":{},"rates":{},"last_activity":{},"traffic_after_revocation":[]}}
 ```
 
 Open connections counts tracked inbound connections, including packet flows. Memory is the Linux process RSS. Uptime starts when sing-box attaches the service. Missing readings are `null`. The UTC timestamp identifies the last successful observation and stays `null` until the first sample.
@@ -260,14 +260,27 @@ Known failures appear immediately. The worker retries transient failures with ji
 With the [Phase 2 preview enabled](upgrade.md#private-native-api), the same status response includes a separate observation for the directory. For example, this `user_connections` value shows one open flow, a verified zero and a count withheld because attribution is uncertain.
 
 ```json
-{"availability":"Live","observed_at":"2026-12-24T12:01:04Z","counts":{"ref1":1,"ref2":0,"ref3":null}}
+{
+  "availability": "Live",
+  "observed_at": "2026-12-24T12:01:04Z",
+  "counts": {"ref1": 1, "ref2": 0, "ref3": null},
+  "rates": {
+    "ref1": {"upload_bytes_per_second": 512.0, "download_bytes_per_second": 2048.0},
+    "ref2": {"upload_bytes_per_second": 0.0, "download_bytes_per_second": 0.0},
+    "ref3": null
+  },
+  "last_activity": {"ref1": "2026-12-24T12:01:03Z"},
+  "traffic_after_revocation": ["ref1"]
+}
 ```
 
 Keys are opaque `identity_ref` values from the directory, abbreviated here. Ignore missing references and refresh the directory after an account change. A dash means no trustworthy count. Counts require the managed Shadowsocks inbound, an exact username and an undisputed identity. SSM-only users qualify. Disabled and expired users can retain open flows after removal from SSM. An idle flow counts. Opening a connection says nothing about human presence, device count or Last fetch.
 
-Visible tabs share one connection subscription. FastAPI waits up to five seconds for a complete reset on each connection, excludes closed history and discards the old set on failure. Every two seconds it verifies the instance start time and rechecks SSM membership independently of the status stream. No connection events are required while idle. The timestamp records the latest successful check. Outside `Live`, `counts` is empty. Pausing or leaving the dashboard also stops these reads after the shared 30-second grace period.
+Visible tabs share one connection subscription. FastAPI waits up to five seconds for a complete reset on each connection, excludes closed history and discards the old set on failure. Every two seconds it verifies the instance start time and rechecks SSM membership independently of the status stream. No connection events are required while idle. The timestamp records the latest successful check. Outside `Live`, counts, rates and revocation warnings are empty. Pausing or leaving the dashboard also stops these reads after the shared 30-second grace period.
 
-FastAPI keeps only open IDs and authenticated names for tracking in memory. It discards destination, address and process data. Only aggregates reach the browser. See [upstream retention](phase1.md) for sing-box's own buffers. These observations never change Usage, quota or Access.
+`rates` gives approximate client upload and download bytes per second, including final increments where available. `null` means a trusted interval is unavailable. `last_activity` includes timestamps observed since FastAPI started and can advance from background SSM samples during a native outage. The directory read also includes timestamps persisted before startup. `traffic_after_revocation` lists users with bytes observed during their current revocation on the current connection subscription.
+
+FastAPI tracks open IDs, authenticated names and byte baselines in memory. It discards destination, address and process data. Only aggregates reach the browser. See [upstream retention](phase1.md) for sing-box's own buffers. These observations never change Usage, quota or Access.
 
 ### Traffic stats
 
@@ -283,7 +296,7 @@ GET /ssm/server/v1/users
 
 `{"users": [...]}` sorted by download bytes, descending. Each entry includes the user’s upload and download bytes since their last reset, other ssm-api traffic counters, and their `uPSK`, `expires_at` (`null` = never), `expired` and `disabled`. The HTML overview summarizes traffic, sessions and access. Select a traffic bar or expand a user to inspect the counters and PSK, edit expiry, keys and Mesh routing, or manage access. Mesh and WARP keys are masked. The directory also offers CSV import and export. Stored users absent from ssm-api appear without traffic fields.
 
-`last_fetch` is the UTC time of the last successful Profile config delivery. `last_activity` is the approximate UTC observation time of the latest trustworthy increase in raw proxy bytes. FastAPI samples those counters every 60 seconds independently of dashboard requests and persists timestamps only for stored users. Both fields are `null` when no timestamp is available. Last activity requires the per-user activity opt-in and is available to same-origin browsers and HTTP Basic automation without an Origin header. See [Last activity](users.md#last-activity).
+`last_fetch` is the UTC time of the last successful Profile config delivery. `last_activity` is the approximate UTC observation time of the latest trustworthy increase in proxy bytes from the native stream or raw SSM counters. FastAPI samples SSM every 60 seconds independently of dashboard requests and persists timestamps only for stored users. Both fields are `null` when no timestamp is available. Last activity requires the per-user activity opt-in and is available to same-origin browsers and HTTP Basic automation without an Origin header. See [Last activity](users.md#last-activity).
 
 The `identity` field distinguishes **Matched**, **SSM-only**, **Missing from SSM** (expected live), **Inactive** (absent as intended) and **Identity mismatch**. Matching uses the exact username and derived SSM key. A mismatch hides both credentials and traffic in the directory. Access changes, deletion and individual resets return `409` for disputed live identities. Check the original credentials and resolve the conflict explicitly. The API never rotates a conflicting key or removes that live user during a sweep. CSV export remains a plaintext backup of stored records.
 

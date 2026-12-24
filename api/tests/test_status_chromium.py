@@ -160,3 +160,32 @@ def test_directory_refresh_is_bound_to_the_displayed_identity(dashboard):
     assert observed.get_attribute("datetime") == last
     page.get_by_role("button", name="Pause updates").press("Enter")
     assert page.locator("#users-availability").text_content() == "Paused"
+
+
+def test_live_user_fields_render_without_replacing_a_row(dashboard):
+    page = dashboard
+    page.locator("details.user > summary").press("Enter")
+    edit = page.locator("input[name=ts_auth_key]")
+    edit.fill("unfinished")
+    page.evaluate("""() => {
+      const ref = document.querySelector('[data-connections-for]').dataset.connectionsFor;
+      window.at = new Date().toISOString();
+      window.users = {availability: 'Live', counts: {[ref]: 1}, last_activity: {[ref]: at},
+        traffic_after_revocation: [ref],
+        rates: {[ref]: {upload_bytes_per_second: 1024, download_bytes_per_second: 0}}};
+    }""")
+    page.clock.run_for(2000)
+    assert page.locator("[data-upload-rate]").text_content() == "1.00 KB/s"
+    assert page.locator("[data-download-rate]").text_content() == "0 B/s"
+    assert page.locator("[data-activity-for] time").get_attribute("datetime") == page.evaluate("window.at")
+    assert page.get_by_text("Traffic after revocation").is_visible()
+    assert edit.is_visible() and edit.input_value() == "unfinished"
+    for width in (320, 721, 1280):
+        page.set_viewport_size({"width": width, "height": 800})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    page.evaluate("window.users = {availability: 'Unavailable'}")
+    page.clock.run_for(2000)
+    assert page.locator("[data-upload-rate]").text_content() == "—"
+    assert page.locator("[data-activity-for] time").get_attribute("datetime") == page.evaluate("window.at")
+    assert not page.get_by_text("Traffic after revocation").is_visible()

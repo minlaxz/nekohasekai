@@ -1,4 +1,4 @@
-"""Approximate Last activity from consecutive non-clearing SSM snapshots."""
+"""Approximate Last activity from live bytes and non-clearing SSM snapshots."""
 
 import asyncio
 import logging
@@ -22,19 +22,45 @@ class LastActivity:
         self._sampled_at: datetime | None = None
         self._counters: dict[tuple[str, object | None], tuple[int, int]] = {}
         self._pending: dict[str, store.ActivityUpdate] = {}
-        self._transient: dict[str, str] = {}
+        self._latest: dict[str, str] = {}
+        self._visible: set[str] = set()
+        self._revision = store.ambiguity_revision
 
     def view(self, row: dict, entry: dict) -> str | None:
         if row["identity"] == "Identity mismatch":
             return None
         ref = row["identity_ref"]
         if row["identity"] == "SSM-only":
-            return None if row["ambiguous"] else self._transient.get(ref)
+            return None if row["ambiguous"] else self._latest.get(ref)
         if ref != entry.get("identity_ref"):
             return None
-        pending = self._pending.get(ref)
+        latest = self._latest.get(ref)
         stored = entry.get("last_activity")
-        return pending.at if pending and (not stored or pending.at > stored) else stored
+        return latest if latest and (not stored or latest > stored) else stored
+
+    def reconcile(self, records: dict[str, dict], users: dict[str, dict]) -> None:
+        managed = {entry["identity_ref"] for entry in records.values()}
+        known = {info["identity_ref"] for info in users.values()}
+        self._pending = {ref: value for ref, value in self._pending.items() if ref in managed}
+        self._latest = {ref: value for ref, value in self._latest.items() if ref in known}
+        self._visible = {info["identity_ref"] for info in users.values()
+                         if info["identity"] != "Identity mismatch"
+                         and (info["identity"] != "SSM-only" or not info["ambiguous"])}
+        self._revision = store.ambiguity_revision
+
+    def snapshot(self) -> dict[str, str]:
+        if self._revision != store.ambiguity_revision:
+            return {}
+        return {ref: at for ref, at in self._latest.items() if ref in self._visible}
+
+    def record(self, row: dict, entry: dict | None, observed: datetime) -> None:
+        at = observed.astimezone(UTC).isoformat()
+        if at <= (self.view(row, entry or {}) or ""):
+            return
+        ref = row["identity_ref"]
+        self._latest[ref] = at
+        if entry is not None:
+            self._pending[ref] = store.ActivityUpdate(entry["name"], ref, at)
 
     def flush(self) -> None:
         if not self._pending:
@@ -73,17 +99,12 @@ class LastActivity:
             if boot != self._boot or self._sampled_at is None or not timedelta(0) <= now - self._sampled_at <= MAX_GAP:
                 previous.clear()
             self._boot, self._sampled_at = boot, now
-            at = now.isoformat()
-
             records = {entry["name"]: entry for entry in store.records()}
             if before_live != live:
                 # A dispute seen only at the start can leave surviving flows behind.
                 identity.resolve(records, before_live, boot)
             users_by_name = identity.resolve(records, live, boot)
-            managed_refs = {entry["identity_ref"] for entry in records.values()}
-            self._pending = {ref: value for ref, value in self._pending.items() if ref in managed_refs}
-            transient_refs = {info["identity_ref"] for info in users_by_name.values() if info["identity"] == "SSM-only"}
-            self._transient = {ref: value for ref, value in self._transient.items() if ref in transient_refs}
+            self.reconcile(records, users_by_name)
 
             for name, info in users_by_name.items():
                 if info["ambiguous"] or not identity.has_live_identity(info) or name not in counters:
@@ -105,9 +126,4 @@ class LastActivity:
                 before_up, before_down = before
                 if up < before_up or down < before_down or (up, down) == before:
                     continue
-                if managed:
-                    latest = self.view(info, records[name])
-                    if latest is None or at > latest:
-                        self._pending[ref] = store.ActivityUpdate(name, ref, at)
-                elif at > self._transient.get(ref, ""):
-                    self._transient[ref] = at
+                self.record(info, records.get(name), now)
