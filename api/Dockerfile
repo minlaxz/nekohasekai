@@ -3,16 +3,8 @@ FROM python:3.12-slim
 WORKDIR /app
 
 RUN pip install --no-cache-dir --upgrade pip
-RUN pip install --no-cache-dir \
-    fastapi["standard"]==0.128.1 \
-    uvicorn==0.40.0 \
-    httpx==0.28.1 \
-    python-dotenv==1.2.2 \
-    apscheduler==3.11.2 \
-    sqlmodel==0.0.48 \
-    alembic==1.20.1 \
-    grpcio==1.78.0 \
-    protobuf==6.33.5
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 

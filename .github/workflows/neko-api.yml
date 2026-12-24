@@ -15,6 +15,7 @@ on:
       - "api/**/*.html"
       - "api/static/**"
       - "api/Dockerfile"
+      - "api/requirements.txt"
       - "api/alembic.ini"
       - "api/migrations/**"
 

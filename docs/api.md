@@ -235,7 +235,7 @@ A row with both `admin=true` and `disabled=true` rejects the entire import. For 
 
 Open connections counts tracked inbound connections, including packet flows. Memory is the Linux process RSS. Uptime starts when sing-box attaches the service. Missing readings are `null`. The UTC timestamp identifies the last successful observation and stays `null` until the first sample.
 
-The first read starts a shared two-second subscription when [monitoring is enabled](upgrade.md#private-native-api). Poll again if the response says `Connecting`. The worker stops the subscription 30 seconds after the last read. Disabled, incompatible or unavailable monitoring leaves cumulative SSM sessions, Usage and access decisions unchanged.
+The first read starts a shared two-second subscription when [monitoring is enabled](upgrade.md#private-native-api). Poll again if the response says `Connecting`. The worker stops the subscription 30 seconds after the last read. Disabled, incompatible or unavailable monitoring leaves Cumulative sessions from ssm-api, Usage and access decisions unchanged.
 
 ### Traffic stats
 

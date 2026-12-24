@@ -109,19 +109,19 @@ def check_status(port):
         assert sample["open_connections"] > 0, sample  # UDP echo flow is still tracked
 
 
-def profile_server(tmp, root, ssm, port, native):
+def profile_server(tmp, root, ssm, fastapi_port, native_port):
     api = HERE.parent / "api"
     env = dict(os.environ, APP_INTERNAL_CLIENT_DIR=str(root / "client"),
                APP_INTERNAL_DB_PATH=str(tmp / "users.db"), APP_INTERNAL_SSM_UPSTREAM=f"http://{HOST}:{ssm}",
-               SING_BOX_API_ENABLED="true", SING_BOX_API_PORT=str(native), APP_INTERNAL_SING_BOX_HOST=HOST,
+               SING_BOX_API_ENABLED="true", SING_BOX_API_PORT=str(native_port), APP_INTERNAL_SING_BOX_HOST=HOST,
                APP_INTERNAL_SING_BOX_SECRET_FILE=str(root / "sing-box-api.secret"),
                APP_HOST="localhost", APP_ADMIN_PASSWORD="test", APP_DEFAULT_DNS_PATH="/", NO_PROXY=HOST)
     subprocess.run(["alembic", "upgrade", "head"], cwd=api, env=env, check=True)
-    return running(["uvicorn", "app.main:app", "--host", HOST, "--port", str(port), "--no-access-log"],
-                   port, cwd=api, env=env)
+    return running(["uvicorn", "app.main:app", "--host", HOST, "--port", str(fastapi_port), "--no-access-log"],
+                   fastapi_port, cwd=api, env=env)
 
 
-def check_proxy(root, socks, ssm, profile, native, status_port):
+def check_proxy(root, socks, ssm, profile, *, native_port, fastapi_port):
     def request(host, port=ssm):
         return subprocess.run(["curl", "-s", "--max-time", "4", "--noproxy", "",
                                "--socks5-hostname", f"{HOST}:{socks}",
@@ -143,8 +143,8 @@ def check_proxy(root, socks, ssm, profile, native, status_port):
     }))
     with running(["sing-box", "run", "-c", client], socks):
         check_udp(public_port, private_port, ssm)
-        if status_port:
-            check_status(status_port)
+        if fastapi_port:
+            check_status(fastapi_port)
         for host in ("1.1.1.1", "public.test"):
             assert json.loads(request(host).stdout)["apiVersion"] == "v1"
         for host in (HOST, "0.0.0.0", "172.18.0.2", "10.1.2.3", "192.168.1.2",
@@ -152,9 +152,9 @@ def check_proxy(root, socks, ssm, profile, native, status_port):
                      "ula.test", "mixed.test"):
             response = request(host)
             assert response.returncode in (52, 56) and not response.stdout, (host, response)
-        if native:
+        if native_port:
             for host in (HOST, "loopback.test"):
-                response = request(host, native)
+                response = request(host, native_port)
                 assert response.returncode in (52, 56) and not response.stdout, (host, response)
         assert json.loads(request("public.test").stdout)["apiVersion"] == "v1"
 
@@ -274,8 +274,8 @@ def exercise(tmp, legacy, handshake_port):
                     assert len(boots) == boot + 1 and boots[-1] == digest
                     assert json.loads(subprocess.check_output([*curl, users + "/alice"])) == saved
                 profile = subprocess.check_output([*curl, f"http://{HOST}:{fastapi}/c?j=alice&k={PSK}"])
-                check_proxy(root, socks, ssm, json.loads(profile), native if live else None,
-                            fastapi if scenario == "enabled" else None)
+                check_proxy(root, socks, ssm, json.loads(profile), native_port=native if live else None,
+                            fastapi_port=fastapi if scenario == "enabled" else None)
                 saved = json.loads(subprocess.check_output([*curl, users + "/alice"]))
                 assert saved["uplinkBytes"] > 0
                 logs = log_contents(log)

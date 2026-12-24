@@ -86,7 +86,7 @@ No Docker needed for the fast loop:
 
 ```sh
 # API
-cd api && APP_INTERNAL_DB_PATH=/tmp/users.db uv run --with 'fastapi[standard]' --with httpx --with apscheduler --with sqlmodel --with alembic --with grpcio==1.78.0 --with protobuf==6.33.5 \
+cd api && APP_INTERNAL_DB_PATH=/tmp/users.db uv run --with-requirements requirements.txt \
   sh -c 'alembic upgrade head && fastapi dev app/main.py'
 
 # Entrypoint, against a scratch dir with a stubbed sing-box
@@ -98,7 +98,7 @@ SING_BOX_ROOT=/path/to/scratch SHADOWSOCKS_PORT=1 SHADOWSOCKS_PASSWORD=$(openssl
 SING_BOX=/path/to/sing-box sh scaffolds/entrypoint.test.sh
 # Native authentication, fallback, profile delivery, TCP and UDP (sing-box 1.14.2, uv, jq, curl, openssl)
 SING_BOX=/path/to/sing-box uv run scaffolds/isolation.test.py
-cd api && uv run --with 'fastapi[standard]' --with httpx --with apscheduler --with sqlmodel --with alembic --with grpcio==1.78.0 --with protobuf==6.33.5 --with pytest pytest -q tests
+cd api && uv run --with-requirements requirements.txt --with pytest pytest -q tests
 ```
 
 Validate the persistent Server config inside the image with `sing-box check -C /sing-box/server`. Init also checks the [temporary configuration](docs/upgrade.md#server-configuration-and-logging) used by the running proxy.

@@ -5,6 +5,7 @@ import logging
 import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 
 from app import native
 
@@ -12,10 +13,12 @@ IDLE_SECONDS = 30
 FRAME_TIMEOUT = 30
 STALE_SECONDS = 6
 
+Availability = Literal["Disabled", "Connecting", "Live", "Stale", "Unavailable", "Incompatible"]
+
 
 @dataclass(frozen=True)
 class Snapshot:
-    availability: str
+    availability: Availability
     observed_at: datetime | None = None
     open_connections: int | None = None
     memory_bytes: int | None = None
@@ -47,7 +50,7 @@ class LiveStatus:
         return self._snapshot
 
     async def _observe(self) -> None:
-        failure = "Unavailable"
+        failure: Availability = "Unavailable"
         try:
             async with asyncio.timeout(FRAME_TIMEOUT) as timeout:
                 async for started_ms, frame in native.status_frames():

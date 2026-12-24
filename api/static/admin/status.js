@@ -30,6 +30,9 @@
     if (observed_at) {
       observed.dateTime = observed_at;
       observed.textContent = new Date(observed_at).toLocaleTimeString();
+    } else if (observed_at === null) {
+      observed.removeAttribute("datetime");
+      observed.textContent = "";
     }
     field("connections").textContent = open_connections?.toLocaleString() ?? "—";
     field("memory").textContent = memory_bytes ? memory(memory_bytes) : "—";
