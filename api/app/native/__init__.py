@@ -23,6 +23,7 @@ from .started_service_pb2 import (
 from .started_service_pb2_grpc import StartedServiceStub
 
 _reported_version: tuple[str, int] | None = None
+CONNECTION_INTERVAL = 2  # seconds
 
 
 def _record_version(core: str, api: int) -> None:
@@ -123,7 +124,7 @@ async def connection_stream() -> AsyncIterator[ConnectionStream]:
             if started <= 0 or current.startedAt != started:
                 raise ConnectionError
 
-        request = SubscribeConnectionsRequest(interval=2_000_000_000)
+        request = SubscribeConnectionsRequest(interval=CONNECTION_INTERVAL * 1_000_000_000)
         stream = client.SubscribeConnections(request, metadata=metadata)
         try:
             yield ConnectionStream(inbound, aiter(stream), verify_instance)

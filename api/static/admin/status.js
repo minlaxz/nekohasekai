@@ -133,7 +133,9 @@
     field("connections").textContent = open_connections?.toLocaleString() ?? "—";
     field("memory").textContent = memory_bytes ? formatBytes(memory_bytes) : "—";
     field("uptime").textContent = uptime_seconds == null ? "—" : uptime(uptime_seconds);
-    field("bandwidth").hidden = stopped;
+    const bandwidth = field("bandwidth");
+    bandwidth.hidden = stopped;
+    bandwidth.toggleAttribute("data-background-only", state === "Disabled");
     chart(sample);
   }
 

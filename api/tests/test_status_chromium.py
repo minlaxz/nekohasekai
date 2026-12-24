@@ -189,3 +189,14 @@ def test_live_user_fields_render_without_replacing_a_row(dashboard):
     assert page.locator("[data-upload-rate]").text_content() == "—"
     assert page.locator("[data-activity-for] time").get_attribute("datetime") == page.evaluate("window.at")
     assert not page.get_by_text("Traffic after revocation").is_visible()
+
+    page.evaluate("""() => {
+      const ref = document.querySelector('[data-activity-for]').dataset.activityFor;
+      window.at = new Date().toISOString();
+      window.outage = {availability: 'Disabled',
+        user_connections: {availability: 'Disabled', last_activity: {[ref]: at}}};
+    }""")
+    page.clock.run_for(2000)
+    assert page.locator("[data-activity-for] time").get_attribute("datetime") == page.evaluate("window.at")
+    assert not page.locator(".traffic-plot").is_visible()
+    assert page.get_by_role("button", name="Pause updates").is_visible()

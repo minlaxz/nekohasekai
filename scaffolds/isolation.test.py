@@ -120,6 +120,9 @@ def stall_and_rotate(admin, server, env):
         lost = next_status(admin, state="Unavailable", timeout=27)
         assert lost["observed_at"] == stale["observed_at"]
         assert lost["open_connections"] is lost["download_bytes_per_second"] is None
+        users = lost["user_connections"]
+        assert users["availability"] in ("Stale", "Unavailable", "Connecting")
+        assert users["counts"] == users["rates"] == {}
         rotate(env)
     finally:
         os.killpg(server.pid, signal.SIGCONT)
@@ -211,7 +214,7 @@ def check_user_connections(root, admin, transfer, target, ssm):
             time.sleep(0.1)
 
     def rate(sample, name, direction):
-        return (sample["rates"].get(refs[name]) or {}).get(f"{direction}_bytes_per_second", 0)
+        return (sample["rates"].get(refs[name]) or {}).get(f"{direction}_bytes_per_second")
 
     port, ready = ports(2)
     client = root / "bob.json"
@@ -236,8 +239,8 @@ def check_user_connections(root, admin, transfer, target, ssm):
             bob_peer.sendall(payload)
             assert alice_peer.makefile("rb").read(len(payload)) == payload
             assert bob.makefile("rb").read(len(payload)) == payload
-            active = expect(2, 1, lambda sample: rate(sample, "alice", "upload") > 1000
-                            and rate(sample, "bob", "download") > 1000)
+            active = expect(2, 1, lambda sample: (rate(sample, "alice", "upload") or 0) > 1000
+                            and (rate(sample, "bob", "download") or 0) > 1000)
             assert not active["traffic_after_revocation"]
             assert all(ref in active["last_activity"] for ref in refs.values())
 
@@ -248,11 +251,21 @@ def check_user_connections(root, admin, transfer, target, ssm):
             short.close()
             assert short_peer.makefile("rb").read(len(payload)) == payload
             short_peer.close()
-            after_close = expect(2, 1, lambda sample: rate(sample, "alice", "upload") > 1000)
+            after_close = expect(2, 1, lambda sample: (rate(sample, "alice", "upload") or 0) > 1000)
             assert after_close["last_activity"][refs["alice"]] > active["last_activity"][refs["alice"]]
 
+            # This flow can open and close entirely within one publication interval.
+            rapid, rapid_peer = connect(transfer)
+            rapid.sendall(payload)
+            rapid.close()
+            assert rapid_peer.makefile("rb").read(len(payload)) == payload
+            rapid_peer.close()
+            after_rapid = expect(2, 1, lambda sample: sample["observed_at"] != after_close["observed_at"])
+
             admin.post("/ssm/disable", data={"username": "bob"}).raise_for_status()
-            idle = expect(2, 1, lambda sample: rate(sample, "bob", "upload") == 0)
+            after_removal = expect(2, 1, lambda sample: sample["observed_at"] != after_rapid["observed_at"])
+            idle = expect(2, 1, lambda sample: sample["observed_at"] != after_removal["observed_at"]
+                          and rate(sample, "bob", "upload") == 0)
             assert not idle["traffic_after_revocation"]
             bob.sendall(payload)
             assert bob_peer.makefile("rb").read(len(payload)) == payload
@@ -260,9 +273,22 @@ def check_user_connections(root, admin, transfer, target, ssm):
             alice_peer.close()
             surviving = expect(1, 1, lambda sample: sample["traffic_after_revocation"] == [refs["bob"]])
             assert surviving["last_activity"][refs["bob"]] > active["last_activity"][refs["bob"]]
+
+            admin.post("/ssm/renew", data={"username": "bob", "months": 1}).raise_for_status()
+            admin.post("/ssm/enable", data={"username": "bob"}).raise_for_status()
+            restored, restored_peer = connect(port)
+            ready = expect(1, 2, lambda sample: not sample["traffic_after_revocation"])
+            assert ready["last_activity"][refs["bob"]] >= surviving["last_activity"][refs["bob"]]
+            restored.sendall(payload)
+            assert restored_peer.makefile("rb").read(len(payload)) == payload
+            expect(1, 2, lambda sample: (rate(sample, "bob", "upload") or 0) > 1000)
+            restored.close()
+            restored_peer.close()
+            expect(1, 1)
             # A conflicting live key must suppress even the surviving transfer.
             users = f"http://{HOST}:{ssm}/server/v1/users"
             with httpx.Client(trust_env=False) as live:
+                live.delete(users + "/bob").raise_for_status()
                 live.post(users, json={"username": "bob", "uPSK": "b" * 24}).raise_for_status()
                 expect(1, None)
                 live.delete(users + "/bob").raise_for_status()

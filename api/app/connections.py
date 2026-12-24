@@ -4,7 +4,7 @@ import asyncio
 import os
 from collections import Counter
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 
 from app import identity, lifecycle, native, ssm_api, store, usage
@@ -28,6 +28,7 @@ class Transfer:
     upload: int = 0
     download: int = 0
     observed_at: datetime | None = None
+    window_started_at: datetime | None = None
 
 
 class ConnectionWindow:
@@ -36,6 +37,8 @@ class ConnectionWindow:
         self.flows: dict[str, Flow] = {}
         self.transfers: dict[str, Transfer] = {}
         self.incomplete: set[str] = set()
+        self.closed: set[str] = set()
+        self.previously_closed: set[str] = set()
         self.previous_at: float | None = None
         self.previous_refs: set[str] = set()
         self.revoked_transfers: dict[str, datetime] = {}
@@ -52,21 +55,28 @@ class ConnectionWindow:
             self.flows.clear()
             self.transfers.clear()
             self.incomplete.clear()
+            self.closed.clear()
+            self.previously_closed.clear()
             self.previous_at = None
             self.previous_refs.clear()
         closed: set[str] = set()
-        opened: set[str] = set()
+        opened: dict[str, str] = {}
         updates: set[tuple[str, int, int]] = set()
         observed = lifecycle.now().astimezone(UTC)
+        interval = timedelta(seconds=native.CONNECTION_INTERVAL)
         for event in batch.events:
             key, conn = event.id, event.connection
-            if not key or key in closed:
+            if not key or key in closed or key in self.closed or key in self.previously_closed:
                 continue
             flow = self.flows.get(key)
             delta = (event.uplinkDelta, event.downlinkDelta)
-            if event.type == pb.CONNECTION_EVENT_CLOSED or event.closedAt or conn.closedAt:
+            closed_at = event.closedAt or conn.closedAt
+            if event.type == pb.CONNECTION_EVENT_CLOSED or closed_at:
                 closed.add(key)
                 self.flows.pop(key, None)
+                if flow is not None or (batch.reset and conn.user and conn.inbound == self.inbound
+                                        and conn.inboundType == "shadowsocks"):
+                    self.closed.add(key)
                 if batch.reset or flow is None:
                     continue
                 # API v4 sends final cumulative totals on close, after any UPDATEs.
@@ -79,13 +89,17 @@ class ConnectionWindow:
                     self.incomplete.add(flow.name)
                     continue
             elif event.type == pb.CONNECTION_EVENT_NEW:
-                if conn.user and conn.inbound == self.inbound and conn.inboundType == "shadowsocks":
-                    if flow is None:
-                        self.flows[key] = Flow(conn.user, (conn.uplinkTotal, conn.downlinkTotal))
-                        opened.add(key)
-                    elif flow.name != conn.user:
+                if not conn.user or conn.inbound != self.inbound or conn.inboundType != "shadowsocks":
+                    continue
+                if flow is not None:
+                    if flow.name != conn.user:
                         raise ConnectionError  # Conflicting owners require a new complete reset.
-                continue
+                    continue
+                delta = (conn.uplinkTotal, conn.downlinkTotal)
+                flow = self.flows[key] = Flow(conn.user, delta if min(delta) >= 0 else None)
+                opened[key] = conn.user
+                if batch.reset:
+                    continue  # Only a reset includes traffic from before the subscription.
             elif event.type == pb.CONNECTION_EVENT_UPDATE and flow is not None and not batch.reset:
                 # A tick emits one update per ID. Later ticks can legitimately have identical deltas.
                 update = (key, *delta)
@@ -104,9 +118,18 @@ class ConnectionWindow:
                 transfer = self.transfers.setdefault(flow.name, Transfer())
                 transfer.upload += delta[0]
                 transfer.download += delta[1]
-                transfer.observed_at = observed
-        for key in opened - closed:
-            identity.note_connection(self.flows[key].name)
+                # The last upstream tick may include bytes before the revocation.
+                # For a queued close, use its native time if it predates receipt.
+                ended = observed
+                if 0 < closed_at < observed.timestamp() * 1000:
+                    ended = datetime.fromtimestamp(closed_at / 1000, UTC)
+                transfer.observed_at = max(transfer.observed_at or ended, ended)
+                started = ended - interval
+                if transfer.window_started_at is None or started > transfer.window_started_at:
+                    transfer.window_started_at = started
+        for key, name in opened.items():
+            if not batch.reset or key not in closed:
+                identity.note_connection(name)
 
 
 class LiveConnections(LiveFeed[UserConnections]):
@@ -136,6 +159,8 @@ class LiveConnections(LiveFeed[UserConnections]):
 
             async def receive() -> None:
                 async for batch in stream.frames:
+                    if batch.reset:
+                        self._connecting()
                     window.apply(batch)
                 raise ConnectionError  # EOF invalidates the whole set, even during an SSM read.
 
@@ -146,7 +171,7 @@ class LiveConnections(LiveFeed[UserConnections]):
                         # The stream emits no heartbeat. Recheck the instance even under continuous traffic.
                         await stream.verify_instance()
                         await self._publish(window, boot)
-                        await asyncio.sleep(2)
+                        await asyncio.sleep(native.CONNECTION_INTERVAL)
             except ExceptionGroup as errors:
                 # Preserve the RPC failure category for the shared retry policy.
                 raise errors.exceptions[0] from None
@@ -168,9 +193,7 @@ class LiveConnections(LiveFeed[UserConnections]):
             now = lifecycle.now()
             received = monotonic()
             elapsed = None if window.previous_at is None else received - window.previous_at
-            if elapsed is not None and not 0 < elapsed <= MAX_RATE_INTERVAL:
-                # A new subscription also rebuilds upstream cumulative baselines for final bytes.
-                raise ConnectionError
+            regular_interval = elapsed is not None and 0 < elapsed <= MAX_RATE_INTERVAL
             for name, info in users.items():
                 # A revoked user can still own open flows after removal from SSM.
                 entry = records.get(name)
@@ -183,16 +206,17 @@ class LiveConnections(LiveFeed[UserConnections]):
                     continue
                 trusted_refs.add(ref)
                 last_revoked_transfer = window.revoked_transfers.get(ref)
-                if elapsed is not None and ref in window.previous_refs:
+                if elapsed is None or (regular_interval and ref in window.previous_refs):
                     transfer = window.transfers.get(name)
-                    if name not in window.incomplete:
+                    if elapsed is not None and name not in window.incomplete:
                         rates[ref] = (UserRate(transfer.upload / elapsed, transfer.download / elapsed)
                                       if transfer else UserRate(0, 0))
                     if transfer and transfer.observed_at is not None:
                         if self._activity:
                             self._activity.record(info, entry, transfer.observed_at)
-                        if revoked is not None and transfer.observed_at >= revoked:
-                            last_revoked_transfer = transfer.observed_at
+                        if (revoked is not None and transfer.window_started_at is not None
+                                and transfer.window_started_at >= revoked):
+                            last_revoked_transfer = transfer.window_started_at
                 if revoked is not None and last_revoked_transfer is not None and last_revoked_transfer >= revoked:
                     revoked_transfers[ref] = last_revoked_transfer
             window.previous_at = received
@@ -200,6 +224,8 @@ class LiveConnections(LiveFeed[UserConnections]):
             window.revoked_transfers = revoked_transfers
             window.transfers.clear()
             window.incomplete.clear()
+            # Keep recent closes across publication so a duplicate NEW cannot reopen a flow.
+            window.previously_closed, window.closed = window.closed, set()
             self._revision = store.ambiguity_revision
             self._snapshot = UserConnections("Live", datetime.now(UTC), counts, rates,
                                              traffic_after_revocation=list(revoked_transfers))

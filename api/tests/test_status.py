@@ -1,5 +1,6 @@
 """Live instance status through the admin HTTP surface."""
 
+import asyncio
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -433,9 +434,14 @@ def test_directory_estimates_each_users_speed_from_new_bytes(connections, browse
     close = pb.ConnectionEvent(id="existing", type=pb.CONNECTION_EVENT_CLOSED)
     close.connection.uplinkTotal = 2000
     close.connection.downlinkTotal = 400
-    guest_close = pb.ConnectionEvent(id="quick", type=pb.CONNECTION_EVENT_CLOSED, downlinkDelta=1000)
+    quick = opened("quick", "guest")
+    quick.connection.downlinkTotal = 600
+    guest_close = pb.ConnectionEvent(id="quick", type=pb.CONNECTION_EVENT_CLOSED, downlinkDelta=400)
+    history = opened("history")
+    history.connection.uplinkTotal = 9000
     connections.batches.put(pb.ConnectionEvents(events=[upload, upload]))
-    connections.batches.put(pb.ConnectionEvents(events=[opened("quick", "guest"), guest_close, guest_close, close]))
+    connections.batches.put(pb.ConnectionEvents(events=[history, quick, guest_close, guest_close, close]))
+    connections.batches.put(pb.ConnectionEvents(events=[quick, guest_close]))
     second = wait_for_users(browser, after=first["observed_at"])
     assert second["counts"] == {alice: 0, guest: 0}
     assert second["rates"][alice]["upload_bytes_per_second"] == pytest.approx(500, rel=0.15)
@@ -455,7 +461,7 @@ def test_surviving_bytes_update_activity_and_warn_only_after_revocation(
     browser.post("/ssm/create", auth=ADMIN, data={"username": "bob"}).raise_for_status()
     fake_ssm.stats_rows = [{"username": "bob", "uplinkBytes": 250, "downlinkBytes": 70}]
     ref = directory(browser)["bob"]
-    connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("survivor", "bob")]))
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("survivor", "bob"), opened("ended", "bob")]))
     first = wait_for_users(browser)
     assert ref not in first["last_activity"]
     update = pb.ConnectionEvent(id="survivor", type=pb.CONNECTION_EVENT_UPDATE, uplinkDelta=1000)
@@ -468,19 +474,67 @@ def test_surviving_bytes_update_activity_and_warn_only_after_revocation(
     bob = next(row for row in rows if row["username"] == "bob")
     assert bob["last_activity"] == original and bob["uplinkBytes"] == 250
 
+    closed_at = int(time.time() * 1000) - 1
     browser.post(f"/ssm/{revoke}", auth=ADMIN, data={
         "username": "bob", "expires_at": "2000-01-01T00:00:00Z",
     }).raise_for_status()
     assert "bob" not in fake_ssm.users
-    idle = wait_for_users(browser, after=active["observed_at"])
-    assert idle["counts"][ref] == 1 and idle["last_activity"][ref] == original
+    # The upstream tick after revocation may still report bytes from before it.
+    connections.batches.put(pb.ConnectionEvents(events=[update]))
+    overlap = wait_for_users(browser, after=active["observed_at"])
+    assert overlap["counts"][ref] == 2 and overlap["last_activity"][ref] > original
+    assert overlap["traffic_after_revocation"] == []
+    idle = wait_for_users(browser, after=overlap["observed_at"])
+    assert idle["rates"][ref]["upload_bytes_per_second"] == 0
+    assert idle["last_activity"][ref] == overlap["last_activity"][ref]
     assert idle["traffic_after_revocation"] == []
 
+    delayed = opened("ended", "bob", closed=closed_at)
+    delayed.connection.uplinkTotal = 500
+    connections.batches.put(pb.ConnectionEvents(events=[delayed]))
+    closed = wait_for_users(browser, after=idle["observed_at"])
+    assert closed["counts"][ref] == 1 and closed["rates"][ref]["upload_bytes_per_second"] > 0
+    assert closed["traffic_after_revocation"] == []
+    assert closed["last_activity"][ref] == idle["last_activity"][ref]
+
     connections.batches.put(pb.ConnectionEvents(events=[update]))
-    surviving = wait_for_users(browser, after=idle["observed_at"])
+    surviving = wait_for_users(browser, after=closed["observed_at"])
     assert surviving["rates"][ref]["upload_bytes_per_second"] > 0
-    assert surviving["last_activity"][ref] > original
+    assert surviving["last_activity"][ref] > idle["last_activity"][ref]
     assert surviving["traffic_after_revocation"] == [ref]
+    endpoint, fields = ("enable", {}) if revoke == "disable" else ("renew", {"months": 1})
+    browser.post(f"/ssm/{endpoint}", auth=ADMIN, data={"username": "bob", **fields}).raise_for_status()
+    restored = wait_for_users(browser, after=surviving["observed_at"])
+    assert restored["last_activity"][ref] == surviving["last_activity"][ref]
+    assert restored["traffic_after_revocation"] == []
+
+
+def test_first_publication_keeps_activity_from_a_closed_flow(connections, browser, fake_ssm, monkeypatch):
+    ref = directory(browser)["alice"]
+    list_users = fake_ssm.list_users
+    reading, release = Event(), Event()
+
+    async def delayed_membership():
+        reading.set()
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        return await list_users()
+
+    monkeypatch.setattr(fake_ssm, "list_users", delayed_membership)
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("fast")]))
+    wait_for_users(browser, "Connecting")
+    try:
+        assert reading.wait(2)
+        close = opened("fast", closed=int(time.time() * 1000))
+        close.type = pb.CONNECTION_EVENT_CLOSED
+        close.connection.uplinkTotal = 2048
+        connections.batches.put(pb.ConnectionEvents(events=[close]))
+        time.sleep(0.15)  # let the native stream deliver the close while membership is blocked
+    finally:
+        release.set()
+    first = wait_for_users(browser)
+    assert first["counts"] == {ref: 0} and first["rates"] == {ref: None}
+    assert first["last_activity"].keys() == {ref}
 
 
 def test_directory_counts_only_open_authenticated_connections(connections, browser, fake_ssm, caplog):
