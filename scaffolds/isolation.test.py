@@ -195,6 +195,7 @@ def probe_config(profile, socks, transfer, target):
 
 def check_user_connections(root, admin, transfer, target, ssm):
     # Alice is SSM-only and already has a UDP flow. Bob has a stored record.
+    users = f"http://{HOST}:{ssm}/server/v1/users"
     created = admin.post("/ssm/create", data={"username": "bob"}).raise_for_status().json()
     profile = admin.get("/c", params={"j": "bob", "k": created["uPSK"]}).raise_for_status().json()
     rows = admin.get("/ssm/server/v1/users").raise_for_status().json()["users"]
@@ -241,8 +242,10 @@ def check_user_connections(root, admin, transfer, target, ssm):
             assert bob.makefile("rb").read(len(payload)) == payload
             active = expect(2, 1, lambda sample: (rate(sample, "alice", "upload") or 0) > 1000
                             and (rate(sample, "bob", "download") or 0) > 1000)
+            assert rate(active, "alice", "download") < 1000 and rate(active, "bob", "upload") < 1000
             assert not active["traffic_after_revocation"]
             assert all(ref in active["last_activity"] for ref in refs.values())
+            assert all(marker not in json.dumps(active) for marker in (PSK, created["uPSK"], "1.1.1.1"))
 
             # Close a real flow immediately after sending its final bytes.
             short, short_peer = connect(transfer)
@@ -286,13 +289,42 @@ def check_user_connections(root, admin, transfer, target, ssm):
             restored_peer.close()
             expect(1, 1)
             # A conflicting live key must suppress even the surviving transfer.
-            users = f"http://{HOST}:{ssm}/server/v1/users"
             with httpx.Client(trust_env=False) as live:
                 live.delete(users + "/bob").raise_for_status()
                 live.post(users, json={"username": "bob", "uPSK": "b" * 24}).raise_for_status()
-                expect(1, None)
+                disputed = expect(1, None)
+                assert disputed["rates"][refs["bob"]] is None and refs["bob"] not in disputed["last_activity"]
                 live.delete(users + "/bob").raise_for_status()
+
+            old_ref = refs["bob"]
+            admin.post("/ssm/delete", data={"username": "bob"}).raise_for_status()
+            admin.post("/ssm/create", data={"username": "bob"}).raise_for_status()
+            rows = admin.get("/ssm/server/v1/users").raise_for_status().json()["users"]
+            replacement = next(row for row in rows if row["username"] == "bob")
+            refs["bob"] = replacement["identity_ref"]
+            assert refs["bob"] != old_ref and replacement["ambiguous"] and replacement["last_activity"] is None
+            bob.sendall(payload)
+            assert bob_peer.makefile("rb").read(len(payload)) == payload
+            rebuilt = expect(1, None)
+            assert old_ref not in rebuilt["counts"] and refs["bob"] not in rebuilt["last_activity"]
+            assert (admin.post("/ssm/disable", data={"username": "bob", "identity_ref": old_ref}).status_code == 409)
     admin.post("/ssm/delete", data={"username": "bob"}).raise_for_status()
+
+    # Adopt a matching SSM-only user without rotating its credentials or importing Last activity.
+    credential = "m" * 20 + "=="
+    with httpx.Client(trust_env=False) as live:
+        live.post(users, json={"username": "migrating", "uPSK": "m" * 24}).raise_for_status()
+    rows = admin.get("/ssm/server/v1/users").raise_for_status().json()["users"]
+    legacy = next(row for row in rows if row["username"] == "migrating")
+    assert legacy["identity"] == "SSM-only"
+    csv = f"name,password,admin,expires_at,disabled,warp_key,warp_ipv6\nmigrating,{credential},false,,false,,\n"
+    admin.post("/ssm/import", files={"file": ("users.csv", csv)}).raise_for_status()
+    rows = admin.get("/ssm/server/v1/users").raise_for_status().json()["users"]
+    adopted = next(row for row in rows if row["username"] == "migrating")
+    assert adopted["identity"] == "Matched" and adopted["identity_ref"] != legacy["identity_ref"]
+    assert adopted["last_activity"] is None
+    admin.get("/c", params={"j": "migrating", "k": credential}).raise_for_status()
+    admin.post("/ssm/delete", data={"username": "migrating"}).raise_for_status()
 
 
 def profile_server(tmp, root, ssm, fastapi_port, native_port):
@@ -499,9 +531,13 @@ def exercise(tmp, legacy, handshake_port):
                     assert secret != old_secret
                     check_api(native, accepted=old_secret, rejected=secret)
                 logs = log_contents(log)
+                snapshot = admin.get("/ssm/status").raise_for_status().content
+                csv = admin.get("/ssm/export").raise_for_status().content
+                stored = (tmp / "users.db").read_bytes()
                 for key in (secret, old_secret):
                     if key:
-                        assert key.encode() not in profile + logs + log_contents(api_log) + admin.get("/ssm/status").content
+                        assert key.encode() not in profile + logs + log_contents(api_log) + snapshot + csv + stored
+                assert b"1.1.1.1" not in snapshot + csv + stored
                 assert (b"warning: native API disabled" in logs) == bool(warning)
                 if scenario == scenarios[-1][0]:
                     # A reload must record the flushed checkpoint before the new server accepts requests.
@@ -512,7 +548,7 @@ def exercise(tmp, legacy, handshake_port):
                     while time.monotonic() < deadline:
                         boots = boot_log.read_text().splitlines()
                         if len(boots) == boot + 2:
-                            response = subprocess.run([*curl, users + "/alice"], capture_output=True)
+                            response = subprocess.run([*curl, users + "/alice"], check=False, capture_output=True)
                             if response.returncode == 0:
                                 assert json.loads(response.stdout) == saved
                                 assert boots[-1] == hashlib.sha256(cache.read_bytes()).hexdigest()

@@ -20,12 +20,12 @@ A broken stream, malformed reset, exceeded limit or failed verification invalida
 
 Run `python -m pytest -q tests/test_status.py` from `api/`. The loopback native peer exercises the exact reset boundary with 1,000 closed rows, invalid frames, 2,048 short flows followed by an extra event, five simultaneous readers, a delayed SSM read, repeated overload and a restart. Check for empty counts and rates while unavailable, a retained observation time and no inherited speed on recovery.
 
-For the running check, use disposable volumes and the [Phase 1 load generator](../scripts/phase1.py) with its loopback echo and TLS fixtures. Use the candidate server and API throughout, toggling only `SING_BOX_USER_ACTIVITY_ENABLED` for the normal comparison. Load the HTML directory before the first poll. Each connected user sends and receives 1 KiB per second. Poll every two seconds per tab.
+Run the [Phase 2 qualification workflow](phase2.md#run-the-checks) for the isolated running check on both supported architectures. It uses disposable volumes and the loopback echo and TLS fixtures. The normal comparison uses the same candidate images and toggles `SING_BOX_USER_ACTIVITY_ENABLED`. It loads the HTML directory before the first poll. Each connected user sends and receives 1 KiB per second. Viewers poll every two seconds.
 
-1. Use 50 stored users, 15 connected, 500 flows and one viewer. Measure idle for 10 seconds, then three 20-second windows. Replace 50 flows per second without viewers, open the dashboard at steady load and reconnect all 500 twice with the viewer still polling.
+1. Use 50 stored users, 15 connected, 500 flows and one viewer. The qualification workflow measures idle for 70 seconds to include background sampling, then runs three 20-second windows. Replace 50 flows per second without viewers, open the dashboard at steady load and reconnect all 500 twice with the viewer still polling.
 2. Use 200 stored users, 50 connected, 2,000 flows and five viewers for 20 seconds. Both fixtures also retain the idle SSM-only migration user. Check that per-user counts sum to the instance count.
 3. Keep the transfers running and open a 2,001st flow through the first profile. Hold it for 10 seconds. Check for live instance status and empty user counts. With a 20,000-byte quota, check that the first profile is refused, reset its Usage, disable and re-enable an idle user and verify removal and restoration directly in SSM. Fetch the first profile again.
-4. Close only the extra flow. Check that all 2,000 flows are accounted for again within the next 18-second window and that the original transfers still echo.
+4. Close only the extra flow. Wait for a complete observation of all 2,000 flows, record recovery time and check that the original transfers still echo for the next 18 seconds.
 
 ## Local results, 2026-12-24
 

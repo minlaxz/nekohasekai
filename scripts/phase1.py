@@ -12,6 +12,7 @@ import tempfile
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -32,12 +33,12 @@ def key(i):
     return f"{i:020d}=="
 
 
-def seed(root, count, gateway):
+def seed(root, count, gateway, *, api_image=OLD[API]):
     """Old SS-2022 volume with no private guard and a local stand-in for the Internet."""
     volume = root / "volume"
     data = root / "data"
     data.mkdir(parents=True)
-    docker("run", "--rm", "-v", f"{data}:/data", OLD[API], "alembic", "upgrade", "head")
+    docker("run", "--rm", "-v", f"{data}:/data", api_image, "alembic", "upgrade", "head")
     with sqlite3.connect(data / "users.db") as db:
         db.executemany("INSERT INTO users(name,password,admin,disabled) VALUES (?,?,0,0)",
                        [(f"user{i}", key(i)) for i in range(count)])
@@ -86,7 +87,7 @@ def listening(ip, port):
 
 
 @contextmanager
-def container(image, root, gateway, server, *, mode="default"):
+def container(image, root, gateway, server, *, mode="default", activity=False, quota=30_000_000_000):
     memory = 512 if server else 256
     env = {"SHADOWSOCKS_PORT": "8895", "SHADOWTLS_PORT": "8896", "SHADOWTLS_SNI": gateway,
            "SHADOWSOCKS_PASSWORD": "AAAAAAAAAAAAAAAAAAAAAA==", "SHADOWTLS_PASSWORD": "test",
@@ -97,6 +98,9 @@ def container(image, root, gateway, server, *, mode="default"):
         env["SING_BOX_API_ENABLED"] = "false"
     if mode == "conflict":
         env["SING_BOX_API_PORT"] = "8895"
+    if not server:
+        env["SING_BOX_USER_ACTIVITY_ENABLED"] = str(activity).lower()
+        env["APP_DEFAULT_QUOTA_IN_BYTES"] = str(quota)
     options = ["--network", "phase1", "--cgroup-parent", "phase1.slice", "-m", f"{memory}m",
                "--memory-reservation", f"{memory // 2}m", "--memory-swap", f"{memory * 2}m",
                "-v", f"{root}/volume:/sing-box" + ("" if server else ":ro")]
@@ -264,6 +268,36 @@ async def sample(name, groups, admin, flows, online, tabs, seconds=20):
           "CPU %", [round(v, 2) for v in cores], "p95 ms", round(p95, 2) if p95 else "-", "seconds", round(elapsed, 1))
 
 
+@contextmanager
+def proxy_client(root, ip, profiles):
+    client: dict[str, Any] = {"log": {"level": "warn"}, "inbounds": [], "outbounds": [], "route": {"rules": []}}
+    for i, profile in enumerate(profiles):
+        ss, tls = profile["outbounds"][:2]
+        if not i:
+            tls["server"] = ip
+            tls["tls"]["insecure"] = True
+            client["outbounds"].append(tls)
+        tag = f"probe{i}"
+        ss["tag"] = tag
+        client["outbounds"].append(ss)
+        client["inbounds"].append({"type": "direct", "network": "tcp", "listen": HOST,
+                                   "listen_port": 20000 + i, "tag": tag,
+                                   "override_address": "1.1.1.1", "override_port": 18080})
+        client["route"]["rules"].append({"inbound": tag, "outbound": tag})
+    path = root / "client.json"
+    path.write_text(json.dumps(client))
+    with subprocess.Popen(["sing-box", "run", "-c", path]) as proc:
+        try:
+            yield
+        finally:
+            proc.terminate()
+
+
+async def profiles_for(admin, online):
+    return [(await admin.get("/c", params={"j": f"user{i}", "k": key(i)})).raise_for_status().json()
+            for i in range(1, online + 1)]
+
+
 async def bench(root, gateway, pair, stress):
     count, online, total, tabs = (200, 50, 2000, 5) if stress else (50, 15, 500, 1)
     if pair == OLD:
@@ -273,25 +307,9 @@ async def bench(root, gateway, pair, stress):
     with container(pair[SERVER], root, gateway, True) as (ip, server), \
             container(pair[API], root, gateway, False) as (api, backend):
         async with httpx.AsyncClient(base_url=f"http://{api}:8000", auth=("admin", "test")) as admin:
-            client = {"log": {"level": "warn"}, "inbounds": [], "outbounds": [], "route": {"rules": []}}
-            for i in range(online):
-                profile = (await admin.get("/c", params={"j": f"user{i+1}", "k": key(i+1)})).raise_for_status().json()
-                ss, tls = profile["outbounds"][:2]
-                if not i:
-                    tls["server"] = ip
-                    tls["tls"]["insecure"] = True
-                    client["outbounds"].append(tls)
-                tag = f"user{i+1}"
-                ss["tag"] = tag
-                client["outbounds"].append(ss)
-                client["inbounds"].append({"type": "direct", "listen": HOST, "listen_port": 20000 + i,
-                                           "tag": tag, "override_address": "1.1.1.1", "override_port": 18080})
-                client["route"]["rules"].append({"inbound": tag, "outbound": tag})
-            path = root / "client.json"
-            path.write_text(json.dumps(client))
             groups = [server, backend]
-            with subprocess.Popen(["sing-box", "run", "-c", path]) as proc:  # noqa: ASYNC220
-                flows = []
+            with proxy_client(root, ip, await profiles_for(admin, online)):
+                flows: list[tuple[asyncio.StreamReader, asyncio.StreamWriter]] = []
                 try:
                     await asyncio.sleep(1)
                     if not stress:
@@ -310,31 +328,42 @@ async def bench(root, gateway, pair, stress):
                 finally:
                     for _, writer in flows:
                         writer.close()
-                    proc.terminate()
 
 
-def main(tmp, gateway):
-    drill(tmp / "drill", gateway)
+@contextmanager
+def handshake(tmp, gateway):
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
                     "-keyout", tmp / "key", "-out", tmp / "cert"], check=True, stderr=subprocess.DEVNULL)
     with subprocess.Popen(["openssl", "s_server", "-accept", f"{gateway}:14443", "-quiet",
                            "-key", tmp / "key", "-cert", tmp / "cert", "-www"], stderr=subprocess.DEVNULL) as tls:
         try:
-            async def measure():
-                async with await asyncio.start_server(echo, gateway, 18080, backlog=512):
-                    for stress in (True, False):
-                        for pair in (OLD, NEW):
-                            await bench(Path(tempfile.mkdtemp(dir=tmp)), gateway, pair, stress)
-            asyncio.run(measure())
+            yield
         finally:
             tls.terminate()
 
 
-if __name__ == "__main__":
+@contextmanager
+def test_network():
     docker("network", "create", "--internal", "phase1")
     try:
-        bridge = docker("network", "inspect", "phase1", "-f", "{{(index .IPAM.Config 0).Gateway}}")
-        with tempfile.TemporaryDirectory() as directory:
-            main(Path(directory), bridge)
+        yield docker("network", "inspect", "phase1", "-f", "{{(index .IPAM.Config 0).Gateway}}")
     finally:
         docker("network", "rm", "phase1")
+
+
+def main(tmp, gateway):
+    drill(tmp / "drill", gateway)
+
+    async def measure():
+        async with await asyncio.start_server(echo, gateway, 18080, backlog=512):
+            for stress in (True, False):
+                for pair in (OLD, NEW):
+                    await bench(Path(tempfile.mkdtemp(dir=tmp)), gateway, pair, stress)
+
+    with handshake(tmp, gateway):
+        asyncio.run(measure())
+
+
+if __name__ == "__main__":
+    with test_network() as bridge, tempfile.TemporaryDirectory() as directory:
+        main(Path(directory), bridge)
