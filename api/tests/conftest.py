@@ -56,6 +56,7 @@ def fake_ssm(monkeypatch):
     monkeypatch.setattr(identity, "_transient", {})
     monkeypatch.setattr(identity, "_pending", set())
     monkeypatch.setattr(identity, "_counter_generations", {})
+    monkeypatch.setattr(identity, "counter_revision", 0)
     fake = InMemorySsm()
     monkeypatch.setattr(ssm_api, "client", fake)
     return fake

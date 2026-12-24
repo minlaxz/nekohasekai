@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import os
@@ -7,6 +8,7 @@ from datetime import timedelta
 from functools import partial
 from html import unescape
 from pathlib import Path
+from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -355,6 +357,8 @@ def activity_clock(monkeypatch, tmp_path, frozen):
     from app import usage
 
     monkeypatch.setattr(usage, "SSM_CACHE", tmp_path / "ssm-cache.json")
+    monkeypatch.setenv("SING_BOX_USER_ACTIVITY_ENABLED", "true")
+    monkeypatch.setenv("SING_BOX_API_ENABLED", "false")
     boots = tmp_path / "ssm-boots"
     boots.write_text("a" * 64 + "\n")
 
@@ -409,12 +413,16 @@ def test_background_activity_appears_on_dashboard_and_survives_worker_restart(me
         page = browser.get("/ssm/server/v1/users", headers=HTML)
         assert f'<time datetime="{observed}">just now</time>' in page.text
         assert "Last activity" in page.text and "Last fetch" in page.text
+        assert store.get("alice")["last_activity"] is None
+        cross_origin = browser.get("/ssm/server/v1/users", headers={**JSON, "Origin": "https://elsewhere.example"})
+        assert cross_origin.json()["users"][0]["last_activity"] is None
 
         # Only the profile delivery timestamp changes on a profile request.
         clock.tick(browser)
         browser.get("/c", params={"j": "alice", "k": "a" * 20 + "==", "dp": "/q"}).raise_for_status()
         row = activity_row(browser)
         assert row["last_fetch"] == clock.at.isoformat() and row["last_activity"] == observed
+        assert store.get("alice")["last_activity"] == observed
 
         counters["downlinkBytes"] += 1
         clock.tick(browser)
@@ -550,6 +558,65 @@ def test_disputed_raw_counters_do_not_update_last_activity(client, activity_cloc
         counters["uplinkBytes"] += 1
         clock.tick(browser)
         assert activity_row(browser)["last_activity"] == clock.at.isoformat()
+
+
+def test_credential_change_during_a_raw_sample_does_not_stamp_the_old_identity(client, activity_clock, monkeypatch):
+    clock, _ = activity_clock
+    client.ssm.stats_rows = [counters := {"username": "alice", "uplinkBytes": 10, "downlinkBytes": 100}]
+    with client as browser:
+        clock.tick(browser)
+        stats = client.ssm.stats
+
+        async def replacement_stats():
+            client.ssm.users["alice"]["uPSK"] = "b" * 24
+            counters["uplinkBytes"] += 100
+            return await stats()
+
+        monkeypatch.setattr(client.ssm, "stats", replacement_stats)
+        clock.tick(browser)
+        monkeypatch.setattr(client.ssm, "stats", stats)
+        assert activity_row(browser)["identity"] == "Identity mismatch"
+    assert store.get("alice")["last_activity"] is None
+
+
+def test_slow_background_stats_leave_profile_delivery_available(mesh_client, activity_clock, monkeypatch):
+    clock, _ = activity_clock
+    with mesh_client as browser:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        stats = mesh_client.ssm.stats
+
+        async def slow_stats():
+            started.set()
+            await release.wait()
+            return await stats()
+
+        monkeypatch.setattr(mesh_client.ssm, "stats", slow_stats)
+        tick = Thread(target=clock.tick, args=(browser,))
+        tick.start()
+        try:
+            browser.portal.start_task_soon(started.wait).result(timeout=2)
+            delivery = browser.portal.start_task_soon(
+                lifecycle.profile_record, "alice", "a" * 20 + "==", 1000,
+            )
+            assert delivery.result(timeout=2)["name"] == "alice"
+        finally:
+            browser.portal.call(release.set)
+            tick.join(timeout=5)
+        assert not tick.is_alive()
+
+
+def test_background_activity_respects_phase_two_opt_in(client, activity_clock, monkeypatch):
+    clock, _ = activity_clock
+    monkeypatch.delenv("SING_BOX_USER_ACTIVITY_ENABLED")
+    client.ssm.stats_rows = [counters := {"username": "alice", "uplinkBytes": 10, "downlinkBytes": 100}]
+    with client as browser:
+        clock.tick(browser)
+        counters["uplinkBytes"] += 1
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] is None
+        assert "activity-note" not in browser.get("/ssm/server/v1/users", headers=HTML).text
+    assert store.get("alice")["last_activity"] is None
 
 
 # --- expiry -----------------------------------------------------------------

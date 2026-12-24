@@ -87,7 +87,7 @@
         </div>
         <small>Connections can be idle. A dash means the count is unavailable or ownership is uncertain.</small>
       {% endif %}
-      <small class="activity-note">Last activity is approximate. Background proxy traffic counts. Traffic that bypasses the VPS is invisible.</small>
+      {% if show_activity %}<small class="activity-note">Last activity is approximate. Background proxy traffic counts. Traffic that bypasses the VPS is invisible.</small>{% endif %}
     </div>
     <div class="toolbar">
       <a class="button" href="/ssm/form#renew">Renew user</a>
@@ -108,7 +108,8 @@
   {% if users %}
     <div class="user-grid col-labels" aria-hidden="true"><span>User</span><span>Access</span>
       {% if show_connections %}<span>Open connections</span>{% endif %}
-      <span>Download</span><span>Upload</span><span>Last fetch</span><span>Last activity</span></div>
+      <span>Download</span><span>Upload</span><span>Last fetch</span>
+      {% if show_activity %}<span>Last activity</span>{% endif %}</div>
     {% for user in users %}
       {% set entry = entries.get(user.username) %}
       {% set routes = entry.ts_advertise_routes.split(',') if entry and entry.ts_advertise_routes else [] %}
@@ -132,9 +133,11 @@
             <span class="cell"><small>Download</small>{{ user.downlinkBytesHuman or ("—" if user.identity == "Identity mismatch" else "0 B") }}</span>
             <span class="cell"><small>Upload</small>{{ user.uplinkBytesHuman or ("—" if user.identity == "Identity mismatch" else "0 B") }}</span>
             <span class="cell" title="{{ user.last_fetch or '' }}"><small>Last fetch</small>{{ user.last_fetch|ago }}</span>
-            <span class="cell" title="{{ user.last_activity or 'No observed traffic' }}"><small>Last activity</small>
-              {% if user.last_activity %}<time datetime="{{ user.last_activity }}">{{ user.last_activity|ago }}</time>{% else %}—{% endif %}
-            </span>
+            {% if show_activity %}
+              <span class="cell" title="{{ user.last_activity or 'No observed traffic' }}"><small>Last activity</small>
+                {% if user.last_activity %}<time datetime="{{ user.last_activity }}">{{ user.last_activity|ago }}</time>{% else %}—{% endif %}
+              </span>
+            {% endif %}
           </span>
           <button type="button" class="copy-link" aria-label="Copy import link for {{ user.username }}"
             {% if entry and entry.import_url %}title="Copy import link" data-import-url="{{ entry.import_url }}"

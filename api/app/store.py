@@ -3,6 +3,8 @@ Records go in and out as plain dicts with every field present (None / False when
 
 import os
 import secrets
+from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from sqlmodel import Field, col, Session, SQLModel, create_engine, select
@@ -133,15 +135,22 @@ def record_fetch(name: str, identity_ref: str, at: str) -> None:
         s.commit()
 
 
-def save_activity(observations: dict[str, tuple[str, str]]) -> None:
+@dataclass(frozen=True)
+class ActivityUpdate:
+    name: str
+    identity_ref: str
+    at: str
+
+
+def save_activity(observations: Iterable[ActivityUpdate]) -> None:
     """Update all pending timestamps, guarded against name reuse and older observations."""
     with _session() as s:
-        for ref, (name, at) in observations.items():
+        for observation in observations:
             s.execute(sql_update(User).where(
-                col(User.name) == name,
-                col(User.identity_ref) == ref,
-                col(User.last_activity).is_(None) | (col(User.last_activity) < at),
-            ).values(last_activity=at))
+                col(User.name) == observation.name,
+                col(User.identity_ref) == observation.identity_ref,
+                col(User.last_activity).is_(None) | (col(User.last_activity) < observation.at),
+            ).values(last_activity=observation.at))
         s.commit()
 
 

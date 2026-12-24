@@ -161,6 +161,7 @@ async def proxy_server_users(request: Request, response: Response):
     now = lifecycle.now()
     by_name = {u["name"]: u for u in store.records()}
     activity: LastActivity | None = getattr(request.app.state, "activity", None)
+    show_activity = activity is not None and same_origin(request, APP_HOST)
     seen = set()
     for row in stats:
         name = row["username"]
@@ -175,9 +176,7 @@ async def proxy_server_users(request: Request, response: Response):
         row["expired"] = lifecycle.is_expired(entry, now)
         row["disabled"] = bool(entry.get("disabled"))
         row["last_fetch"] = entry.get("last_fetch")
-        row["last_activity"] = activity.view(row, entry) if activity else (
-            None if row["identity"] == "Identity mismatch" else entry.get("last_activity")
-        )
+        row["last_activity"] = activity.view(row, entry) if activity and show_activity else None
     if wants_html(request):
         for name, entry in by_name.items():
             if APP_HOST and entry.get("password"):
@@ -185,7 +184,8 @@ async def proxy_server_users(request: Request, response: Response):
         return templates.TemplateResponse(
             request, "users.html",
             {"users": stats, "entries": by_name, "counter_names": seen, "overview": overview(stats),
-             "as_of": now, "directory_ref": identity.directory_ref(stats), "show_connections": connections.enabled()},
+             "as_of": now, "directory_ref": identity.directory_ref(stats), "show_connections": connections.enabled(),
+             "show_activity": show_activity},
             headers={"Cache-Control": "no-store"},
         )
     return {"users": stats}

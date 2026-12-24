@@ -139,12 +139,12 @@ async def _exists(username: str) -> bool:
 async def _add_live(username: str, key: str) -> None:
     # Clear before adding so a restart between the two operations is safe to retry.
     store.forget_usage_baseline(username)
-    identity.forget_counters(username)
+    identity.invalidate_counter_generation(username, changing_membership=True)
     await ssm_api.client.add_user(username, key)
 
 
 async def _remove_live(username: str) -> None:
-    identity.forget_counters(username)
+    identity.invalidate_counter_generation(username, changing_membership=True)
     await ssm_api.client.remove_user(username)
 
 
@@ -178,11 +178,11 @@ async def _checked_live(username: str, entry: dict | None, ref: str | None = Non
         if ref is not None and identity.transient_ref(username) != ref:
             raise StaleIdentity()
     if live and entry and not identity.matches_live(entry, live):
-        identity.forget_counters(username)
+        identity.invalidate_counter_generation(username)
         store.reconcile_ambiguity({username}, boot)
         raise IdentityMismatch()
     if not live:
-        identity.forget_counters(username)
+        identity.invalidate_counter_generation(username)
     return live
 
 

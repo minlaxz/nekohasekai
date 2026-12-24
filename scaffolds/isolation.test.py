@@ -32,15 +32,18 @@ def log_contents(log):
 
 
 @contextmanager
-def running(args, port, *, wait_for=b"", **options):
+def running(args, port, *, wait_for=b"", also_listening=(), **options):
+    def listening(required_port):
+        with socket.socket() as sock:
+            return sock.connect_ex((HOST, required_port)) == 0
+
     with tempfile.TemporaryFile() as log, subprocess.Popen(args, stdout=log, stderr=log, **options) as process:
         try:
             for _ in range(100):
                 if process.poll() is not None:
                     raise RuntimeError(f"{args[0]} exited during startup")
-                with socket.socket() as sock:
-                    if wait_for in log_contents(log) and sock.connect_ex((HOST, port)) == 0:
-                        break
+                if wait_for in log_contents(log) and all(listening(required) for required in (port, *also_listening)):
+                    break
                 time.sleep(0.05)
             else:
                 raise TimeoutError(args[0])
@@ -274,7 +277,7 @@ def check_proxy(root, socks, ssm, profile, target, *, native_port, admin):
     config["experimental"] = experimental
     config["route"] = {"rules": [{"clash_mode": "Partial", "outbound": config["outbounds"][0]["tag"]}]}
     client.write_text(json.dumps(config))
-    with running(["sing-box", "run", "-c", client], socks, cwd=root / "client"):
+    with running(["sing-box", "run", "-c", client], socks, also_listening=(controller,), cwd=root / "client"):
         with httpx.Client(base_url=f"http://{HOST}:{controller}", trust_env=False) as control:
             assert control.get("/configs").raise_for_status().json()["mode"] == "Partial"
         assert (root / "client/cache.db").is_file()
@@ -446,6 +449,23 @@ def exercise(tmp, legacy, handshake_port):
                     if key:
                         assert key.encode() not in profile + logs + log_contents(api_log) + admin.get("/ssm/status").content
                 assert (b"warning: native API disabled" in logs) == bool(warning)
+                if scenario == scenarios[-1][0]:
+                    # A reload must record the flushed checkpoint before the new server accepts requests.
+                    # The final scenario exercises fallback on a fresh volume and native on a legacy one.
+                    boot_log = root / "cache/ssm-boots"
+                    server_process.send_signal(signal.SIGHUP)
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        boots = boot_log.read_text().splitlines()
+                        if len(boots) == boot + 2:
+                            response = subprocess.run([*curl, users + "/alice"], capture_output=True)
+                            if response.returncode == 0:
+                                assert json.loads(response.stdout) == saved
+                                assert boots[-1] == hashlib.sha256(cache.read_bytes()).hexdigest()
+                                break
+                        time.sleep(0.05)
+                    else:
+                        raise AssertionError("sing-box did not reload with a new SSM checkpoint")
             if scenario == "repeat" or (legacy and scenario == "enabled"):
                 next_status(admin, state="Unavailable")
 

@@ -229,14 +229,17 @@ if ! publish_inbound; then
     echo "entrypoint: warning: cannot identify managed inbound for user activity" >&2
 fi
 
-# Record the checkpoint this boot restores so the API can recover pending usage resets.
-cache=cache/ssm-cache.json
-if [ -f "$cache" ]; then
-    digest=$(sha256sum < "$cache")
-else
-    digest=$(printf '' | sha256sum)
-fi
-printf '%s\n' "${digest%% *}" >> cache/ssm-boots
+# Record the checkpoint this boot restores so FastAPI can recover pending Usage resets
+# and start a new Last activity baseline.
+record_boot() {
+    cache=cache/ssm-cache.json
+    if [ -f "$cache" ]; then
+        digest=$(sha256sum < "$cache")
+    else
+        digest=$(printf '' | sha256sum)
+    fi
+    printf '%s\n' "${digest%% *}" >> cache/ssm-boots
+}
 
 # sing-box check doesn't bind. On 1.14.2 a failed API bind is reported by the
 # tagged service after ssm-api starts. Stream logs without storing them and
@@ -252,25 +255,44 @@ watch_startup() {
     "$native_failure"
 }
 
-if [ -f "$runtime/protected" ]; then
-    mkfifo "$runtime/stderr"
-    watch_startup < "$runtime/stderr" &
-    watcher=$!
-    sing-box run -C "$runtime" 2> "$runtime/stderr" &
-    server=$!
-    # Forward container signals and let sing-box flush the SSM cache before exit.
+reload_server() {
+    if sing-box check -C "$runtime"; then
+        reload=true
+        kill -TERM "$server" 2>/dev/null || :
+    fi
+}
+
+wait_server() {
+    reload=false
+    # Let sing-box flush the cache before closing or starting a new instance.
     trap 'kill -TERM "$server" 2>/dev/null || :; wait "$server"; exit $?' INT TERM
-    trap 'kill -HUP "$server" 2>/dev/null || :' HUP
+    trap reload_server HUP
     while :; do
         wait "$server" && status=0 || status=$?
         kill -0 "$server" 2>/dev/null || break
     done
     trap - INT TERM HUP
-    if wait "$watcher" && [ "$status" -ne 0 ]; then
-        warn_api "listener startup failed"
-        mv "$runtime/protected" "$runtime/server.json"
+}
+
+[ ! -f "$runtime/protected" ] || mkfifo "$runtime/stderr"
+record_boot
+while :; do
+    if [ -f "$runtime/protected" ]; then
+        watch_startup < "$runtime/stderr" &
+        watcher=$!
+        sing-box run -C "$runtime" 2> "$runtime/stderr" &
+        server=$!
+        wait_server
+        if wait "$watcher" && [ "$status" -ne 0 ] && [ "$reload" = false ]; then
+            warn_api "listener startup failed"
+            mv "$runtime/protected" "$runtime/server.json"
+            continue
+        fi
     else
-        exit "$status"
+        sing-box run -C "$runtime" &
+        server=$!
+        wait_server
     fi
-fi
-exec sing-box run -C "$runtime"
+    [ "$reload" = true ] || exit "$status"
+    record_boot
+done
