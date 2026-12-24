@@ -46,7 +46,7 @@ Edit `.env`:
 | `SHADOWTLS_PASSWORD` | yes | Shared handshake password |
 | `PUBLIC_IP` | no | Skips auto-detection |
 | `SING_BOX_LOG_LEVEL` | no | Server logging defaults to `warn`. See [troubleshooting](docs/upgrade.md#server-configuration-and-logging) |
-| `SING_BOX_API_ENABLED` | no | Set `true` to [validate the private native service](docs/upgrade.md#private-native-api). Off until Phase 1 qualification |
+| `SING_BOX_API_ENABLED` | no | [Live status](docs/upgrade.md#private-native-api) defaults to on. Set `false` to opt out. See [measurements](docs/phase1.md) |
 | `SING_BOX_API_PORT` | no | Private gRPC port, default `9091`. Leave it unpublished |
 | `APP_HOST` | yes | Public hostname of the API, used in import links and Caddy |
 | `APP_ADMIN_PASSWORD` | yes | Admin password for dashboard sign-in and HTTP Basic. Unset disables admin access |

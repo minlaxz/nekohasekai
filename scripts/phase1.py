@@ -85,15 +85,17 @@ def listening(ip, port):
 
 
 @contextmanager
-def container(image, root, gateway, server, flag):
+def container(image, root, gateway, server, *, mode="default"):
     memory = 512 if server else 256
     env = {"SHADOWSOCKS_PORT": "8895", "SHADOWTLS_PORT": "8896", "SHADOWTLS_SNI": gateway,
            "SHADOWSOCKS_PASSWORD": "AAAAAAAAAAAAAAAAAAAAAA==", "SHADOWTLS_PASSWORD": "test",
            "PUBLIC_IP": "127.0.0.1"} if server else {
                "APP_ADMIN_PASSWORD": "test", "APP_DEFAULT_DNS_PATH": "/",
                "APP_INTERNAL_SSM_UPSTREAM": "http://sing-box:8888"}
-    if flag:
-        env["SING_BOX_API_ENABLED"] = flag
+    if mode == "disabled":
+        env["SING_BOX_API_ENABLED"] = "false"
+    if mode == "conflict":
+        env["SING_BOX_API_PORT"] = "8895"
     options = ["--network", "phase1", "--cgroup-parent", "phase1.slice", "-m", f"{memory}m",
                "--memory-reservation", f"{memory // 2}m", "--memory-swap", f"{memory * 2}m",
                "-v", f"{root}/volume:/sing-box" + ("" if server else ":ro")]
@@ -123,22 +125,21 @@ def container(image, root, gateway, server, flag):
             raise RuntimeError(f"{image} stopped with exit code {code}")
 
 
-def verify(admin, ip, pair, flag, count):
+def verify(admin, ip, pair, mode="default"):
     users = admin.get("/ssm/server/v1/users").raise_for_status().json()["users"]
     rows = {row["username"]: row for row in users}
-    assert len(rows) == count + 1
+    assert set(rows) == {"user0", "user1", "user2", "legacy"}
     for name, upload, download in (("user0", 600, 800), ("legacy", 700, 1100)):
         assert (rows[name]["uplinkBytes"], rows[name]["downlinkBytes"]) == (upload, download)
     assert admin.get("/c", params={"j": "user1", "k": key(1)}).status_code == 200
-    native = pair[0] == NEW[0] and flag != "false"
+    native = pair[0] == NEW[0] and mode == "default"
     assert listening(ip, 9091) == native
-    if flag != "false":
-        assert listening(ip, 7777) == (pair[0] == OLD[0] or flag == "true")
+    assert listening(ip, 7777) == (pair[0] == OLD[0])
     if pair[1] == NEW[1]:
         assert admin.get("/ssm/status", auth=None).status_code == 401
         assert admin.get("/ssm/status", headers={"Origin": "https://other.test"}).status_code == 403
         expected = {"Live"} if native else {"Unavailable", "Misconfigured"}
-        if flag == "false":
+        if mode == "disabled":
             expected = {"Disabled"}
         state = None
         # A peer upgraded after a credential failure can take a minute to retry.
@@ -149,10 +150,10 @@ def verify(admin, ip, pair, flag, count):
             time.sleep(0.1)
         else:
             raise AssertionError(state)
-    print("verified", *(("new" if image in NEW else "old") for image in pair), flag or "default")
+    print("verified", *(("new" if image in NEW else "old") for image in pair), mode)
 
 
-def drill(root, gateway, flag):
+def drill(root, gateway):
     seed(root, 3, gateway)
 
     def records():
@@ -171,15 +172,17 @@ def drill(root, gateway, flag):
                 if index in peers:
                     services[index].close()
                     pair[index] = NEW[index] if pair[index] == OLD[index] else OLD[index]
-                peers[index] = services[index].enter_context(container(pair[index], root, gateway, index == 0, flag))
+                peers[index] = services[index].enter_context(container(pair[index], root, gateway, index == 0))
                 if len(peers) == 2:
                     with httpx.Client(base_url=f"http://{peers[1][0]}:8000", auth=("admin", "test")) as admin:
-                        verify(admin, peers[0][0], pair, flag, 3)
+                        verify(admin, peers[0][0], pair)
                     assert records() == original
-    with container(NEW[0], root, gateway, True, "false") as (ip, _), \
-            container(NEW[1], root, gateway, False, "false") as (api, _), \
-            httpx.Client(base_url=f"http://{api}:8000", auth=("admin", "test")) as admin:
-        verify(admin, ip, NEW, "false", 3)
+    for mode in ("disabled", "conflict", "default"):
+        with (container(NEW[0], root, gateway, True, mode=mode) as (ip, _),
+              container(NEW[1], root, gateway, False, mode=mode) as (api, _),
+              httpx.Client(base_url=f"http://{api}:8000", auth=("admin", "test")) as admin):
+            verify(admin, ip, NEW, mode)
+            assert records() == original
 
 
 async def echo(reader, writer):
@@ -250,14 +253,14 @@ async def sample(name, groups, admin, flows, online, tabs, seconds=20):
           "CPU %", [round(v, 2) for v in cores], "p95 ms", round(p95, 2) if p95 else "-", "seconds", round(elapsed, 1))
 
 
-async def bench(root, gateway, pair, flag, stress):
+async def bench(root, gateway, pair, stress):
     count, online, total, tabs = (200, 50, 2000, 5) if stress else (50, 15, 500, 1)
     if pair == OLD:
         tabs = 0
     print("candidate" if pair == NEW else "baseline", count, online, total, tabs)
     seed(root, count, gateway)
-    with container(pair[0], root, gateway, True, flag) as (ip, server), \
-            container(pair[1], root, gateway, False, flag) as (api, backend):
+    with container(pair[0], root, gateway, True) as (ip, server), \
+            container(pair[1], root, gateway, False) as (api, backend):
         async with httpx.AsyncClient(base_url=f"http://{api}:8000", auth=("admin", "test")) as admin:
             client = {"log": {"level": "warn"}, "inbounds": [], "outbounds": [], "route": {"rules": []}}
             for i in range(online):
@@ -299,8 +302,8 @@ async def bench(root, gateway, pair, flag, stress):
                     proc.terminate()
 
 
-def main(tmp, gateway, flag):
-    drill(tmp / "drill", gateway, flag)
+def main(tmp, gateway):
+    drill(tmp / "drill", gateway)
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
                     "-keyout", tmp / "key", "-out", tmp / "cert"], check=True, stderr=subprocess.DEVNULL)
     with subprocess.Popen(["openssl", "s_server", "-accept", f"{gateway}:14443", "-quiet",
@@ -310,7 +313,7 @@ def main(tmp, gateway, flag):
                 async with await asyncio.start_server(echo, gateway, 18080, backlog=512):
                     for stress in (True, False):
                         for pair in (OLD, NEW):
-                            await bench(Path(tempfile.mkdtemp(dir=tmp)), gateway, pair, flag, stress)
+                            await bench(Path(tempfile.mkdtemp(dir=tmp)), gateway, pair, stress)
             asyncio.run(measure())
         finally:
             tls.terminate()
@@ -321,6 +324,6 @@ if __name__ == "__main__":
     try:
         bridge = docker("network", "inspect", "phase1", "-f", "{{(index .IPAM.Config 0).Gateway}}")
         with tempfile.TemporaryDirectory() as directory:
-            main(Path(directory), bridge, "true" if sys.argv[1] == "true" else "")
+            main(Path(directory), bridge)
     finally:
         docker("network", "rm", "phase1")

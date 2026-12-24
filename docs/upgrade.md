@@ -29,14 +29,22 @@ Debug logs can contain usernames and destinations. Restore `SING_BOX_LOG_LEVEL=w
 
 ## Private native API
 
-The server image pins sing-box 1.14.2 (API version 4). To validate the service before release, use the Compose file from `dev`. Set `NEKO_IMAGE_TAG=neko-dev`, `NEKO_API_IMAGE_TAG=neko-api-dev` and `SING_BOX_API_ENABLED=true` in `.env`, then run
+Phase 1 enables read-only instance status by default with sing-box 1.14.2 (API version 4). [Review the measurements and limits](phase1.md) before upgrading. The dashboard does not provide per-user live activity or disconnect actions.
+
+1. [Retain the running pair and take a consistent backup](rollback.md). Keep the volume and SQLite store. No migration beyond revision `0006` is needed. Check that only ShadowTLS is published and remove any custom management port mappings or reverse proxy rules.
+2. Update Compose and compare `.env` with the sample. Choose both images from the same tested release. For the development channel use `NEKO_IMAGE_TAG=neko-dev` and `NEKO_API_IMAGE_TAG=neko-api-dev`. Remove a previous `SING_BOX_API_ENABLED=false` to activate monitoring or keep it for opt-out. Leave `SING_BOX_API_PORT=9091` unless the port is in use.
+3. Recreate both services. This briefly interrupts proxy connections. Either upgrade order works. A mixed pair continues to serve profiles and SSM. An older dashboard has no status row. A newer dashboard can report **Misconfigured** or **Unavailable** until the new proxy is running.
 
 ```sh
 docker compose pull sing-box sing-box-api
 docker compose up -d sing-box sing-box-api
+docker compose exec -T sing-box netstat -lnt
+docker compose ps
 ```
 
-This recreates the proxy and briefly interrupts connections. The listener is opt-in until [Phase 1 qualification](https://github.com/minlaxz/nekohasekai/issues/142). The release defaults will be `true` and `SING_BOX_API_PORT=9091`. Set `SING_BOX_API_ENABLED=false` to opt out. Existing FastAPI images continue to use ssm-api independently.
+Expect private SSM on 8888, the native listener on 9091 when enabled and no Clash listener on 7777. Init removes the server controller and UI download from the running configuration even on legacy volumes, opt-out and fallback. It keeps cache settings, client Clash on loopback port 9090 and client routing modes. Existing server files and downloaded UI files remain on disk. [Rollback](rollback.md#verify-before-reopening-traffic) can reactivate the old controller.
+
+To turn off monitoring, set `SING_BOX_API_ENABLED=false` in `.env` and run `docker compose up -d sing-box sing-box-api`. Expect **Disabled** and no native listener. To re-enable, remove the setting and repeat the command. Changing the port also requires recreating both services. A port or key problem can leave the proxy running with monitoring unavailable. Check the listener and Init warnings before assuming a dashboard problem.
 
 Sign in at `https://<APP_HOST>/ssm/server/v1/users`. Look for **Live** and an advancing observation time in **sing-box status**. A dash indicates a missing reading. The [status endpoint](api.md#live-sing-box-status) uses one FastAPI worker and reads the credential from the existing read-only mount.
 

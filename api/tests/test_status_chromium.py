@@ -83,6 +83,8 @@ def test_pause_resume_backoff_and_expiry(dashboard):
     page.clock.run_for(6000)
     assert page.evaluate("requests") == 1
     page.get_by_role("button", name="Resume updates").press("Enter")
+    # Let the resumed snapshot render before fast-forwarding the next request.
+    playwright.expect(page.locator("#availability")).to_have_text("Live")
     assert page.evaluate("requests") == 2
     page.evaluate("window.failure = 503")
     page.clock.run_for(5000)

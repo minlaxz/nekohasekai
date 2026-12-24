@@ -23,6 +23,8 @@ services:
     environment:
       - PYTHONUNBUFFERED=1
       - PYTHONDONTWRITEBYTECODE=1
+      - SING_BOX_API_ENABLED=${SING_BOX_API_ENABLED:-true}
+      - SING_BOX_API_PORT=${SING_BOX_API_PORT:-9091}
     volumes:
       - sing-box-configs:/sing-box:ro
       - ./data:/data  # User store (SQLite plus its journal files): stop the API before copying
@@ -53,7 +55,7 @@ services:
       - SHADOWTLS_PASSWORD=${SHADOWTLS_PASSWORD?}
       - PUBLIC_IP=${PUBLIC_IP:-}
       - SING_BOX_LOG_LEVEL
-      - SING_BOX_API_ENABLED=${SING_BOX_API_ENABLED:-false}
+      - SING_BOX_API_ENABLED=${SING_BOX_API_ENABLED:-true}
       - SING_BOX_API_PORT=${SING_BOX_API_PORT:-9091}
     volumes:
       - sing-box-configs:/sing-box

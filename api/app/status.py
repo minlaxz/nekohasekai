@@ -39,7 +39,7 @@ class LiveStatus:
         self._received = 0.0
 
     def view(self) -> Snapshot:
-        if os.getenv("SING_BOX_API_ENABLED") != "true":
+        if (os.getenv("SING_BOX_API_ENABLED") or "true") != "true":
             return Snapshot("Disabled")
         loop = asyncio.get_running_loop()
         if self._task is None or self._task.done():

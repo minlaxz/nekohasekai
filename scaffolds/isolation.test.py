@@ -340,6 +340,8 @@ def exercise(tmp, legacy, handshake_port):
                 # On a real bind failure 1.14.2 briefly opens SSM before reporting the failure.
                 log, server_process = stack.enter_context(running(
                     ["sh", HERE / "entrypoint.sh"], ssm, wait_for=warning, env=env, start_new_session=True))
+                with socket.socket() as sock:
+                    assert sock.connect_ex((HOST, clash)) != 0, "legacy server controller still listening"
                 if scenario == "enabled":
                     secret = secret_file.read_text()
                 if live:

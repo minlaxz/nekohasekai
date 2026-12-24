@@ -129,9 +129,11 @@ sing-box merge -C server "$runtime/server.json"
 # Drop inherited API entries before checking the proxy. An old listener may
 # allow anonymous access or depend on a TLS certificate that no longer exists.
 existing_api=$(jq 'any(.services[]?; .type == "api")' "$runtime/server.json")
-if [ "$existing_api" = true ]; then
-    jqi "$runtime/server.json" '.services |= map(select(.type != "api"))'
-fi
+# Retire the server controller and UI in the protected base, including on
+# opt-out and bind fallback. Leave the deployed files intact for rollback.
+jqi "$runtime/server.json" '
+    del(.experimental.clash_api)
+    | if .services then .services |= map(select(.type != "api")) else . end'
 sing-box check -C "$runtime"
 
 # sing-box uses the index in the merged inbound list for an empty tag.
@@ -160,7 +162,6 @@ api_conflict() {
       elif ($port | test("^[1-9][0-9]{0,4}\\z") | not) or ($port | tonumber) > 65535 then "invalid port"
       elif ($published | test("^[0-9]+\\z") | not) then "unknown published port"
       elif ([$listeners[].listen_port, ($published | tonumber),
-             (.experimental.clash_api.external_controller | controller_port),
              (.experimental.v2ray_api.listen | controller_port),
              (.experimental.debug.listen | controller_port)] | index($port | tonumber)) then "port conflict"
       # Only Shadowsocks has isolation rules. ShadowTLS must hand off to it.
@@ -195,7 +196,7 @@ if ! initialize_secret; then
     warn_api "missing or invalid credential"
 elif [ "$existing_api" = true ]; then
     warn_api "existing API entry"
-elif [ "${SING_BOX_API_ENABLED:-false}" = true ]; then
+elif [ "${SING_BOX_API_ENABLED:-true}" = true ]; then
     problem=$(api_conflict) || problem="cannot verify proxy isolation"
     if [ -n "$problem" ]; then
         warn_api "$problem"

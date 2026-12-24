@@ -1,11 +1,6 @@
 name: Qualify live status
 on:
   workflow_dispatch:
-    inputs:
-      opt_in:
-        description: Explicitly enable monitoring on a pre-release checkout
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -33,12 +28,10 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
           python -m pip install -q -r api/requirements.txt
       - name: Exercise both image orders and measure container costs
-        env:
-          OPT_IN: ${{ inputs.opt_in }}
         run: |
           free -h
           sudo systemctl set-property --runtime phase1.slice MemoryMax=2G MemorySwapMax=2G
-          sudo env PATH="$PATH" prlimit --nofile=16384:16384 "$(which python)" -u scripts/phase1.py "$OPT_IN" &
+          sudo env PATH="$PATH" prlimit --nofile=16384:16384 "$(which python)" -u scripts/phase1.py &
           drill=$!
           sing-box version
           sh scaffolds/entrypoint.test.sh

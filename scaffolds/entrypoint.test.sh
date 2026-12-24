@@ -61,6 +61,8 @@ ss2022_ok() { # ss2022_ok <root>
     no xchacha20 "$srv" "$cli"
 }
 protected() {
+    is "$1/ran.json" '.experimental | has("clash_api")' false
+    is "$1/ran.json" '.experimental.cache_file | [.enabled,.path,.store_dns]' '[true,cache.db,true]'
     is "$1/ran.json" '[.route.rules[] | select(.inbound == "shadowsocks") | .action]' '[resolve,reject,route-options]'
     is "$1/ran.json" '.route.rules[1].ip_is_private' true
     is "$1/ran.json" '.route.rules[2].udp_connect' true
@@ -84,7 +86,8 @@ secret="$root/sing-box-api.secret"
 cp "$secret" "$tmp/first-secret"
 is "$root/ran.json" '.log | [.level, .timestamp]' '[warn,true]'
 is "$root/ran.json" '.inbounds | map(.listen_port)' '[1111,2222]'
-is "$root/ran.json" '.services | map(.cache_path)' '[cache/ssm-cache.json]'
+is "$root/ran.json" '.services | map(select(.type == "ssm-api").cache_path)' '[cache/ssm-cache.json]'
+is "$root/ran.json" '.services | map(.type)' '[ssm-api,api]'
 is "$root/ran.json" '.experimental.cache_file.path' cache.db
 digest=$(sha256sum < "$root/cache/ssm-cache.json")
 [ "$(cat "$root/cache/ssm-boots")" = "${digest%% *}" ]
@@ -152,7 +155,15 @@ expect_disabled() {
     protected "$off"
     is "$off/ran.json" '[.services[].type]' '[ssm-api]'
 }
-for port in 1111 2222 7777 8888 0 65536 1.5 bad; do expect_disabled "$port"; done
+# The old controller and its UI must disappear even on fallback and opt-out.
+jq '.experimental.clash_api = {external_controller:"0.0.0.0:7777",external_ui:"ui",
+    external_ui_download_url:"https://unused.invalid/ui.zip"}' "$off/server/experimental.json" > "$tmp/legacy"
+cp "$tmp/legacy" "$off/server/experimental.json"
+SING_BOX_API_ENABLED=false run "$off" 9999
+protected "$off"
+is "$off/ran.json" '[.services[].type]' '[ssm-api]'
+cmp "$tmp/legacy" "$off/server/experimental.json"
+for port in 1111 2222 8888 0 65536 1.5 bad; do expect_disabled "$port"; done
 jq '.inbounds[1].listen_port = 3333' "$off/server/inbounds.json" > "$tmp/in"
 mv "$tmp/in" "$off/server/inbounds.json"
 expect_disabled 3333

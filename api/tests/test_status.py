@@ -24,7 +24,7 @@ ORIGIN = "https://vpn.example"
 
 @pytest.fixture(autouse=True)
 def opt_out(monkeypatch):
-    monkeypatch.delenv("SING_BOX_API_ENABLED", raising=False)
+    monkeypatch.setenv("SING_BOX_API_ENABLED", "false")
 
 
 @pytest.fixture
@@ -110,7 +110,7 @@ def native(monkeypatch, tmp_path):
         secret = tmp_path / "sing-box-api.secret"
         secret.write_text("a" * 64)
         secret.chmod(0o600)
-        monkeypatch.setenv("SING_BOX_API_ENABLED", "true")
+        monkeypatch.delenv("SING_BOX_API_ENABLED")
         monkeypatch.setenv("SING_BOX_API_PORT", str(port))
         monkeypatch.setenv("APP_INTERNAL_SING_BOX_HOST", "127.0.0.1")
         monkeypatch.setenv("APP_INTERNAL_SING_BOX_SECRET_FILE", str(secret))
