@@ -25,7 +25,7 @@ services:
       - PYTHONDONTWRITEBYTECODE=1
     volumes:
       - sing-box-configs:/sing-box:ro
-      - ./data:/data  # User store (SQLite plus its journal files): back up with cp
+      - ./data:/data  # User store (SQLite plus its journal files): stop the API before copying
     # Loggings and others
     labels:
       caddy: ${APP_HOST?}

@@ -72,7 +72,7 @@ Expect `configured ports ...` on first start and `public ip x.x.x.x` on every st
 
 The user store starts empty. Add users with the create form at `/ssm/form`, or import a CSV on the stats page (see [User import](docs/api.md#user-import)). `example-users.csv` shows the format.
 
-To upgrade, run `docker compose pull && docker compose up -d`. One-time migrations and config volume rebuilds: [docs/upgrade.md](docs/upgrade.md).
+Before upgrading, [save the exact image pair and a consistent backup](docs/rollback.md). See the [upgrade guide](docs/upgrade.md) for image updates and one-time migrations.
 
 ## Users
 

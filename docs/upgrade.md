@@ -1,5 +1,7 @@
 # Upgrade
 
+Before pulling, [record and protect the running image pair and back up both stores](rollback.md). The rollback guide covers independent builds, schema downgrades and legacy listener checks.
+
 For ShadowTLS installations, keep the existing volume. Run `git pull` first to pick up Compose changes, including support for the optional server logging setting. For image-only updates, run
 
 ```sh

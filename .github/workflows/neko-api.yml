@@ -7,6 +7,8 @@ on:
       - master
       - dev
     paths:
+      - ".github/scripts/record-image.sh"
+      - ".github/workflows/neko-api.yml"
       - "api/**/*.py"
       - "api/**/*.html"
       - "api/static/**"
@@ -19,6 +21,8 @@ env:
   IMAGE_NAME: ${{ github.repository }}
   # dev branch builds neko-api-dev; master keeps neko-api
   TAG: neko-api${{ github.ref_name == 'dev' && '-dev' || '' }}
+  # A rerun can resolve different base images even for the same commit.
+  BUILD: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
   Build:
@@ -45,7 +49,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - uses: docker/build-push-action@v6
+      - id: build
+        uses: docker/build-push-action@v6
         with:
           push: true
           platforms: linux/amd64, linux/arm64
@@ -56,3 +61,10 @@ jobs:
           tags: |
             ${{ env.IMAGE_NAME }}:${{ env.TAG }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.TAG }}
+            ${{ env.IMAGE_NAME }}:${{ env.TAG }}-${{ env.BUILD }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.TAG }}-${{ env.BUILD }}
+
+      - name: Record the multi-platform image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: bash .github/scripts/record-image.sh
