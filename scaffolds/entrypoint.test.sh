@@ -11,7 +11,7 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 real=$(command -v "${SING_BOX:-sing-box}" || true)
 if [ -n "${SING_BOX:-}" ] && [ -z "$real" ]; then echo "Missing $SING_BOX" >&2; exit 1; fi
 if [ -n "$real" ]; then real=$(realpath "$real"); fi
-unset SING_BOX_LOG_LEVEL
+unset SING_BOX_LOG_LEVEL SING_BOX_API_ENABLED SING_BOX_API_PORT
 
 sspw=AAAAAAAAAAAAAAAAAAAAAA==  # 16 zero bytes: a well-formed SS-2022 server PSK
 mkdir -p "$tmp/bin" "$tmp/defaults"
@@ -70,7 +70,7 @@ unset HYSTERIA2_PORT HYSTERIA2_PASSWORD HYSTERIA2_OBFS_PASSWORD
 
 # ---- fresh volume ----
 root="$tmp/root"; out="$root/client/outbounds.json"
-if (SHADOWSOCKS_PASSWORD= run "$tmp/nopw" 1111) 2>"$tmp/err"; then echo "entrypoint.test: FAIL start without SHADOWSOCKS_PASSWORD" >&2; exit 1; fi
+if (SHADOWSOCKS_PASSWORD='' run "$tmp/nopw" 1111) 2>"$tmp/err"; then echo "entrypoint.test: FAIL start without SHADOWSOCKS_PASSWORD" >&2; exit 1; fi
 grep -q "SHADOWSOCKS_PASSWORD is required" "$tmp/err" || { echo "entrypoint.test: FAIL wrong error: $(cat "$tmp/err")" >&2; exit 1; }
 
 if (SHADOWSOCKS_PASSWORD=short run "$tmp/badpw" 1111) 2>"$tmp/err"; then echo "entrypoint.test: FAIL start with a short SHADOWSOCKS_PASSWORD" >&2; exit 1; fi
@@ -78,6 +78,10 @@ grep -q "16 base64-encoded bytes" "$tmp/err" || { echo "entrypoint.test: FAIL wr
 
 run "$root" 1111
 protected "$root"
+secret="$root/sing-box-api.secret"
+[ "$(stat -c %a "$secret")" = 600 ]
+[ "$(wc -c < "$secret")" -eq 64 ] && grep -Eq '^[a-f0-9]{64}$' "$secret"
+cp "$secret" "$tmp/first-secret"
 is "$root/ran.json" '.log | [.level, .timestamp]' '[warn,true]'
 is "$root/ran.json" '.inbounds | map(.listen_port)' '[1111,2222]'
 is "$root/ran.json" '.services | map(.cache_path)' '[cache/ssm-cache.json]'
@@ -118,7 +122,44 @@ cmp "$root/server/inbounds.json" "$tmp/in1"    # same password, same port
 cmp "$root/server/route.json" "$tmp/route1"
 protected "$root"
 ss2022_ok "$root"
+cmp "$secret" "$tmp/first-secret"
+SING_BOX_API_ENABLED=true run "$root" 9999
+is "$root/ran.json" '.services[1] | [.type, .listen, .listen_port, .dashboard]' '[api,0.0.0.0,9091,false]'
+jq -e --rawfile key "$secret" '.services[1].secret == $key' "$root/ran.json" >/dev/null
+if grep -rFq -f "$secret" "$root/client" "$root/server"; then echo "secret leaked" >&2; exit 1; fi
 [ -f "$root/server/.configured" ]
+
+# The deployed transport can differ from what Compose publishes today.
+off="$tmp/conflict"
+SING_BOX_API_ENABLED=true run "$off" 1111
+if cmp -s "$secret" "$off/sing-box-api.secret"; then echo "reused key across volumes" >&2; exit 1; fi
+expect_disabled() {
+    SING_BOX_API_ENABLED=true SING_BOX_API_PORT="$1" run "$off" 9999 2>"$tmp/err"
+    grep -q 'warning: native API disabled' "$tmp/err"
+    protected "$off"
+    is "$off/ran.json" '[.services[].type]' '[ssm-api]'
+}
+for port in 1111 2222 7777 8888 0 65536 1.5 bad; do expect_disabled "$port"; done
+jq '.inbounds[1].listen_port = 3333' "$off/server/inbounds.json" > "$tmp/in"
+mv "$tmp/in" "$off/server/inbounds.json"
+expect_disabled 3333
+expect_disabled 2222
+jq '.services += [{type:"api", listen:"127.0.0.1", listen_port:9092}]' "$here/server/services.json" > "$off/server/services.json"
+expect_disabled 9091
+SING_BOX_API_ENABLED=false run "$off" 9999
+is "$off/ran.json" '[.services[].type]' '[ssm-api]'
+is "$off/server/services.json" '[.services[].type]' '[ssm-api,api]'
+jq '.services[0].tag = "native-api"' "$here/server/services.json" > "$off/server/services.json"
+expect_disabled 9091
+jq '.services[0].listen = "127.0.0.1"' "$here/server/services.json" > "$off/server/services.json"
+SING_BOX_API_ENABLED=true run "$off" 9999
+is "$off/ran.json" '.services[1].listen' 127.0.0.1
+chmod 644 "$off/sing-box-api.secret"
+expect_disabled 9091
+chmod 600 "$off/sing-box-api.secret"
+jq '.inbounds += [{type:"socks", listen:"127.0.0.1", listen_port:4444}]' "$off/server/inbounds.json" > "$tmp/in"
+mv "$tmp/in" "$off/server/inbounds.json"
+expect_disabled 9091
 
 # ---- existing SS-2022 deployment with the former debug default ----
 echo '{"log":{"level":"debug","timestamp":true,"disabled":false}}' > "$root/server/log.json"
@@ -134,7 +175,7 @@ if [ -n "$real" ]; then
     echo '{"log":{"level":"broken"}}' > "$root/server/log.json"
     if run "$root" 9999 2>"$tmp/err"; then echo "accepted broken Server config" >&2; exit 1; fi
     grep -q 'broken' "$tmp/err"
-    [ "$(wc -l < "$root/cache/ssm-boots")" -eq 5 ]
+    [ "$(wc -l < "$root/cache/ssm-boots")" -eq 6 ]
 fi
 
 # ---- SS-2022 upgrade for an older ShadowTLS-only volume (#24) ----

@@ -123,7 +123,77 @@ jqi "$runtime/server.json" --arg level "${SING_BOX_LOG_LEVEL:-warn}" '
       ] as $guards
     | if $guards == [] then error("missing Shadowsocks inbound") else . end
     | .route.rules = $guards + ((.route.rules // []) - $guards)'
+# Never inherit a second, potentially anonymous listener from an operator fragment.
+port=${SING_BOX_API_PORT:-9091}
+problem=$(jq -r --arg port "$port" --arg published "$SHADOWTLS_PORT" '
+    def controller_port: select(type == "string") | split(":") | last | tonumber?;
+    [.inbounds[], .services[]?] as $listeners
+    | [.inbounds | to_entries[] | select(.value.type == "shadowsocks")
+        | if (.value.tag // "") == "" then (.key | tostring) else .value.tag end] as $ss
+    | if any(.services[]?; .type == "api") then "existing API entry"
+      elif any($listeners[]; .tag == "native-api") then "reserved tag in use"
+      elif ($port | test("^[1-9][0-9]{0,4}\\z") | not) or ($port | tonumber) > 65535 then "invalid port"
+      elif ($published | test("^[0-9]+\\z") | not) then "unknown published port"
+      elif ([$listeners[].listen_port, ($published | tonumber),
+             (.experimental.clash_api.external_controller | controller_port),
+             (.experimental.v2ray_api.listen | controller_port),
+             (.experimental.debug.listen | controller_port)] | index($port | tonumber)) then "port conflict"
+      # Only Shadowsocks has isolation rules. ShadowTLS must hand off to it.
+      elif any(.inbounds[]; if .type == "shadowtls" then (.detour as $d | $ss | index($d) == null)
+                             else .type != "shadowsocks" or .detour != null end)
+        or (.endpoints // [] | length > 0)
+        or any(.outbounds[]?; .type != "direct")
+        or ([.services[]? | select(.type == "ssm-api") | .listen] as $bind
+            | $bind != ["0.0.0.0"] and $bind != ["127.0.0.1"])
+        or any(.route.rules[]?; .override_address and
+              (.action == "route-options" or (.override_port // 0) == 0 or .override_port == ($port | tonumber)))
+      then "cannot verify proxy isolation"
+      else "" end' "$runtime/server.json")
+if [ "$problem" = "existing API entry" ]; then
+    jqi "$runtime/server.json" '.services |= map(select(.type != "api"))'
+fi
 sing-box check -C "$runtime"
+
+# The marker survives credential loss. Never replace an established key on boot.
+secret=sing-box-api.secret
+marker=.sing-box-api-initialized
+initialize_secret() (
+    umask 077
+    if [ ! -e "$marker" ]; then
+        if [ ! -e "$secret" ] && [ ! -L "$secret" ]; then
+            key=$(mktemp "$secret.XXXXXX") || exit 1
+            trap 'rm -f "$key"' EXIT
+            od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n' > "$key" || exit 1
+            [ "$(wc -c < "$key")" -eq 64 ] && mv "$key" "$secret" || exit 1
+        fi
+        touch "$marker" || exit 1
+    fi
+    [ -f "$secret" ] && [ ! -L "$secret" ] &&
+        [ "$(stat -c %a:%u:%h:%s "$secret")" = "600:$(id -u):1:64" ] &&
+        jq -en --rawfile key "$secret" '$key | test("^[0-9a-f]{64}$")' >/dev/null
+)
+
+warn_api() { echo "entrypoint: warning: native API disabled ($1)" >&2; }
+if ! initialize_secret; then
+    warn_api "missing or invalid credential"
+elif [ "$problem" = "existing API entry" ]; then
+    warn_api "$problem"
+elif [ "${SING_BOX_API_ENABLED:-false}" = true ]; then
+    if [ -n "$problem" ]; then
+        warn_api "$problem"
+    elif jq -e --rawfile key "$secret" --argjson port "$port" '
+        if ($key | test("^[0-9a-f]{64}\\z")) then
+            (.services[] | select(.type == "ssm-api") | .listen) as $listen
+            | .services += [{type:"api", tag:"native-api", listen:$listen,
+                           listen_port:$port, secret:$key, dashboard:false}]
+        else error("invalid credential") end' "$runtime/server.json" > "$runtime/candidate" &&
+        sing-box check -c "$runtime/candidate" >/dev/null 2>&1; then
+        mv "$runtime/server.json" "$runtime/protected"
+        mv "$runtime/candidate" "$runtime/server.json"
+    else
+        warn_api "configuration check failed"
+    fi
+fi
 
 # Record the checkpoint this boot restores so the API can recover pending usage resets.
 cache=cache/ssm-cache.json
@@ -134,4 +204,39 @@ else
 fi
 printf '%s\n' "${digest%% *}" >> cache/ssm-boots
 
+# sing-box check doesn't bind. On 1.14.2 a failed API bind is reported by the
+# tagged service after ssm-api starts. Stream logs without storing them and
+# retry only that failure, under the same boot checkpoint.
+watch_startup() {
+    native_failure=false
+    while IFS= read -r line; do
+        case "$line" in
+            *FATAL*"start service: finish-start service/api[native-api]:"*) native_failure=true ;;
+            *) printf '%s\n' "$line" >&2 ;;
+        esac
+    done
+    "$native_failure"
+}
+
+if [ -f "$runtime/protected" ]; then
+    mkfifo "$runtime/stderr"
+    watch_startup < "$runtime/stderr" &
+    watcher=$!
+    sing-box run -C "$runtime" 2> "$runtime/stderr" &
+    server=$!
+    # Forward container signals and let sing-box flush the SSM cache before exit.
+    trap 'kill -TERM "$server" 2>/dev/null || :; wait "$server"; exit $?' INT TERM
+    trap 'kill -HUP "$server" 2>/dev/null || :' HUP
+    while :; do
+        wait "$server" && status=0 || status=$?
+        kill -0 "$server" 2>/dev/null || break
+    done
+    trap - INT TERM HUP
+    if wait "$watcher" && [ "$status" -ne 0 ]; then
+        warn_api "listener startup failed"
+        mv "$runtime/protected" "$runtime/server.json"
+    else
+        exit "$status"
+    fi
+fi
 exec sing-box run -C "$runtime"

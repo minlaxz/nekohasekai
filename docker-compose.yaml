@@ -53,6 +53,8 @@ services:
       - SHADOWTLS_PASSWORD=${SHADOWTLS_PASSWORD?}
       - PUBLIC_IP=${PUBLIC_IP:-}
       - SING_BOX_LOG_LEVEL
+      - SING_BOX_API_ENABLED=${SING_BOX_API_ENABLED:-false}
+      - SING_BOX_API_PORT=${SING_BOX_API_PORT:-9091}
     volumes:
       - sing-box-configs:/sing-box
     # Loggings and others

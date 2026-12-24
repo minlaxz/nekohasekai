@@ -1,6 +1,10 @@
-"""Offline ShadowTLS smoke test. Requires sing-box, jq, curl and openssl."""
+# /// script
+# dependencies = ["grpcio", "fastapi[standard]", "httpx", "apscheduler", "sqlmodel", "alembic"]
+# ///
+"""Offline ShadowTLS and native API smoke test. Requires sing-box, jq, curl and openssl."""
 
 import hashlib
+import http.client
 import json
 import os
 import select
@@ -9,28 +13,35 @@ import socket
 import subprocess
 import tempfile
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
+
+import grpc
 
 HERE = Path(__file__).resolve().parent
 HOST = "127.0.0.1"
-USER = {"username": "alice", "uPSK": "AQEBAQEBAQEBAQEBAQEBAQ=="}
+PSK = "nj75pm4nlaslo8xm8xtK=="
+USER = {"username": "alice", "uPSK": "nj75pm4nlaslo8xm8xtKnj75"}
+
+
+def log_contents(log):
+    return os.pread(log.fileno(), log.tell(), 0)
 
 
 @contextmanager
-def running(args, port, **options):
-    with tempfile.TemporaryFile() as log, subprocess.Popen(args, stderr=log, **options) as process:
+def running(args, port, *, wait_for=b"", **options):
+    with tempfile.TemporaryFile() as log, subprocess.Popen(args, stdout=log, stderr=log, **options) as process:
         try:
             for _ in range(100):
                 if process.poll() is not None:
                     raise RuntimeError(f"{args[0]} exited during startup")
                 with socket.socket() as sock:
-                    if sock.connect_ex((HOST, port)) == 0:
+                    if wait_for in log_contents(log) and sock.connect_ex((HOST, port)) == 0:
                         break
                 time.sleep(0.05)
             else:
                 raise TimeoutError(args[0])
-            yield
+            yield log
         except Exception:
             log.seek(0)
             print(log.read().decode(errors="replace"))
@@ -64,14 +75,42 @@ def check_udp(public_port, private_port, target_port):
         assert not readable, "private UDP destination reached the echo server"
 
 
-def check_proxy(root, socks, ssm):
+def check_api(port, secret):
+    with grpc.insecure_channel(f"{HOST}:{port}") as channel:
+        version = channel.unary_unary("/daemon.StartedService/GetVersion")
+        for metadata in ((), (("authorization", "Bearer wrong"),)):
+            try:
+                version(b"", metadata=metadata, timeout=3, wait_for_ready=True)
+            except grpc.RpcError as error:
+                assert isinstance(error, grpc.Call)
+                assert error.code() == grpc.StatusCode.UNAUTHENTICATED, error.code()
+            else:
+                raise AssertionError("accepted missing or invalid bearer")
+        response = version(b"", metadata=(("authorization", f"Bearer {secret}"),), timeout=3)
+        # Version { string version = 1; int32 apiVersion = 2; } on the pinned release.
+        assert response == b"\x0a\x061.14.2\x10\x04", response
+    with closing(http.client.HTTPConnection(HOST, port, timeout=3)) as client:
+        client.request("GET", "/")
+        assert client.getresponse().status == 404
+
+
+def profile_server(tmp, root, ssm, port):
+    api = HERE.parent / "api"
+    env = dict(os.environ, APP_INTERNAL_CLIENT_DIR=str(root / "client"),
+               APP_INTERNAL_DB_PATH=str(tmp / "users.db"), APP_INTERNAL_SSM_UPSTREAM=f"http://{HOST}:{ssm}",
+               APP_HOST="localhost", APP_ADMIN_PASSWORD="test", APP_DEFAULT_DNS_PATH="/", NO_PROXY=HOST)
+    subprocess.run(["alembic", "upgrade", "head"], cwd=api, env=env, check=True)
+    return running(["uvicorn", "app.main:app", "--host", HOST, "--port", str(port), "--no-access-log"],
+                   port, cwd=api, env=env)
+
+
+def check_proxy(root, socks, ssm, profile):
     def request(host):
         return subprocess.run(["curl", "-s", "--max-time", "4", "--noproxy", "",
                                "--socks5-hostname", f"{HOST}:{socks}",
                                f"http://{host}:{ssm}/server/v1/"], check=False, capture_output=True)
 
-    ss_out, tls_out = json.loads((root / "client/outbounds.json").read_text())["outbounds"][:2]
-    ss_out["password"] += ":" + USER["uPSK"]
+    ss_out, tls_out = profile["outbounds"][:2]
     tls_out["tls"]["insecure"] = True
     public_port, private_port = ports(2, socket.SOCK_DGRAM)
     udp = {"type": "direct", "network": "udp", "listen": HOST, "override_port": ssm}
@@ -121,7 +160,7 @@ def make_legacy(server):
 
 
 def exercise(tmp, legacy, handshake_port):
-    ss, tls, ssm, clash, socks = ports(5)
+    ss, tls, ssm, clash, socks, native, fastapi = ports(7)
     defaults = tmp / "defaults"
     root = tmp / "volume"
     root.mkdir()
@@ -151,29 +190,75 @@ def exercise(tmp, legacy, handshake_port):
     env = dict(os.environ, TMPDIR=str(tmp), SING_BOX_ROOT=str(root), SING_BOX_DEFAULTS=str(defaults),
                PUBLIC_IP=HOST, SHADOWSOCKS_PORT=str(ss), SHADOWTLS_PORT=str(tls),
                SHADOWSOCKS_PASSWORD="AAAAAAAAAAAAAAAAAAAAAA==", SHADOWTLS_SNI=HOST,
-               SHADOWTLS_PASSWORD="test")
+               SHADOWTLS_PASSWORD="test", SING_BOX_API_PORT=str(native))
     users = f"http://{HOST}:{ssm}/server/v1/users"
     curl = ["curl", "-fsS", "--max-time", "5", "--noproxy", "*"]
     cache = root / "cache/ssm-cache.json"
+    secret_file = root / "sing-box-api.secret"
+    secret = None
     saved = None
-    for boot in range(3 if legacy else 2):
-        if boot:
-            if legacy and boot == 1:
+    scenarios = ["enabled", "repeat", "disabled", "collision", "malformed", "missing"]
+    if legacy:
+        scenarios = ["before-upgrade", "enabled", "repeat"]
+    with profile_server(tmp, root, ssm, fastapi) as api_log:
+        for boot, scenario in enumerate(scenarios):
+            if scenario == "enabled" and legacy:
                 make_legacy(root / "server")
-            before = {p: p.read_bytes() for p in (root / "server").glob("*.json")}
-            digest = hashlib.sha256(cache.read_bytes()).hexdigest()
-            env.update(SHADOWTLS_PASSWORD="changed", SHADOWSOCKS_PORT="1", SHADOWTLS_PORT="2")
-        with running(["sh", HERE / "entrypoint.sh"], ssm, env=env):
-            if not boot:
-                subprocess.run([*curl, users, "--json", json.dumps(USER)], check=True)
-            else:
-                assert all(p.read_bytes() == data for p, data in before.items())
-                boots = (root / "cache/ssm-boots").read_text().splitlines()
-                assert len(boots) == boot + 1 and boots[-1] == digest
-                assert json.loads(subprocess.check_output([*curl, users + "/alice"])) == saved
-            check_proxy(root, socks, ssm)
-            saved = json.loads(subprocess.check_output([*curl, users + "/alice"]))
-            assert saved["uplinkBytes"] > 0
+                # A pre-upgrade volume has no native credentials or initialization marker.
+                secret_file.unlink()
+                (root / ".sing-box-api-initialized").unlink()
+            if boot:
+                before = {p: p.read_bytes() for p in (root / "server").glob("*.json")}
+                digest = hashlib.sha256(cache.read_bytes()).hexdigest()
+                env.update(SHADOWTLS_PASSWORD="changed", SHADOWSOCKS_PORT="1", SHADOWTLS_PORT="2")
+            if scenario == "malformed":
+                secret_file.write_text("x" * 64)
+            if scenario == "missing":
+                secret_file.unlink()
+            env["SING_BOX_API_ENABLED"] = "false" if scenario in ("before-upgrade", "disabled") else "true"
+            with ExitStack() as stack:
+                if scenario == "collision":
+                    blocker = stack.enter_context(socket.socket())
+                    blocker.bind((HOST, native))
+                # On a real bind failure 1.14.2 briefly opens SSM before reporting the failure.
+                ready = b"warning: native API disabled" if scenario == "collision" else b""
+                log = stack.enter_context(running(["sh", HERE / "entrypoint.sh"], ssm, wait_for=ready, env=env))
+                if scenario == "enabled":
+                    secret = secret_file.read_text()
+                if scenario in ("enabled", "repeat"):
+                    assert secret_file.read_text() == secret
+                    check_api(native, secret)
+                else:
+                    with socket.socket() as sock:
+                        assert sock.connect_ex((HOST, native)) != 0
+                if scenario == "missing":
+                    assert not secret_file.exists()
+                if scenario == "malformed":
+                    assert secret_file.read_text() == "x" * 64
+                if not boot:
+                    subprocess.run([*curl, users, "--json", json.dumps(USER)], check=True)
+                else:
+                    assert all(p.read_bytes() == data for p, data in before.items())
+                    boots = (root / "cache/ssm-boots").read_text().splitlines()
+                    assert len(boots) == boot + 1 and boots[-1] == digest
+                    assert json.loads(subprocess.check_output([*curl, users + "/alice"])) == saved
+                profile = subprocess.check_output([*curl, f"http://{HOST}:{fastapi}/c?j=alice&k={PSK}"])
+                check_proxy(root, socks, ssm, json.loads(profile))
+                saved = json.loads(subprocess.check_output([*curl, users + "/alice"]))
+                assert saved["uplinkBytes"] > 0
+                logs = log_contents(log)
+                if secret:
+                    assert secret.encode() not in profile + logs + log_contents(api_log)
+                if scenario in ("collision", "malformed", "missing"):
+                    assert b"warning: native API disabled" in logs
+
+    if legacy:
+        # A mandatory listener failing to start must still fail the container.
+        with socket.socket() as blocker:
+            blocker.bind((HOST, tls))
+            result = subprocess.run(["sh", HERE / "entrypoint.sh"], env=env, check=False, capture_output=True, timeout=5)
+            assert result.returncode != 0 and b"address already in use" in result.stderr
+            assert b"native API disabled" not in result.stderr
 
 
 if __name__ == "__main__":

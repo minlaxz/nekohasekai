@@ -46,6 +46,8 @@ Edit `.env`:
 | `SHADOWTLS_PASSWORD` | yes | Shared handshake password |
 | `PUBLIC_IP` | no | Skips auto-detection |
 | `SING_BOX_LOG_LEVEL` | no | Server logging defaults to `warn`. See [troubleshooting](docs/upgrade.md#server-configuration-and-logging) |
+| `SING_BOX_API_ENABLED` | no | Set `true` to [validate the private native service](docs/upgrade.md#private-native-api). Off until Phase 1 qualification |
+| `SING_BOX_API_PORT` | no | Private gRPC port, default `9091`. Leave it unpublished |
 | `APP_HOST` | yes | Public hostname of the API, used in import links and Caddy |
 | `APP_ADMIN_PASSWORD` | yes | Admin password for dashboard sign-in and HTTP Basic. Unset disables admin access |
 | `APP_ADMIN_USER` | no | Admin username, default `admin` |
@@ -94,8 +96,8 @@ SING_BOX_ROOT=/path/to/scratch SHADOWSOCKS_PORT=1 SHADOWSOCKS_PASSWORD=$(openssl
 
 # Init tests. Omit SING_BOX to use a stub if sing-box is unavailable.
 SING_BOX=/path/to/sing-box sh scaffolds/entrypoint.test.sh
-# Offline ShadowTLS startup, isolation and restart checks (sing-box 1.14.2, Python 3, jq, curl, openssl)
-SING_BOX=/path/to/sing-box python3 scaffolds/isolation.test.py
+# Native authentication, fallback, profile delivery, TCP and UDP (sing-box 1.14.2, uv, jq, curl, openssl)
+SING_BOX=/path/to/sing-box uv run scaffolds/isolation.test.py
 cd api && uv run --with 'fastapi[standard]' --with httpx --with apscheduler --with sqlmodel --with alembic --with pytest pytest -q tests
 ```
 
