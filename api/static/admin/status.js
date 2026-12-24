@@ -6,10 +6,11 @@
   const interval = 2000;
   const windowMs = 60000;
   const points = [];
+  const plot = document.querySelector(".traffic-plot svg").viewBox.baseVal;
   let lastObservation = 0;
   let lastReceipt = 0;
   let gap = true;
-  let delay = interval;
+  let backoff = 0;
   let timer;
   let pending;
   let paused = false;
@@ -58,8 +59,8 @@
     field("rate-peak").textContent = points.length ? rate(peak) : "—";
     for (const direction of ["download", "upload"]) {
       const path = points.map((point, i) => {
-        const x = 600 * (1 - (end - point.time) / windowMs);
-        const y = 100 * (1 - point[direction] / peak);
+        const x = plot.width * (1 - (end - point.time) / windowMs);
+        const y = plot.height * (1 - point[direction] / peak);
         // Round caps on a zero-length segment make isolated observations visible.
         return i === 0 || point.gap ? `M${x},${y}h0` : `L${x},${y}`;
       });
@@ -89,8 +90,13 @@
     chart(sample);
   }
 
+  function canPoll() {
+    return !stopped && !paused && !document.hidden;
+  }
+
   async function poll() {
-    if (pending || stopped || paused || document.hidden) return;
+    if (pending || !canPoll()) return;
+    const started = performance.now();
     pending = new AbortController();
     const {signal} = pending;
     try {
@@ -108,20 +114,24 @@
       if (signal.aborted) return;
       stopped = sample.availability === "Disabled";
       render(sample);
-      delay = interval;
+      // A valid snapshot reports native health. Only failed HTTP reads back off.
+      backoff = 0;
     } catch {
       if (signal.aborted) return;
       render({availability: "Unavailable"});
-      delay = Math.min(delay * 2, 30000);
+      backoff = Math.min((backoff || interval) * 2, 30000);
     } finally {
       pending = null;
-      if (!stopped && !paused && !document.hidden) timer = setTimeout(poll, signal.aborted ? 0 : delay);
+      if (canPoll()) {
+        const delay = backoff || Math.max(0, interval - (performance.now() - started));
+        timer = setTimeout(poll, signal.aborted ? 0 : delay);
+      }
     }
   }
 
   function refresh() {
     clearTimeout(timer);
-    if (paused || document.hidden || stopped) {
+    if (!canPoll()) {
       gap = true;
       pending?.abort();
     } else {

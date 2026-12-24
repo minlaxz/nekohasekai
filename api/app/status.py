@@ -54,8 +54,8 @@ class LiveStatus:
         return self._snapshot
 
     async def _observe(self) -> None:
+        # Each subscription reads the instance start time once and owns its baseline.
         previous: native.Status | None = None
-        previous_start = None
         failure: Availability = "Unavailable"
         try:
             async with asyncio.timeout(FRAME_TIMEOUT) as timeout:
@@ -67,14 +67,13 @@ class LiveStatus:
                     upload = download = None
                     if (
                         frame.trafficAvailable and previous is not None
-                        and started_ms == previous_start and 0 < interval <= MAX_RATE_INTERVAL
+                        and 0 < interval <= MAX_RATE_INTERVAL
                         and frame.uplinkTotal >= previous.uplinkTotal
                         and frame.downlinkTotal >= previous.downlinkTotal
                     ):
                         upload = (frame.uplinkTotal - previous.uplinkTotal) / interval
                         download = (frame.downlinkTotal - previous.downlinkTotal) / interval
                     previous = frame if frame.trafficAvailable else None
-                    previous_start = started_ms
                     now = datetime.now(UTC)
                     elapsed = now.timestamp() - started_ms / 1000
                     self._snapshot = Snapshot(

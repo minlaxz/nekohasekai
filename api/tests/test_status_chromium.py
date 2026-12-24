@@ -37,7 +37,7 @@ def dashboard(user_store, fake_ssm, monkeypatch):
           window.fetch = async (url, options) => {
             if (url !== "/ssm/status") throw Error(url);
             requests++;
-            if (window.slow) await new Promise(resolve => setTimeout(resolve, 4000));
+            if (window.latency) await new Promise(resolve => setTimeout(resolve, latency));
             if (window.failure) return new Response(null, {status: failure});
             return Response.json({
               availability: "Live", observed_at: new Date().toISOString(),
@@ -94,7 +94,7 @@ def test_pause_resume_backoff_and_expiry(dashboard):
 
 def test_hidden_tab_suspends_even_during_a_slow_request(dashboard):
     page = dashboard
-    page.evaluate("window.slow = true")
+    page.evaluate("window.latency = 4000")
     page.clock.run_for(5000)
     assert page.evaluate("requests") == 2
     page.evaluate("""
@@ -106,3 +106,9 @@ def test_hidden_tab_suspends_even_during_a_slow_request(dashboard):
     assert page.evaluate("requests") == 2
     page.evaluate('window.hide = false; document.dispatchEvent(new Event("visibilitychange"))')
     assert page.evaluate("requests") == 3
+
+
+def test_polling_cadence_includes_network_time(dashboard):
+    dashboard.evaluate("window.latency = 200")
+    dashboard.clock.run_for(6300)
+    assert dashboard.evaluate("requests") == 4

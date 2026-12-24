@@ -115,22 +115,23 @@ def check_status(port, transfer, target):
         assert sample["memory_bytes"] > 0 and 0 <= sample["uptime_seconds"] < 60, sample
         assert sample["open_connections"] > 0, sample  # UDP echo flow is still tracked
         assert sample["upload_bytes_per_second"] is sample["download_bytes_per_second"] is None
+
+        def check_received(receiver, previous, active, idle):
+            with receiver.makefile("rb") as stream:
+                assert stream.read(len(payload)) == payload
+            current = next_status(admin, previous["observed_at"])
+            assert 450_000 < current[f"{active}_bytes_per_second"] < 600_000, current
+            assert current[f"{idle}_bytes_per_second"] < 1000, current
+            return current
+
         with socket.create_server((HOST, target)) as listener, socket.create_connection((HOST, transfer), 3) as client:
             listener.settimeout(3)
             client.sendall(payload)
             with listener.accept()[0] as peer:
                 peer.settimeout(3)
-                with peer.makefile("rb") as stream:
-                    assert stream.read(len(payload)) == payload
-                upload = next_status(admin, sample["observed_at"])
-                assert 450_000 < upload["upload_bytes_per_second"] < 600_000, upload
-                assert upload["download_bytes_per_second"] < 1000, upload
+                upload = check_received(peer, sample, "upload", "download")
                 peer.sendall(payload)
-                with client.makefile("rb") as stream:
-                    assert stream.read(len(payload)) == payload
-                download = next_status(admin, upload["observed_at"])
-                assert 450_000 < download["download_bytes_per_second"] < 600_000, download
-                assert download["upload_bytes_per_second"] < 1000, download
+                check_received(client, upload, "download", "upload")
 
 
 def profile_server(tmp, root, ssm, fastapi_port, native_port):
