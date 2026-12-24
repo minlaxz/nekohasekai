@@ -1,120 +1,79 @@
-# Why every sing-box inbound has a `tls` block
+# What inbound TLS protects in sing-box
 
-Applies to: `ccm`, `ssm-api`, `trojan`, `naive`, `vmess`, `vless`, `hysteria2`, `tuic`, `anytls`, `http`, `mixed`. Not every listener has the field: `socks`, `shadowsocks` and `shadowtls` inbounds do not.
-
-See also: [outbound-tls](outbound-tls.md), the client-side half of the same handshake.
-
-## One idea
-
-`tls` on an inbound/service = **encrypt the wire between the client and sing-box**.
-
-It never touches the upstream side. sing-box's own connections to the internet
-(Anthropic API for `ccm`, the destination site for a proxy) are governed by
-`detour` / outbound config, not by the inbound `tls` block.
+An inbound is a listener that accepts connections from clients. Some services
+also accept connections, including the Shadowsocks management API (`ssm-api`).
+When the listener supports `tls`, enabling it encrypts the connection between
+the client and sing-box.
 
 ```
- client ──── inbound tls{} ────▶ sing-box ──── outbound / detour ────▶ destination
-            (your knob)                       (separate config)
+client ── inbound TLS ──▶ sing-box ── outbound connection ──▶ destination
 ```
 
-Rule: **`tls` is mandatory iff the listener is reachable from a network you do not own.**
+For a proxy, the outbound connection has its own [TLS settings](outbound-tls.md).
+For a management service, the request ends at sing-box.
 
-## Example: `ccm` (Claude Code Multiplexer)
+## Example with `ssm-api`
 
-### Without `tls`
+The management API can add and remove Shadowsocks users. The following
+`services` entry assumes a Shadowsocks inbound tagged `shadowsocks` with
+`managed` enabled.
+
+### Without TLS
 
 ```
-remote laptop                internet / LAN                 your box (sing-box)         Anthropic
-┌──────────────┐   http://box:8080   ┌────────────┐   https://api.anthropic.com  ┌──────────┐
-│ claude code  │ ══════════════════▶ │ ccm service│ ════════════════════════════▶│ API      │
-│ AUTH_TOKEN=  │  plaintext:         │ users[]    │  OAuth token from            │          │
-│ ak-ccm-alice │  - bearer token     │ check      │  ~/.claude/.credentials.json │          │
-└──────────────┘  - prompts/code     └────────────┘  (always TLS, not your knob) └──────────┘
-                  - responses
-        ▲
-        │ anyone on path (wifi, ISP, VPS neighbour) reads token → replays it → burns your subscription
+admin client ── HTTP over loopback ──▶ ssm-api on 127.0.0.1:8888
 ```
 
 ```json
 {
-  "type": "ccm",
-  "listen": "0.0.0.0",
-  "listen_port": 8080,
-  "users": [{ "name": "alice", "token": "ak-ccm-alice" }]
+  "type": "ssm-api",
+  "listen": "127.0.0.1",
+  "listen_port": 8888,
+  "servers": { "/": "shadowsocks" }
 }
 ```
 
-Client:
+Loopback keeps requests on the same host. Anyone who can reach this listener
+can manage users. Sending the same HTTP requests across an untrusted network
+would also expose user keys to anyone who can read the traffic.
 
-```sh
-ANTHROPIC_BASE_URL=http://box:8080 ANTHROPIC_AUTH_TOKEN=ak-ccm-alice claude
-```
-
-Consequences:
-
-- Bearer token, prompts, code, responses all cleartext on the wire.
-- Captured token = full Claude usage on your account, no OAuth needed.
-- Acceptable only when the wire is already private: localhost, tailscale/Mesh, WireGuard.
-
-### With `tls`
+### With TLS
 
 ```
-remote laptop                internet                       your box (sing-box)         Anthropic
-┌──────────────┐  https://box:8443   ┌────────────┐   https://api.anthropic.com  ┌──────────┐
-│ claude code  │ ═══[encrypted]════▶ │ tls{} term │ ════════════════════════════▶│ API      │
-│ AUTH_TOKEN   │                     │ ccm service│                              │          │
-└──────────────┘                     └────────────┘                              └──────────┘
-        ▲
-        │ on-path sees: SNI "box.example.com" + byte sizes. no token, no prompts.
+admin client ── HTTPS over a private network ──▶ ssm-api with TLS
 ```
+
+For a remote client, bind the listener to a private address, restrict access
+to trusted clients and add this field to the service.
 
 ```json
 {
-  "type": "ccm",
-  "listen": "0.0.0.0",
-  "listen_port": 8443,
-  "users": [{ "name": "alice", "token": "ak-ccm-alice" }],
   "tls": {
     "enabled": true,
-    "server_name": "box.example.com",
-    "acme": { "domain": "box.example.com", "email": "you@example.com" }
+    "certificate_path": "/etc/sing-box/server.crt",
+    "key_path": "/etc/sing-box/server.key"
   }
 }
 ```
 
-Client:
+The client must trust the certificate and verify the server name. This
+protects requests in transit. To control who can make requests, use a firewall,
+mutual TLS or an authenticating reverse proxy.
 
-```sh
-ANTHROPIC_BASE_URL=https://box.example.com:8443 ANTHROPIC_AUTH_TOKEN=ak-ccm-alice claude
-```
-
-Consequences:
-
-- Need a domain and a certificate. ACME needs port 80 (HTTP challenge) or 443 (TLS-ALPN challenge) reachable; a `dns01_challenge` needs neither. Or use `certificate_path` / `key_path`.
-- Inline `acme` is deprecated in sing-box 1.14.0 and will be removed in 1.16.0; the replacement is `certificate_provider` (since 1.14.0).
-- Self-signed cert: Claude Code (Node) rejects it unless `NODE_EXTRA_CA_CERTS` is set.
-- Safe on the public internet. Same wire protection as Anthropic's own endpoint.
-
-### Third option: terminate TLS elsewhere
+### When a reverse proxy handles TLS
 
 ```
-remote laptop         internet          edge (Caddy / nginx / tailscale)   sing-box (127.0.0.1)
-┌────────────┐  https / wireguard  ┌──────────────┐   plain http, loopback  ┌────────────┐
-│ claude code│ ═══[encrypted]════▶ │ TLS ends here│ ───────────────────────▶│ ccm, no tls│
-└────────────┘                     └──────────────┘                         └────────────┘
+admin client ── HTTPS ──▶ authenticating reverse proxy ── HTTP over loopback ──▶ ssm-api
 ```
 
-No `tls` in sing-box, bind `listen: "127.0.0.1"`. Encryption lives in the layer in front.
-A tailscale / WireGuard mesh is this option: the mesh encrypts, so `tls` is redundant.
+If the proxy runs on the same host, keep the loopback listener from the first
+example. Only the proxy needs a server certificate.
 
-## Same concept, other inbounds
+## What each listener exposes without TLS
 
-The wire threat is identical. What differs is *what* leaks and *what the protocol does if TLS is missing*.
-
-| Inbound     | Auth material on wire       | Without `tls`                                      | Notes                                                        |
+| Listener    | Auth material on wire       | Without `tls`                                      | Notes                                                        |
 |-------------|-----------------------------|----------------------------------------------------|--------------------------------------------------------------|
-| `ccm`       | bearer token, prompts       | token replay, prompt/code leak                     | HTTP service; TLS optional                                   |
-| `ssm-api`   | API key                     | admin API hijack                                   | same shape as `ccm`                                          |
+| `ssm-api`   | user keys in API requests and responses | exposed keys and management traffic | Restrict access even with TLS enabled. |
 | `trojan`    | SHA224(password) in header  | password hash replay + all traffic cleartext        | protocol *designed* to look like HTTPS; `tls` effectively required, no `tls` = not trojan anymore |
 | `naive`     | user:pass (HTTP basic)      | credentials cleartext; real naive clients cannot connect | naive is HTTP/2 CONNECT over TLS. sing-box only *rejects* a missing `tls` for the QUIC network; over TCP it starts, for use behind a TLS-terminating front |
 | `vmess`     | none plain (UUID never sent; header AEAD only with `alter_id: 0`) | fingerprintable; payload is cleartext if the client chose `security: none` or `zero` | `tls` optional, recommended. vmess encrypts the payload only when the client's `security` says so |
@@ -126,11 +85,11 @@ The wire threat is identical. What differs is *what* leaks and *what the protoco
 | `http` / `mixed` | user:pass              | credentials + traffic cleartext                    | LAN / loopback only without `tls`. The `mixed` docs page omits the field, but the source accepts it (shared options struct with `http`) |
 | `socks`     | user:pass                   | credentials + traffic cleartext                    | no `tls` field at all; LAN / loopback only                   |
 
-Three buckets:
+### How listeners handle TLS
 
 ```
                  ┌───────────────────────────┐
-  tls optional   │ ccm  ssm-api  vmess  http │  runs without it; unsafe outside private nets
+  tls optional   │ ssm-api  vmess  http      │  runs without it, unsafe outside private nets
                  │ mixed                     │
                  ├───────────────────────────┤
   tls required   │ hysteria  hysteria2  tuic │  docs mark ==Required==; QUIC cannot run without it
@@ -162,7 +121,7 @@ Three buckets:
 
 Client-only fields (`insecure`, `utls`, `disable_sni`, ...) are in [outbound-tls](outbound-tls.md).
 
-## Decision
+## When TLS is optional for the protocol
 
 ```
 Is the listener reachable from a network you don't own?
@@ -176,7 +135,7 @@ Is the listener reachable from a network you don't own?
 
 ## References
 
-- CCM service: https://sing-box.sagernet.org/configuration/service/ccm/
+- [SSM API service](https://sing-box.sagernet.org/en/docs/configuration/service/ssm-api/)
 - Shared TLS fields: https://sing-box.sagernet.org/configuration/shared/tls/
 - Listen fields: https://sing-box.sagernet.org/configuration/shared/listen/
 - Certificate provider (since 1.14.0): https://sing-box.sagernet.org/configuration/shared/certificate-provider/
