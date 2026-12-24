@@ -145,7 +145,7 @@ async def _exists(username: str) -> bool:
     boot = usage.confirmed_boot()
     if username in await _ssm_usernames():
         return True
-    if identity.observe(username, None):
+    if identity.observe(username, None, boot):
         store.reconcile_ambiguity({username}, boot)
     return False
 
@@ -187,7 +187,7 @@ async def _checked_live(username: str, entry: dict | None, ref: str | None = Non
     if live and live.get("username") != username:
         raise IdentityMismatch()
     if not entry:
-        if identity.observe(username, live):
+        if identity.observe(username, live, boot):
             store.reconcile_ambiguity({username}, boot)
         if ref is not None and identity.transient_ref(username) != ref:
             raise StaleIdentity()

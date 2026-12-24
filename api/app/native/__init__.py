@@ -24,6 +24,7 @@ from .started_service_pb2_grpc import StartedServiceStub
 
 _reported_version: tuple[str, int] | None = None
 CONNECTION_INTERVAL = 2  # seconds
+MAX_MESSAGE_BYTES = 1 << 20
 
 
 def _record_version(core: str, api: int) -> None:
@@ -73,7 +74,13 @@ async def _service() -> AsyncIterator[tuple[StartedServiceStub, tuple[tuple[str,
     metadata = (("authorization", f"Bearer {secret}"),)
     try:
         async with grpc.aio.insecure_channel(
-            f"{host}:{port}", options=(("grpc.enable_http_proxy", 0),)
+            f"{host}:{port}", options=(
+                ("grpc.enable_http_proxy", 0),
+                ("grpc.max_receive_message_length", MAX_MESSAGE_BYTES),
+                # Keep transport flow control bounded even on a fast local link.
+                ("grpc.http2.bdp_probe", 0),
+                ("grpc.http2.lookahead_bytes", 0),
+            )
         ) as channel:
             client = StartedServiceStub(channel)
             version = await client.GetVersion(Empty(), metadata=metadata, timeout=2)

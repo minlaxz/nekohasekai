@@ -16,6 +16,7 @@ IDLE_SECONDS = 30
 FRAME_TIMEOUT = 30
 STALE_SECONDS = 6
 SLOW_RETRY_SECONDS = 60
+RETRY_RESET_SECONDS = 6
 MAX_RATE_INTERVAL = 3  # Allow one second of jitter on a two-second sample.
 
 Availability = Literal["Disabled", "Connecting", "Live", "Stale", "Unavailable", "Incompatible", "Misconfigured"]
@@ -39,6 +40,7 @@ class UserConnections(Observation):
     rates: dict[str, UserRate | None] = field(default_factory=dict)
     last_activity: dict[str, str] = field(default_factory=dict)
     traffic_after_revocation: list[str] = field(default_factory=list)
+    complete: bool = False  # Required for control, in addition to per-identity checks.
 
 
 @dataclass(frozen=True)
@@ -65,7 +67,7 @@ class LiveFeed(ABC, Generic[Sample]):
 
     def _connecting(self) -> None:
         self._snapshot = self._sample("Connecting", self._snapshot.observed_at)
-        self._received = monotonic()
+        self._connected_at = self._received = monotonic()
 
     def view(self) -> Sample:
         if (os.getenv("SING_BOX_API_ENABLED") or "true") != "true":
@@ -86,6 +88,7 @@ class LiveFeed(ABC, Generic[Sample]):
         next_warning = 0.0
         while True:
             failure: Availability
+            self._connected_at = monotonic()
             try:
                 await self._subscribe()
                 failure = "Unavailable"  # Even a clean EOF ends observation.
@@ -96,7 +99,12 @@ class LiveFeed(ABC, Generic[Sample]):
             except Exception:  # noqa: BLE001 - transport details may contain secrets
                 failure = "Unavailable"
 
-            if self._snapshot.availability == "Live":
+            # TaskGroup can report a stream error ahead of a concurrent idle
+            # or shutdown cancellation. Never start another retry in that case.
+            if self._task and self._task.cancelling():
+                return
+            # One successful reset followed by immediate overload is still a failing stream.
+            if self._received - self._connected_at >= RETRY_RESET_SECONDS:
                 backoff = 1
             self._snapshot = self._sample(failure, self._snapshot.observed_at)
             if monotonic() >= next_warning:

@@ -51,7 +51,7 @@ def test_status_requires_admin_and_same_origin_even_for_allowed_cors_origins(bro
         "availability": "Disabled", "observed_at": None, "open_connections": None,
         "memory_bytes": None, "uptime_seconds": None,
         "user_connections": {"availability": "Disabled", "observed_at": None, "counts": {}, "rates": {},
-                             "last_activity": {}, "traffic_after_revocation": []},
+                             "complete": False, "last_activity": {}, "traffic_after_revocation": []},
         "upload_bytes_per_second": None, "download_bytes_per_second": None,
     }
 
@@ -170,7 +170,7 @@ def test_tabs_share_one_observation_independent_of_accounting(native, browser, f
         "availability": "Live", "observed_at": first["observed_at"], "open_connections": 7,
         "upload_bytes_per_second": None, "download_bytes_per_second": None,
         "user_connections": {"availability": "Disabled", "observed_at": None, "counts": {}, "rates": {},
-                             "last_activity": {}, "traffic_after_revocation": []},
+                             "complete": False, "last_activity": {}, "traffic_after_revocation": []},
         "memory_bytes": 12345678, "uptime_seconds": int(observed.timestamp() - native.started / 1000),
     }
     assert browser.get(STATUS, auth=ADMIN).json() == first
@@ -557,7 +557,7 @@ def test_directory_counts_only_open_authenticated_connections(connections, brows
     assert first == {"availability": "Live", "observed_at": first["observed_at"],
                      "counts": {refs["alice"]: 1, refs["Alice"]: 2},
                      "rates": {refs["alice"]: None, refs["Alice"]: None},
-                     "last_activity": {}, "traffic_after_revocation": []}
+                     "complete": True, "last_activity": {}, "traffic_after_revocation": []}
     assert first["observed_at"]
     response = browser.get(STATUS, auth=ADMIN).text
     for value in ("private-flow", "192.0.2.", "private.test", "/bin/test", "b" * 24):
@@ -582,6 +582,7 @@ def test_idle_connections_are_live_then_closes_and_resets_replace_counts(connect
         opened("three"), pb.ConnectionEvent(id="three", closedAt=123),
     ]))
     third = wait_for_users(browser, after=second["observed_at"])
+    assert third["complete"] is False  # Missing close totals leave the byte observation incomplete.
     assert third["counts"] == {ref: 1}
     assert browser.get(STATUS, auth=ADMIN).json()["availability"] == "Stale"
     connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("two", closed=999)]))
@@ -688,3 +689,181 @@ def test_dispute_detected_by_directory_immediately_withholds_cached_count(connec
     sample = browser.get(STATUS, auth=ADMIN).json()["user_connections"]
     assert sample["counts"].get(ref) is None
     assert f'data-connections-for="{ref}"' not in page
+
+
+def test_full_stress_reset_then_one_extra_flow_sheds_only_user_detail(connections, browser):
+    ref = directory(browser)["alice"]
+    connections.frames.put(pb.Status(memory=1234, trafficAvailable=True, connectionsIn=2000))
+    history = [opened(f"closed-{i}", closed=1) for i in range(1000)]
+    flows = [opened(str(i)) for i in range(2000)]
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=history + flows))
+    full = wait_for_users(browser)
+    assert full["counts"] == {ref: 2000}
+    assert full["complete"] is True
+    connections.batches.put(pb.ConnectionEvents(events=[opened("overflow")]))
+    assert connections.connections_closed.wait(1)
+    with ThreadPoolExecutor(max_workers=5) as tabs:
+        snapshots = list(tabs.map(lambda _: browser.get(STATUS, auth=ADMIN).json(), range(5)))
+    for sample in snapshots:
+        assert sample["availability"] == "Live" and sample["memory_bytes"] == 1234
+        lost = sample["user_connections"]
+        assert lost["availability"] == "Unavailable" and lost["observed_at"] == full["observed_at"]
+        assert lost["complete"] is False
+        assert lost["counts"] == lost["rates"] == {}
+    assert connections.connection_subscriptions == connections.subscriptions == 1
+    connections.started += 5000
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=flows[:500] + history))
+    recovered = wait_for_users(browser)
+    assert recovered["counts"] == {ref: 500} and recovered["rates"] == {ref: None}
+    assert recovered["complete"] is True
+    assert connections.connection_subscriptions == 2 and connections.subscriptions == 1
+
+
+@pytest.mark.parametrize("fault", ["history", "bytes", "missing-id", "update", "missing-flow", "missing-owner", "negative"])
+def test_reject_incomplete_or_oversized_reset_before_publication(connections, browser, fault):
+    events = [opened("valid")]
+    if fault == "history":
+        events.extend(opened(f"old-{i}", closed=1) for i in range(3000))
+    elif fault == "bytes":
+        events.append(opened("large", inbound="x" * (1 << 20)))
+    elif fault == "missing-id":
+        events.append(opened(""))
+    elif fault == "update":
+        events.append(pb.ConnectionEvent(id="partial", type=pb.CONNECTION_EVENT_UPDATE))
+    elif fault == "missing-owner":
+        events.append(opened("unattributed", name=""))
+    elif fault == "negative":
+        events[0].connection.uplinkTotal = -1
+    else:
+        events.append(pb.ConnectionEvent(id="missing"))
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=events))
+    wait_for_users(browser, "Connecting")
+    assert connections.connections_closed.wait(1)
+    sample = wait_for_users(browser, "Unavailable")
+    assert sample["observed_at"] is None and sample["counts"] == sample["rates"] == {}
+
+
+def test_churn_sheds_pending_deltas_even_when_few_flows_stay_open(connections, browser):
+    ref = directory(browser)["alice"]
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("steady")]))
+    live = wait_for_users(browser)
+    for base in range(0, 2048, 256):
+        events = []
+        for i in range(base, base + 256):
+            events.extend([opened(str(i)), pb.ConnectionEvent(
+                id=str(i), type=pb.CONNECTION_EVENT_CLOSED, uplinkDelta=100)])
+        connections.batches.put(pb.ConnectionEvents(events=events))
+    connections.batches.put(pb.ConnectionEvents(events=[opened("extra")]))
+    assert connections.connections_closed.wait(1)
+    lost = wait_for_users(browser, "Unavailable")
+    assert lost["observed_at"] == live["observed_at"] and not lost["counts"]
+    connections.batches.put(pb.ConnectionEvents(reset=True))
+    recovered = wait_for_users(browser)
+    assert recovered["counts"] == {ref: 0} and recovered["last_activity"] == {}
+
+
+def test_stalled_observation_cannot_block_profiles_quota_reset_or_reconciliation(
+        connections, browser, fake_ssm, monkeypatch):
+    from app import utils
+
+    template = main.load_template(str(Path(__file__).resolve().parents[2] / "scaffolds/client"))
+    monkeypatch.setattr(main, "load_template", lambda: template)
+    monkeypatch.setattr(utils, "APP_DEFAULT_QUOTA_IN_BYTES", 10)
+    alice = fake_ssm.users["alice"]
+    alice.update(uplinkBytes=11, downlinkBytes=0)
+    fake_ssm.stats_rows = [alice]
+    params = {"j": "alice", "k": "a" * 20 + "==", "dp": "/q"}
+    browser.post("/ssm/create", auth=ADMIN, data={"username": "bob"}).raise_for_status()
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("first")]))
+    first = wait_for_users(browser)
+    stalled = Event()
+    release = Event()
+    list_users = fake_ssm.list_users
+
+    async def delay_one_read():
+        rows = await list_users()
+        if not stalled.is_set():
+            stalled.set()
+            while not release.is_set():
+                await asyncio.sleep(0.01)
+        return rows
+
+    monkeypatch.setattr(fake_ssm, "list_users", delay_one_read)
+    assert stalled.wait(3)
+
+    def account_operations():
+        assert browser.get("/c", params=params).status_code == 400
+        browser.post("/ssm/reset-usage", auth=ADMIN, data={"username": "alice"}).raise_for_status()
+        assert browser.get("/c", params=params).status_code == 200
+        browser.post("/ssm/disable", auth=ADMIN, data={"username": "bob"}).raise_for_status()
+        assert "bob" not in fake_ssm.users
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        try:
+            worker.submit(account_operations).result(timeout=1)
+        finally:
+            release.set()
+    # Membership changed while the old list was in flight. Never publish it.
+    lost = wait_for_users(browser, "Unavailable")
+    assert lost["observed_at"] == first["observed_at"] and not lost["counts"]
+
+
+def test_brief_resets_do_not_defeat_backoff_under_repeated_overload(connections, browser):
+    for _ in range(2):
+        connections.batches.put(pb.ConnectionEvents(reset=True))
+        wait_for_users(browser)
+        connections.batches.put(pb.ConnectionEvents(events=[opened("old", closed=1)] * 4097))
+        wait_for_users(browser, "Unavailable")
+    failed = time.monotonic()
+    connections.batches.put(pb.ConnectionEvents(reset=True))
+    wait_for_users(browser)
+    assert time.monotonic() - failed >= 1.5
+    assert connections.connection_subscriptions == 3
+
+
+def test_overflow_invalidates_snapshot_before_slow_membership_read_finishes(
+        connections, browser, fake_ssm, monkeypatch):
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("active")]))
+    live = wait_for_users(browser)
+    reading, cancelling, release = Event(), Event(), Event()
+
+    async def slow_read():
+        reading.set()
+        try:
+            await asyncio.sleep(10)
+        finally:
+            cancelling.set()
+            while not release.is_set():
+                await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(fake_ssm, "list_users", slow_read)
+    try:
+        assert reading.wait(3)
+        # Each frame fits individually. The third exceeds 2 MiB before publication.
+        batch = pb.ConnectionEvents(events=[opened("ignored", inbound="x" * 800_000)])
+        for _ in range(3):
+            connections.batches.put(batch)
+        assert cancelling.wait(1)
+        lost = browser.get(STATUS, auth=ADMIN).json()["user_connections"]
+        assert lost["availability"] == "Unavailable" and lost["observed_at"] == live["observed_at"]
+        assert not lost["complete"] and not lost["counts"]
+    finally:
+        release.set()
+
+
+def test_pending_names_from_overload_do_not_follow_a_verified_restart(
+        connections, browser, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.usage.SSM_CACHE", tmp_path / "ssm-cache.json")
+    boots = tmp_path / "ssm-boots"
+    boots.write_text("a" * 64 + "\n")
+    connections.batches.put(pb.ConnectionEvents(reset=True))
+    wait_for_users(browser)
+    connections.batches.put(pb.ConnectionEvents(events=[opened("orphan", "later")]))
+    connections.batches.put(pb.ConnectionEvents(events=[opened("old", closed=1)] * 4097))
+    assert connections.connections_closed.wait(1)
+    connections.started += 5000
+    boots.write_text(("a" * 64 + "\n") * 2)
+    browser.post("/ssm/create", auth=ADMIN, data={"username": "later"}).raise_for_status()
+    ref = directory(browser)["later"]
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("new", "later")]))
+    assert wait_for_users(browser)["counts"][ref] == 1

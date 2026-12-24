@@ -49,7 +49,7 @@ _secret = secrets.token_bytes(32)
 _transient: dict[str, tuple[bytes, str]] = {}
 # NEW can arrive between directory snapshots. Check these authenticated names
 # before admitting a new owner, even when the next full poll hasn't run yet.
-_pending: set[str] = set()
+_pending: dict[str, int] = {}
 # A User record keeps its identity through disable and enable. Its SSM counters do not.
 _counter_generations: dict[str, object] = {}
 counter_revision = 0
@@ -66,8 +66,17 @@ def invalidate_counter_generation(name: str, *, changing_membership: bool = Fals
         counter_revision += 1
 
 
-def note_connection(name: str) -> None:
-    _pending.add(name)
+def note_connection(name: str, boot: int) -> None:
+    # Failed subscriptions can accumulate names before the next SSM resolution.
+    # Never evict a pending identity to make room for a new observation.
+    if len(_pending) >= 4_096 and name not in _pending:
+        raise ConnectionError
+    _pending[name] = boot
+
+
+def _may_survive(name: str, boot: int) -> bool:
+    previous = _pending.get(name)
+    return previous is not None and (previous < 0 or boot <= previous)
 
 
 def forget(name: str) -> None:
@@ -79,12 +88,12 @@ def transient_ref(name: str) -> str | None:
     return current[1] if current else None
 
 
-def observe(name: str, live: dict | None) -> bool:
+def observe(name: str, live: dict | None, boot: int) -> bool:
     """Called under the membership lock. Return whether a known identity changed."""
     previous = _transient.get(name)
     if not live:
         forget(name)
-        return previous is not None or name in _pending
+        return previous is not None or _may_survive(name, boot)
     fingerprint = hmac.digest(_secret, (live.get("uPSK") or "").encode(), "sha256")
     if previous and previous[0] == fingerprint:
         return False
@@ -104,14 +113,15 @@ def resolve(records: dict[str, dict], live: dict[str, dict], boot: int,
         invalidate_counter_generation(name)
     # A matching SSM-only import has an existing owner. An unknown name
     # with a surviving flow needs the same boot marker as a deleted user.
-    changed = _pending - live.keys() - (records.keys() - set(imported))
+    pending = {name for name in _pending if _may_survive(name, boot)}
+    changed = pending - live.keys() - (records.keys() - set(imported))
     for name in _transient.keys() | live.keys():
         if name in records:
             # A matching import changes the reference but keeps the same live user.
-            if name in _transient and observe(name, live.get(name)):
+            if name in _transient and observe(name, live.get(name), boot):
                 changed.add(name)
             forget(name)
-        elif observe(name, live.get(name)):
+        elif observe(name, live.get(name), boot):
             changed.add(name)
     changes = store.reconcile_ambiguity(disputed | changed, boot)
     _pending.clear()

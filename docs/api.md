@@ -232,7 +232,7 @@ A row with both `admin=true` and `disabled=true` rejects the entire import. For 
 `GET /ssm/status` returns the latest instance sample with `Cache-Control: no-store`. Browser reads require the dashboard origin even if `APP_CORS_ORIGINS` lists other origins. HTTP Basic clients can omit the browser origin.
 
 ```json
-{"availability":"Live","observed_at":"2026-12-24T12:01:02Z","open_connections":7,"memory_bytes":52428800,"uptime_seconds":75,"upload_bytes_per_second":512.0,"download_bytes_per_second":2048.0,"user_connections":{"availability":"Disabled","observed_at":null,"counts":{},"rates":{},"last_activity":{},"traffic_after_revocation":[]}}
+{"availability":"Live","observed_at":"2026-12-24T12:01:02Z","open_connections":7,"memory_bytes":52428800,"uptime_seconds":75,"upload_bytes_per_second":512.0,"download_bytes_per_second":2048.0,"user_connections":{"availability":"Disabled","complete":false,"observed_at":null,"counts":{},"rates":{},"last_activity":{},"traffic_after_revocation":[]}}
 ```
 
 Open connections counts tracked inbound connections, including packet flows. Memory is the Linux process RSS. Uptime starts when sing-box attaches the service. Missing readings are `null`. The UTC timestamp identifies the last successful observation and stays `null` until the first sample.
@@ -262,6 +262,7 @@ With the [Phase 2 preview enabled](upgrade.md#private-native-api), the same stat
 ```json
 {
   "availability": "Live",
+  "complete": true,
   "observed_at": "2026-12-24T12:01:04Z",
   "counts": {"ref1": 1, "ref2": 0, "ref3": null},
   "rates": {
@@ -277,6 +278,8 @@ With the [Phase 2 preview enabled](upgrade.md#private-native-api), the same stat
 Keys are opaque `identity_ref` values from the directory, abbreviated here. Ignore missing references and refresh the directory after an account change. A dash means no trustworthy count. Counts require the managed Shadowsocks inbound, an exact username and an undisputed identity. SSM-only users qualify. Disabled and expired users can retain open flows after removal from SSM. An idle flow counts. Opening a connection says nothing about human presence, device count or Last fetch.
 
 Visible tabs share one connection subscription. FastAPI waits up to five seconds for a complete reset on each connection, excludes closed history and discards the old set on failure. Every two seconds it verifies the instance start time and rechecks SSM membership independently of the status stream. No connection events are required while idle. The timestamp records the latest successful check. Outside `Live`, counts, rates and revocation warnings are empty. Pausing or leaving the dashboard also stops these reads after the shared 30-second grace period.
+
+When the [collector limits](monitoring-overload.md) are exceeded, the directory reports `Unavailable` and then `Connecting` while it rebuilds. Instance status can stay live. Treat `complete: false` or a missing flag as unsafe for control. A missing final byte count can leave the open count known but the affected speed unknown and the observation incomplete. A complete observation still requires fresh instance and identity checks before any future control action.
 
 `rates` gives approximate client upload and download bytes per second, including final increments where available. `null` means a trusted interval is unavailable. `last_activity` includes timestamps observed since FastAPI started and can advance from background SSM samples during a native outage. The directory read also includes timestamps persisted before startup. `traffic_after_revocation` lists users with bytes observed during their current revocation on the current connection subscription.
 

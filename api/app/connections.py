@@ -12,6 +12,10 @@ from app.activity import LastActivity
 from app.native import started_service_pb2 as pb
 from app.status import MAX_RATE_INTERVAL, LiveFeed, UserConnections, UserRate
 
+MAX_OPEN = 2_000
+MAX_RESET = MAX_OPEN + 1_000  # API v4 also sends its recently closed history as NEW.
+MAX_EVENTS = 4_096  # Between publications, including duplicates and replacement resets.
+
 
 def enabled() -> bool:
     return os.getenv("SING_BOX_USER_ACTIVITY_ENABLED") == "true"
@@ -32,8 +36,11 @@ class Transfer:
 
 
 class ConnectionWindow:
-    def __init__(self, inbound: str) -> None:
+    def __init__(self, inbound: str, boot: int) -> None:
         self.inbound = inbound
+        self.boot = boot
+        self.events = 0
+        self.bytes_received = 0
         self.flows: dict[str, Flow] = {}
         self.transfers: dict[str, Transfer] = {}
         self.incomplete: set[str] = set()
@@ -51,7 +58,15 @@ class ConnectionWindow:
             batch.Clear()
 
     def _apply(self, batch: pb.ConnectionEvents) -> None:
+        # Consume directly from gRPC, without a second queue. Charge even empty
+        # frames, and never replenish the budget until publication succeeds.
+        self.events += max(1, len(batch.events))
+        self.bytes_received += batch.ByteSize()
+        if self.events > MAX_EVENTS or self.bytes_received > 2 * native.MAX_MESSAGE_BYTES:
+            raise ConnectionError
         if batch.reset:
+            if len(batch.events) > MAX_RESET:
+                raise ConnectionError
             self.flows.clear()
             self.transfers.clear()
             self.incomplete.clear()
@@ -59,6 +74,7 @@ class ConnectionWindow:
             self.previously_closed.clear()
             self.previous_at = None
             self.previous_refs.clear()
+            self.revoked_transfers.clear()
         closed: set[str] = set()
         opened: dict[str, str] = {}
         updates: set[tuple[str, int, int]] = set()
@@ -66,7 +82,13 @@ class ConnectionWindow:
         interval = timedelta(seconds=native.CONNECTION_INTERVAL)
         for event in batch.events:
             key, conn = event.id, event.connection
-            if not key or key in closed or key in self.closed or key in self.previously_closed:
+            if not key or len(key) > 64 or (conn.id and conn.id != key):
+                raise ConnectionError
+            if event.type not in (pb.CONNECTION_EVENT_NEW, pb.CONNECTION_EVENT_UPDATE, pb.CONNECTION_EVENT_CLOSED):
+                raise ConnectionError
+            if batch.reset and event.type != pb.CONNECTION_EVENT_NEW:
+                raise ConnectionError
+            if key in closed or key in self.closed or key in self.previously_closed:
                 continue
             flow = self.flows.get(key)
             delta = (event.uplinkDelta, event.downlinkDelta)
@@ -89,14 +111,20 @@ class ConnectionWindow:
                     self.incomplete.add(flow.name)
                     continue
             elif event.type == pb.CONNECTION_EVENT_NEW:
-                if not conn.user or conn.inbound != self.inbound or conn.inboundType != "shadowsocks":
+                if not event.HasField("connection") or not conn.inboundType:
+                    raise ConnectionError
+                if conn.inbound != self.inbound or conn.inboundType != "shadowsocks":
                     continue
+                if not conn.user or len(conn.user) > 256 or min(conn.uplinkTotal, conn.downlinkTotal) < 0:
+                    raise ConnectionError
                 if flow is not None:
                     if flow.name != conn.user:
                         raise ConnectionError  # Conflicting owners require a new complete reset.
                     continue
+                if len(self.flows) >= MAX_OPEN:
+                    raise ConnectionError
                 delta = (conn.uplinkTotal, conn.downlinkTotal)
-                flow = self.flows[key] = Flow(conn.user, delta if min(delta) >= 0 else None)
+                flow = self.flows[key] = Flow(conn.user, delta)
                 opened[key] = conn.user
                 if batch.reset:
                     continue  # Only a reset includes traffic from before the subscription.
@@ -129,7 +157,7 @@ class ConnectionWindow:
                     transfer.window_started_at = started
         for key, name in opened.items():
             if not batch.reset or key not in closed:
-                identity.note_connection(name)
+                identity.note_connection(name, self.boot)
 
 
 class LiveConnections(LiveFeed[UserConnections]):
@@ -149,7 +177,7 @@ class LiveConnections(LiveFeed[UserConnections]):
     async def _subscribe(self) -> None:
         boot = usage.confirmed_boot()
         async with native.connection_stream() as stream:
-            window = ConnectionWindow(stream.inbound)
+            window = ConnectionWindow(stream.inbound, boot)
             self._connecting()
             async with asyncio.timeout(5):
                 first = await anext(stream.frames)
@@ -158,31 +186,41 @@ class LiveConnections(LiveFeed[UserConnections]):
                 window.apply(first)
 
             async def receive() -> None:
-                async for batch in stream.frames:
-                    if batch.reset:
-                        self._connecting()
-                    window.apply(batch)
-                raise ConnectionError  # EOF invalidates the whole set, even during an SSM read.
+                try:
+                    async for batch in stream.frames:
+                        if batch.reset:
+                            self._connecting()
+                        window.apply(batch)
+                    raise ConnectionError
+                finally:
+                    # Invalidate before TaskGroup waits for an in-flight SSM read to cancel.
+                    self._snapshot = UserConnections("Unavailable", self._snapshot.observed_at)
 
             try:
                 async with asyncio.TaskGroup() as group:
                     group.create_task(receive())
                     while True:
-                        # The stream emits no heartbeat. Recheck the instance even under continuous traffic.
-                        await stream.verify_instance()
-                        await self._publish(window, boot)
+                        async with asyncio.timeout(native.CONNECTION_INTERVAL):
+                            await self._publish(window, stream)
                         await asyncio.sleep(native.CONNECTION_INTERVAL)
             except ExceptionGroup as errors:
                 # Preserve the RPC failure category for the shared retry policy.
                 raise errors.exceptions[0] from None
 
-    async def _publish(self, window: ConnectionWindow, boot: int) -> None:
+    async def _publish(self, window: ConnectionWindow, stream: native.ConnectionStream) -> None:
+        # Don't hold up profiles, reconciliation or resets on monitoring I/O.
+        # Bracket the read so a concurrent change cannot revive an old owner.
         async with usage.counter_lock:
-            live = {u["username"]: u for u in await ssm_api.client.list_users()}
-            if boot != usage.confirmed_boot():
+            revision = identity.counter_revision, store.ambiguity_revision
+        live = {u["username"]: u for u in await ssm_api.client.list_users()}
+        await stream.verify_instance()
+        async with usage.counter_lock:
+            if self._snapshot.availability == "Unavailable":
+                raise ConnectionError  # The reader stopped while this check was in flight.
+            if window.boot != usage.confirmed_boot() or revision != (identity.counter_revision, store.ambiguity_revision):
                 raise ConnectionError
             records = {u["name"]: u for u in store.records()}
-            users = identity.resolve(records, live, boot)
+            users = identity.resolve(records, live, window.boot)
             if self._activity:
                 self._activity.reconcile(records, users)
             totals = Counter(flow.name for flow in window.flows.values())
@@ -220,13 +258,15 @@ class LiveConnections(LiveFeed[UserConnections]):
                 if revoked is not None and last_revoked_transfer is not None and last_revoked_transfer >= revoked:
                     revoked_transfers[ref] = last_revoked_transfer
             window.previous_at = received
+            window.events = window.bytes_received = 0
             window.previous_refs = trusted_refs
             window.revoked_transfers = revoked_transfers
+            complete = not window.incomplete
             window.transfers.clear()
             window.incomplete.clear()
             # Keep recent closes across publication so a duplicate NEW cannot reopen a flow.
             window.previously_closed, window.closed = window.closed, set()
             self._revision = store.ambiguity_revision
             self._snapshot = UserConnections("Live", datetime.now(UTC), counts, rates,
-                                             traffic_after_revocation=list(revoked_transfers))
+                                             traffic_after_revocation=list(revoked_transfers), complete=complete)
             self._received = received
