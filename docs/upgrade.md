@@ -46,7 +46,7 @@ On first setup or upgrade, even with monitoring disabled, Init generates 32 rand
 
 Check `docker compose logs sing-box | grep entrypoint` for warnings. Init suppresses existing native API entries in the temporary copy, including during opt-out. Remove conflicting entries or the reserved service tag `native-api` from the persistent configuration before enabling. Choose a port distinct from both the saved listeners and the current published ShadowTLS port. Custom inbounds, endpoints, outbounds or destination rewrites can prevent Init from verifying isolation. It leaves the native service off in that case. If only the native listener fails to bind, Init retries the protected proxy without it. Other startup failures remain fatal.
 
-Run `SING_BOX=/path/to/sing-box uv run scaffolds/isolation.test.py` from the repository root with the pinned binary. The test uses disposable volumes and local listeners. It checks native authentication, live status during a packet flow, SSM users and counters, FastAPI profile delivery, ShadowTLS traffic and recovery after a collision or credential loss.
+Run `SING_BOX=/path/to/sing-box uv run scaffolds/isolation.test.py` from the repository root with the pinned binary. The test uses disposable volumes and local listeners. It checks native authentication, live status during a packet flow, upload and download rates during separate 1 MiB transfers, SSM users and counters, FastAPI profile delivery, ShadowTLS traffic and recovery after a collision or credential loss.
 
 ## CSV compatibility and backups
 

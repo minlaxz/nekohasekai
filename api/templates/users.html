@@ -24,6 +24,25 @@
     <div><dt>Process RSS</dt><dd id="memory">—</dd><small>Resident memory</small></div>
     <div><dt>Service uptime</dt><dd id="uptime">—</dd><small>Since attachment</small></div>
   </dl>
+  <div id="bandwidth" hidden>
+    <div class="toolbar">
+      <h3>Last 60 seconds</h3>
+      <button type="button" id="pause-status">Pause updates</button>
+    </div>
+    <div class="rates">
+      <span class="down">Download <b id="download-rate">—</b></span>
+      <span class="up">Upload <b id="upload-rate">—</b></span>
+    </div>
+    <div class="traffic-plot">
+      <div class="axis"><span id="rate-peak">—</span><span>0 B/s</span></div>
+      <svg viewBox="0 0 600 100" preserveAspectRatio="none" role="img"
+           aria-label="Client download (solid) and upload (dashed) per second. Gaps indicate missing observations.">
+        <path class="down" id="download-line"/>
+        <path class="up" id="upload-line"/>
+      </svg>
+      <div class="time-scale"><span>60s ago</span><span>Latest</span></div>
+    </div>
+  </div>
 </section>
 <script defer src="/ssm/assets/status.js"></script>
 <section class="metrics" aria-label="Network totals">

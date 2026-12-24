@@ -98,6 +98,7 @@ SING_BOX_ROOT=/path/to/scratch SHADOWSOCKS_PORT=1 SHADOWSOCKS_PASSWORD=$(openssl
 SING_BOX=/path/to/sing-box sh scaffolds/entrypoint.test.sh
 # Native authentication, fallback, profile delivery, TCP and UDP (sing-box 1.14.2, uv, jq, curl, openssl)
 SING_BOX=/path/to/sing-box uv run scaffolds/isolation.test.py
+# Add --with playwright before pytest to include dashboard tests with chromium on PATH.
 cd api && uv run --with-requirements requirements.txt --with pytest pytest -q tests
 ```
 

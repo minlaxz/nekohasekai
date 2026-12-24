@@ -230,10 +230,14 @@ A row with both `admin=true` and `disabled=true` rejects the entire import. For 
 `GET /ssm/status` returns the latest instance sample with `Cache-Control: no-store`. Browser reads require the dashboard origin even if `APP_CORS_ORIGINS` lists other origins. HTTP Basic clients can omit the browser origin.
 
 ```json
-{"availability":"Live","observed_at":"2026-12-24T12:01:02Z","open_connections":7,"memory_bytes":52428800,"uptime_seconds":75}
+{"availability":"Live","observed_at":"2026-12-24T12:01:02Z","open_connections":7,"memory_bytes":52428800,"uptime_seconds":75,"upload_bytes_per_second":512.0,"download_bytes_per_second":2048.0}
 ```
 
 Open connections counts tracked inbound connections, including packet flows. Memory is the Linux process RSS. Uptime starts when sing-box attaches the service. Missing readings are `null`. The UTC timestamp identifies the last successful observation and stays `null` until the first sample.
+
+Upload and download are bytes per second from the client's perspective. The worker divides the change in each native byte total by elapsed monotonic time. A gap over three seconds, a new subscription or instance, missing traffic or a decrease in either total resets both rates to `null` until two consecutive valid readings are available. Zero means a measured idle direction.
+
+The overview polls every two seconds while visible. **Pause updates** freezes the display. Resuming fetches the latest observation immediately. Each tab keeps only the last 60 seconds of samples, leaves gaps for missed observations and starts empty on reload.
 
 The first read starts a shared two-second subscription when [monitoring is enabled](upgrade.md#private-native-api). Poll again if the response says `Connecting`. The worker stops the subscription 30 seconds after the last read. Disabled, incompatible or unavailable monitoring leaves Cumulative sessions from ssm-api, Usage and access decisions unchanged.
 

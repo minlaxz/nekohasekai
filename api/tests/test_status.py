@@ -46,6 +46,7 @@ def test_status_requires_admin_and_same_origin_even_for_allowed_cors_origins(bro
     assert automation.json() == {
         "availability": "Disabled", "observed_at": None, "open_connections": None,
         "memory_bytes": None, "uptime_seconds": None,
+        "upload_bytes_per_second": None, "download_bytes_per_second": None,
     }
 
     browser.post("/ssm/login", headers={"Origin": ORIGIN},
@@ -111,11 +112,11 @@ def native(monkeypatch, tmp_path):
                 peer.frames.put(None)
 
 
-def wait_for_snapshot(browser, availability):
+def wait_for_snapshot(browser, availability, *, after=None):
     deadline = time.monotonic() + 3
     while True:
         result = browser.get(STATUS, auth=ADMIN).json()
-        if result["availability"] == availability:
+        if result["availability"] == availability and (after is None or result["observed_at"] != after):
             return result
         assert time.monotonic() < deadline, result
         time.sleep(0.01)
@@ -132,6 +133,7 @@ def test_tabs_share_one_observation_independent_of_accounting(native, browser, f
     assert observed.tzinfo == UTC
     assert first == {
         "availability": "Live", "observed_at": first["observed_at"], "open_connections": 7,
+        "upload_bytes_per_second": None, "download_bytes_per_second": None,
         "memory_bytes": 12345678, "uptime_seconds": int(observed.timestamp() - native.started / 1000),
     }
     assert browser.get(STATUS, auth=ADMIN).json() == first
@@ -148,7 +150,8 @@ def test_unsupported_api_leaves_accounting_available(native, browser, fake_ssm):
     assert page.status_code == 200
     assert "3 TCP &middot; 2 UDP" in page.text and "1.00 <em>KB</em>" in page.text
     assert page.text.index("sing-box status") < page.text.index("Total traffic")
-    for label in ("Open connections", "packet flows", "Process RSS", "Service uptime", "Cumulative sessions"):
+    for label in ("Pause updates", "Download", "Upload", "Last 60 seconds",
+                  "Open connections", "packet flows", "Process RSS", "Service uptime", "Cumulative sessions"):
         assert label in page.text
 
 
@@ -191,3 +194,52 @@ def test_native_errors_stay_private(native, browser, caplog):
     result = wait_for_snapshot(browser, "Unavailable")
     for sensitive in ("private-peer", "9091", "a" * 64):
         assert sensitive not in str(result) + caplog.text
+
+
+@pytest.fixture
+def traffic(native, browser, monkeypatch):
+    now = 100.0
+    observed = None
+    monkeypatch.setattr("app.status.monotonic", lambda: now)
+
+    def sample(up, down, *, elapsed=2, available=True):
+        nonlocal now, observed
+        now += elapsed
+        native.frames.put(pb.Status(trafficAvailable=available, uplinkTotal=up, downlinkTotal=down,
+                                    uplink=9876, downlink=5432))
+        result = wait_for_snapshot(browser, "Live", after=observed)
+        observed = result["observed_at"]
+        return result["upload_bytes_per_second"], result["download_bytes_per_second"]
+
+    return sample
+
+
+def test_client_rates_use_elapsed_time_and_preserve_idle_zero(traffic):
+    assert traffic(100, 200) == (None, None)
+    assert traffic(350, 1200, elapsed=2.5) == (100, 400)
+    assert traffic(350, 1200) == (0, 0)
+
+
+@pytest.mark.parametrize("up, down, elapsed", [(99, 500, 2), (500, 99, 2), (500, 500, 4)])
+def test_either_counter_decrease_or_missed_frame_resets_both_rates(traffic, up, down, elapsed):
+    assert traffic(100, 100) == (None, None)
+    assert traffic(up, down, elapsed=elapsed) == (None, None)
+    assert traffic(up + 40, down + 10) == (20, 5)
+
+
+def test_missing_traffic_breaks_the_pair(traffic):
+    assert traffic(100, 100) == (None, None)
+    assert traffic(110, 140, available=False) == (None, None)
+    assert traffic(150, 220) == (None, None)
+    assert traffic(150, 221) == (0, 0.5)
+
+
+def test_new_subscription_after_restart_starts_without_rates(native, traffic, monkeypatch):
+    monkeypatch.setattr("app.status.IDLE_SECONDS", 0.25)
+    assert traffic(100, 100) == (None, None)
+    assert traffic(200, 300) == (50, 100)
+    assert native.closed.wait(2)
+    native.frames.put(None)  # Release the old stream's blocked producer.
+    native.started += 60_000
+    assert traffic(400, 500) == (None, None)
+    assert traffic(420, 600) == (10, 50)

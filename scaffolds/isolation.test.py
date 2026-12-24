@@ -95,18 +95,42 @@ def check_api(port, secret):
         assert client.getresponse().status == 404
 
 
-def check_status(port):
+def next_status(admin, after=None):
+    for _ in range(50):
+        sample = admin.get("/ssm/status").raise_for_status().json()
+        if sample["availability"] == "Live" and sample["observed_at"] != after:
+            return sample
+        time.sleep(0.1)
+    raise AssertionError("Timed out waiting for a new live status sample")
+
+
+def check_status(port, transfer, target):
+    # Send 1 MiB in each direction in separate two-second sampling windows.
+    payload = b"x" * (1 << 20)
+
     with httpx.Client(base_url=f"http://{HOST}:{port}", auth=("admin", "test"), trust_env=False) as admin:
         overview = admin.get("/ssm/server/v1/users", headers={"Accept": "text/html"}).raise_for_status()
         assert "sing-box status" in overview.text and "Cumulative sessions" in overview.text
-        for _ in range(50):
-            sample = admin.get("/ssm/status").raise_for_status().json()
-            if sample["availability"] == "Live":
-                break
-            time.sleep(0.1)
-        assert sample["availability"] == "Live", sample
+        sample = next_status(admin)
         assert sample["memory_bytes"] > 0 and 0 <= sample["uptime_seconds"] < 60, sample
         assert sample["open_connections"] > 0, sample  # UDP echo flow is still tracked
+        assert sample["upload_bytes_per_second"] is sample["download_bytes_per_second"] is None
+        with socket.create_server((HOST, target)) as listener, socket.create_connection((HOST, transfer), 3) as client:
+            listener.settimeout(3)
+            client.sendall(payload)
+            with listener.accept()[0] as peer:
+                peer.settimeout(3)
+                with peer.makefile("rb") as stream:
+                    assert stream.read(len(payload)) == payload
+                upload = next_status(admin, sample["observed_at"])
+                assert 450_000 < upload["upload_bytes_per_second"] < 600_000, upload
+                assert upload["download_bytes_per_second"] < 1000, upload
+                peer.sendall(payload)
+                with client.makefile("rb") as stream:
+                    assert stream.read(len(payload)) == payload
+                download = next_status(admin, upload["observed_at"])
+                assert 450_000 < download["download_bytes_per_second"] < 600_000, download
+                assert download["upload_bytes_per_second"] < 1000, download
 
 
 def profile_server(tmp, root, ssm, fastapi_port, native_port):
@@ -121,7 +145,7 @@ def profile_server(tmp, root, ssm, fastapi_port, native_port):
                    fastapi_port, cwd=api, env=env)
 
 
-def check_proxy(root, socks, ssm, profile, *, native_port, fastapi_port):
+def check_proxy(root, socks, ssm, profile, target, *, native_port, fastapi_port):
     def request(host, port=ssm):
         return subprocess.run(["curl", "-s", "--max-time", "4", "--noproxy", "",
                                "--socks5-hostname", f"{HOST}:{socks}",
@@ -130,12 +154,15 @@ def check_proxy(root, socks, ssm, profile, *, native_port, fastapi_port):
     ss_out, tls_out = profile["outbounds"][:2]
     tls_out["tls"]["insecure"] = True
     public_port, private_port = ports(2, socket.SOCK_DGRAM)
+    (transfer,) = ports(1)
     udp = {"type": "direct", "network": "udp", "listen": HOST, "override_port": ssm}
     client = root / "probe.json"
     client.write_text(json.dumps({
         "log": {"level": "warn"},
         "inbounds": [
             {"type": "socks", "listen": HOST, "listen_port": socks},
+            {"type": "direct", "network": "tcp", "listen": HOST, "listen_port": transfer,
+             "override_address": "1.1.1.1", "override_port": target},
             dict(udp, listen_port=public_port, override_address="1.1.1.1"),
             dict(udp, listen_port=private_port, override_address="10.1.2.3"),
         ],
@@ -144,7 +171,7 @@ def check_proxy(root, socks, ssm, profile, *, native_port, fastapi_port):
     with running(["sing-box", "run", "-c", client], socks):
         check_udp(public_port, private_port, ssm)
         if fastapi_port:
-            check_status(fastapi_port)
+            check_status(fastapi_port, transfer, target)
         for host in ("1.1.1.1", "public.test"):
             assert json.loads(request(host).stdout)["apiVersion"] == "v1"
         for host in (HOST, "0.0.0.0", "172.18.0.2", "10.1.2.3", "192.168.1.2",
@@ -179,11 +206,12 @@ def make_legacy(server):
     with edit(server / "services.json") as config:
         config["services"][0]["servers"]["/"] = "1"
     with edit(server / "00-operator.json") as config:
-        config["route"]["rules"][0]["inbound"] = "1"
+        for rule in config["route"]["rules"]:
+            rule["inbound"] = "1"
 
 
 def exercise(tmp, legacy, handshake_port):
-    ss, tls, ssm, clash, socks, native, fastapi = ports(7)
+    ss, tls, ssm, clash, socks, native, fastapi, target = ports(8)
     defaults = tmp / "defaults"
     root = tmp / "volume"
     root.mkdir()
@@ -203,12 +231,12 @@ def exercise(tmp, legacy, handshake_port):
     (server / "dns.json").write_text(json.dumps({
         "dns": {"servers": [{"type": "hosts", "predefined": names}]}
     }))
-    # Send allowed SSM probes to a known live HTTP endpoint. Even unroutable
+    # Route SSM probes and transfer tests to local listeners. Even unroutable
     # test addresses would succeed if the isolation rules failed or ran too late.
     (server / "00-operator.json").write_text(json.dumps({"route": {"rules": [{
         "inbound": "shadowsocks", "outbound": "direct-out", "override_address": HOST,
-        "port": ssm, "override_port": ssm,
-    }]}}))
+        "port": port, "override_port": port,
+    } for port in (ssm, target)]}}))
 
     env = dict(os.environ, TMPDIR=str(tmp), SING_BOX_ROOT=str(root), SING_BOX_DEFAULTS=str(defaults),
                PUBLIC_IP=HOST, SHADOWSOCKS_PORT=str(ss), SHADOWTLS_PORT=str(tls),
@@ -238,9 +266,9 @@ def exercise(tmp, legacy, handshake_port):
                 # A pre-upgrade volume has no native credentials or initialization marker.
                 secret_file.unlink()
                 (root / ".sing-box-api-initialized").unlink()
+            before = {p: p.read_bytes() for p in (root / "server").glob("*.json")}
+            digest = hashlib.sha256(cache.read_bytes()).hexdigest() if boot else None
             if boot:
-                before = {p: p.read_bytes() for p in (root / "server").glob("*.json")}
-                digest = hashlib.sha256(cache.read_bytes()).hexdigest()
                 env.update(SHADOWTLS_PASSWORD="changed", SHADOWSOCKS_PORT="1", SHADOWTLS_PORT="2")
             if scenario == "malformed":
                 secret_file.write_text("x" * 64)
@@ -274,7 +302,7 @@ def exercise(tmp, legacy, handshake_port):
                     assert len(boots) == boot + 1 and boots[-1] == digest
                     assert json.loads(subprocess.check_output([*curl, users + "/alice"])) == saved
                 profile = subprocess.check_output([*curl, f"http://{HOST}:{fastapi}/c?j=alice&k={PSK}"])
-                check_proxy(root, socks, ssm, json.loads(profile), native_port=native if live else None,
+                check_proxy(root, socks, ssm, json.loads(profile), target, native_port=native if live else None,
                             fastapi_port=fastapi if scenario == "enabled" else None)
                 saved = json.loads(subprocess.check_output([*curl, users + "/alice"]))
                 assert saved["uplinkBytes"] > 0

@@ -1,0 +1,108 @@
+"""Optional dashboard checks with Playwright and system Chromium."""
+
+import shutil
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import auth
+from app.main import app
+
+playwright = pytest.importorskip("playwright.sync_api")
+
+
+@pytest.fixture
+def dashboard(user_store, fake_ssm, monkeypatch):
+    chromium = shutil.which("chromium")
+    if not chromium:
+        pytest.skip("requires chromium")
+    monkeypatch.setenv("APP_ADMIN_PASSWORD", "secret")
+    monkeypatch.setenv("APP_ADMIN_USER", "admin")
+    user_store.add(name="alice", password="a" * 20 + "==")
+    fake_ssm.stats_rows = [{"username": "alice", "downlinkBytes": 1024}]
+    with TestClient(app) as client:
+        html = client.get(auth.OVERVIEW, auth=("admin", "secret"), headers={"Accept": "text/html"}).text
+
+    with playwright.sync_playwright() as toolkit:
+        browser = toolkit.chromium.launch(executable_path=chromium)
+        page = browser.new_page(viewport={"width": 320, "height": 800})
+        assets = Path(__file__).resolve().parents[1] / "static/admin"
+        page.route("**/ssm/assets/*", lambda route: route.fulfill(path=assets / route.request.url.split("/")[-1]))
+        page.route("**/users", lambda route: route.fulfill(body=html, content_type="text/html"))
+        page.clock.install()
+        page.clock.pause_at(page.evaluate("Date.now() + 1000"))
+        page.add_init_script("""
+          window.requests = 0;
+          window.fetch = async (url, options) => {
+            if (url !== "/ssm/status") throw Error(url);
+            requests++;
+            if (window.slow) await new Promise(resolve => setTimeout(resolve, 4000));
+            if (window.failure) return new Response(null, {status: failure});
+            return Response.json({
+              availability: "Live", observed_at: new Date().toISOString(),
+              download_bytes_per_second: window.gap ? null : 2048,
+              upload_bytes_per_second: window.gap ? null : 0
+            });
+          };
+        """)
+        page.goto("https://vpn.example" + auth.OVERVIEW)
+        yield page
+        browser.close()
+
+
+def test_live_chart_keeps_edits_and_shows_gaps(dashboard):
+    page = dashboard
+    assert page.locator("#download-rate").text_content() == "2.00 KB/s"
+    assert page.locator("#upload-rate").text_content() == "0 B/s"
+    page.locator("details.user > summary").press("Enter")
+    edit = page.locator("input[name=ts_auth_key]")
+    edit.fill("unfinished")
+    page.clock.run_for(2000)
+    page.evaluate("window.gap = true")
+    page.clock.run_for(2000)
+    assert page.locator("#download-rate").text_content() == "—"
+    page.evaluate("window.gap = false")
+    page.clock.run_for(4000)
+    for line in page.locator(".traffic-plot path").all():
+        assert line.get_attribute("d").count("M") == 2
+    assert edit.is_visible() and edit.input_value() == "unfinished"
+    assert edit.evaluate("e => e === document.activeElement")
+    assert page.locator(".bar").count() == 1
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.clock.run_for(62000)
+    assert page.locator("#download-line").get_attribute("d").count("M") == 1
+    page.reload()
+    assert "L" not in page.locator("#download-line").get_attribute("d")
+
+
+def test_pause_resume_backoff_and_expiry(dashboard):
+    page = dashboard
+    page.get_by_role("button", name="Pause updates").press("Enter")
+    page.clock.run_for(6000)
+    assert page.evaluate("requests") == 1
+    page.get_by_role("button", name="Resume updates").press("Enter")
+    assert page.evaluate("requests") == 2
+    page.evaluate("window.failure = 503")
+    page.clock.run_for(5000)
+    assert page.evaluate("requests") == 3
+    page.evaluate("window.failure = 401")
+    page.clock.run_for(30000)
+    assert page.evaluate("requests") == 4
+    assert page.locator("#availability").text_content() == "Sign in required"
+
+
+def test_hidden_tab_suspends_even_during_a_slow_request(dashboard):
+    page = dashboard
+    page.evaluate("window.slow = true")
+    page.clock.run_for(5000)
+    assert page.evaluate("requests") == 2
+    page.evaluate("""
+      Object.defineProperty(document, "hidden", {get: () => window.hide});
+      window.hide = true;
+      document.dispatchEvent(new Event("visibilitychange"));
+    """)
+    page.clock.run_for(10000)
+    assert page.evaluate("requests") == 2
+    page.evaluate('window.hide = false; document.dispatchEvent(new Event("visibilitychange"))')
+    assert page.evaluate("requests") == 3
