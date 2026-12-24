@@ -214,6 +214,21 @@ elif [ "${SING_BOX_API_ENABLED:-true}" = true ]; then
     fi
 fi
 
+# Export only the effective SSM mapping. Legacy volumes can use an implicit numeric tag.
+# Failure to publish the tag must leave proxy service and instance monitoring available.
+publish_inbound() (
+    file=$(mktemp sing-box-api.inbound.XXXXXX) || exit 1
+    trap 'rm -f "$file"' EXIT
+    jq -ec --argjson ss "$ss_tags" '
+        .services[] | select(.type == "ssm-api") | .servers["/"] as $tag
+        | select($ss | index($tag) != null) | $tag' "$runtime/server.json" > "$file" &&
+        mv -fT "$file" sing-box-api.inbound
+)
+if ! publish_inbound; then
+    rm -f sing-box-api.inbound || true
+    echo "entrypoint: warning: cannot identify managed inbound for user activity" >&2
+fi
+
 # Record the checkpoint this boot restores so the API can recover pending usage resets.
 cache=cache/ssm-cache.json
 if [ -f "$cache" ]; then

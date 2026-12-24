@@ -77,7 +77,17 @@
 </div>
 <section class="panel directory">
   <header class="directory-heading">
-    <div><div class="eyebrow">Directory</div><h2>Managed users</h2></div>
+    <div>
+      <div class="eyebrow">Directory</div><h2>Managed users</h2>
+      {% if show_connections %}
+        <div class="row user-observation">
+          Open connections
+          <span class="pill disabled" role="status"><i class="dot"></i><span id="users-availability">Connecting</span></span>
+          <time id="users-observed-at" title="Last verified in local time"></time>
+        </div>
+        <small>Connections can be idle. A dash means the count is unavailable or ownership is uncertain.</small>
+      {% endif %}
+    </div>
     <div class="toolbar">
       <a class="button" href="/ssm/form#renew">Renew user</a>
       <form method="post" action="/ssm/reset-all-usage"
@@ -95,7 +105,9 @@
     </form><a href="/ssm/export" class="button">Export users (CSV)</a></div>
   </details>
   {% if users %}
-    <div class="user-grid col-labels" aria-hidden="true"><span>User</span><span>Access</span><span>Download</span><span>Upload</span><span>Last fetch</span></div>
+    <div class="user-grid col-labels" aria-hidden="true"><span>User</span><span>Access</span>
+      {% if show_connections %}<span>Open connections</span>{% endif %}
+      <span>Download</span><span>Upload</span><span>Last fetch</span></div>
     {% for user in users %}
       {% set entry = entries.get(user.username) %}
       {% set routes = entry.ts_advertise_routes.split(',') if entry and entry.ts_advertise_routes else [] %}
@@ -113,6 +125,9 @@
             {% endfor %}
           </span>
           <span class="user-stats">
+            {% if show_connections %}
+              <span class="cell"><small>Open connections</small><span data-connections-for="{{ user.identity_ref }}">—</span></span>
+            {% endif %}
             <span class="cell"><small>Download</small>{{ user.downlinkBytesHuman or ("—" if user.identity == "Identity mismatch" else "0 B") }}</span>
             <span class="cell"><small>Upload</small>{{ user.uplinkBytesHuman or ("—" if user.identity == "Identity mismatch" else "0 B") }}</span>
             <span class="cell" title="{{ user.last_fetch or '' }}"><small>Last fetch</small>{{ user.last_fetch|ago }}</span>

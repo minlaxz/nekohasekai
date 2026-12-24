@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import auth, lifecycle, utils
+from .connections import LiveConnections
 from .routes.ssm import router as ssm_router
 from .ssm_api import SsmUnavailable
 from .status import LiveStatus
@@ -114,9 +115,11 @@ async def lifespan(app: FastAPI):
     scheduler.start()  # type: ignore
 
     app.state.status = LiveStatus()
+    app.state.connections = LiveConnections()
     try:
         yield
     finally:
+        await app.state.connections.close()
         await app.state.status.close()
         scheduler.shutdown()  # type: ignore
 

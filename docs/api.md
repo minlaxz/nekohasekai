@@ -232,7 +232,7 @@ A row with both `admin=true` and `disabled=true` rejects the entire import. For 
 `GET /ssm/status` returns the latest instance sample with `Cache-Control: no-store`. Browser reads require the dashboard origin even if `APP_CORS_ORIGINS` lists other origins. HTTP Basic clients can omit the browser origin.
 
 ```json
-{"availability":"Live","observed_at":"2026-12-24T12:01:02Z","open_connections":7,"memory_bytes":52428800,"uptime_seconds":75,"upload_bytes_per_second":512.0,"download_bytes_per_second":2048.0}
+{"availability":"Live","observed_at":"2026-12-24T12:01:02Z","open_connections":7,"memory_bytes":52428800,"uptime_seconds":75,"upload_bytes_per_second":512.0,"download_bytes_per_second":2048.0,"user_connections":{"availability":"Disabled","observed_at":null,"counts":{}}}
 ```
 
 Open connections counts tracked inbound connections, including packet flows. Memory is the Linux process RSS. Uptime starts when sing-box attaches the service. Missing readings are `null`. The UTC timestamp identifies the last successful observation and stays `null` until the first sample.
@@ -254,6 +254,20 @@ The first read starts one shared two-second subscription when [monitoring is ena
 | `Misconfigured` | Check the native service settings, credential file, ownership and permissions. The listener may have rejected the credential. |
 
 Known failures appear immediately. The worker retries transient failures with jittered exponential delays from about one second to 30 seconds. Configuration and compatibility errors retry every 48–60 seconds. Each attempt rereads the credential, checks API version 4 and calls `GetStartedAt` and `SubscribeStatus` before publishing live data. FastAPI logs the numeric core and API versions when they change. A native outage leaves Cumulative sessions from ssm-api, Usage and access decisions unchanged.
+
+### Open connections by user
+
+With the [Phase 2 preview enabled](upgrade.md#private-native-api), the same status response includes a separate observation for the directory. For example, this `user_connections` value shows one open flow, a verified zero and a count withheld because attribution is uncertain.
+
+```json
+{"availability":"Live","observed_at":"2026-12-24T12:01:04Z","counts":{"ref1":1,"ref2":0,"ref3":null}}
+```
+
+Keys are opaque `identity_ref` values from the directory, abbreviated here. Ignore missing references and refresh the directory after an account change. A dash means no trustworthy count. Counts require the managed Shadowsocks inbound, an exact username and an undisputed identity. SSM-only users qualify. Disabled and expired users can retain open flows after removal from SSM. An idle flow counts. Opening a connection says nothing about human presence, device count or Last fetch.
+
+Visible tabs share one connection subscription. FastAPI waits up to five seconds for a complete reset on each connection, excludes closed history and discards the old set on failure. Every two seconds it verifies the instance start time and rechecks SSM membership independently of the status stream. No connection events are required while idle. The timestamp records the latest successful check. Outside `Live`, `counts` is empty. Pausing or leaving the dashboard also stops these reads after the shared 30-second grace period.
+
+FastAPI keeps only open IDs and authenticated names for tracking in memory. It discards destination, address and process data. Only aggregates reach the browser. See [upstream retention](phase1.md) for sing-box's own buffers. These observations never change Usage, quota or Access.
 
 ### Traffic stats
 

@@ -1,18 +1,24 @@
 """Read-only client for the private sing-box 1.14.2 service (API v4)."""
 
 import asyncio
+import json
 import logging
 import os
 import re
 import stat
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import grpc.aio
 from google.protobuf.empty_pb2 import Empty
 
-from .started_service_pb2 import Status, SubscribeStatusRequest
+from .started_service_pb2 import (
+    ConnectionEvents,
+    Status,
+    SubscribeConnectionsRequest,
+    SubscribeStatusRequest,
+)
 from .started_service_pb2_grpc import StartedServiceStub
 
 _reported_version: tuple[str, int] | None = None
@@ -36,8 +42,12 @@ class Incompatible(Exception):
     """The server does not speak the pinned status protocol."""
 
 
+def _secret_path() -> Path:
+    return Path(os.getenv("APP_INTERNAL_SING_BOX_SECRET_FILE", "/sing-box/sing-box-api.secret"))
+
+
 def _credential() -> str:
-    path = Path(os.getenv("APP_INTERNAL_SING_BOX_SECRET_FILE", "/sing-box/sing-box-api.secret"))
+    path = _secret_path()
     info = path.lstat()
     if (info.st_mode != stat.S_IFREG | 0o600 or info.st_nlink != 1
             or info.st_uid != os.geteuid() or info.st_size != 64):
@@ -49,7 +59,7 @@ def _credential() -> str:
 
 
 @asynccontextmanager
-async def status_stream() -> AsyncIterator[tuple[int, AsyncIterator[Status]]]:
+async def _service() -> AsyncIterator[tuple[StartedServiceStub, tuple[tuple[str, str], ...], int]]:
     host = os.getenv("APP_INTERNAL_SING_BOX_HOST", "sing-box")
     port = os.getenv("SING_BOX_API_PORT") or "9091"
     if not host or not re.fullmatch("[1-9][0-9]{0,4}", port) or int(port) > 65535:
@@ -69,11 +79,47 @@ async def status_stream() -> AsyncIterator[tuple[int, AsyncIterator[Status]]]:
             if version.apiVersion != 4:
                 raise Incompatible
             started = await client.GetStartedAt(Empty(), metadata=metadata, timeout=2)
-            request = SubscribeStatusRequest(interval=2_000_000_000)  # Go time.Duration in nanoseconds
-            yield started.startedAt, client.SubscribeStatus(request, metadata=metadata)
+            yield client, metadata, started.startedAt
     except grpc.aio.AioRpcError as error:
         if error.code() in (grpc.StatusCode.UNAUTHENTICATED, grpc.StatusCode.PERMISSION_DENIED):
             raise Misconfigured from None
         if error.code() == grpc.StatusCode.UNIMPLEMENTED:
             raise Incompatible from None
         raise
+
+
+@asynccontextmanager
+async def status_stream() -> AsyncIterator[tuple[int, AsyncIterator[Status]]]:
+    async with _service() as (client, metadata, started):
+        request = SubscribeStatusRequest(interval=2_000_000_000)  # Go time.Duration in nanoseconds
+        yield started, client.SubscribeStatus(request, metadata=metadata)
+
+
+def _managed_inbound() -> str:
+    try:
+        tag = json.loads(_secret_path().with_suffix(".inbound").read_text())
+    except (OSError, ValueError):
+        raise Misconfigured from None
+    if not isinstance(tag, str) or not tag:
+        raise Misconfigured
+    return tag
+
+
+@asynccontextmanager
+async def connection_stream() -> AsyncIterator[
+    tuple[int, str, AsyncIterator[ConnectionEvents], Callable[[], Awaitable[None]]]
+]:
+    async with _service() as (client, metadata, started):
+        inbound = await asyncio.to_thread(_managed_inbound)
+
+        async def verify_instance() -> None:
+            current = await client.GetStartedAt(Empty(), metadata=metadata, timeout=2)
+            if started <= 0 or current.startedAt != started:
+                raise ConnectionError
+
+        request = SubscribeConnectionsRequest(interval=2_000_000_000)
+        stream = client.SubscribeConnections(request, metadata=metadata)
+        try:
+            yield started, inbound, aiter(stream), verify_instance
+        finally:
+            stream.cancel()

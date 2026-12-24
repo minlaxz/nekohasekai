@@ -1,9 +1,21 @@
 from google.protobuf import empty_pb2 as _empty_pb2
+from google.protobuf.internal import containers as _containers
+from google.protobuf.internal import enum_type_wrapper as _enum_type_wrapper
 from google.protobuf import descriptor as _descriptor
 from google.protobuf import message as _message
-from typing import ClassVar as _ClassVar, Optional as _Optional
+from collections.abc import Iterable as _Iterable, Mapping as _Mapping
+from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
 
 DESCRIPTOR: _descriptor.FileDescriptor
+
+class ConnectionEventType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    CONNECTION_EVENT_NEW: _ClassVar[ConnectionEventType]
+    CONNECTION_EVENT_UPDATE: _ClassVar[ConnectionEventType]
+    CONNECTION_EVENT_CLOSED: _ClassVar[ConnectionEventType]
+CONNECTION_EVENT_NEW: ConnectionEventType
+CONNECTION_EVENT_UPDATE: ConnectionEventType
+CONNECTION_EVENT_CLOSED: ConnectionEventType
 
 class Version(_message.Message):
     __slots__ = ("version", "apiVersion")
@@ -46,3 +58,47 @@ class StartedAt(_message.Message):
     STARTEDAT_FIELD_NUMBER: _ClassVar[int]
     startedAt: int
     def __init__(self, startedAt: _Optional[int] = ...) -> None: ...
+
+class SubscribeConnectionsRequest(_message.Message):
+    __slots__ = ("interval",)
+    INTERVAL_FIELD_NUMBER: _ClassVar[int]
+    interval: int
+    def __init__(self, interval: _Optional[int] = ...) -> None: ...
+
+class ConnectionEvent(_message.Message):
+    __slots__ = ("type", "id", "connection", "uplinkDelta", "downlinkDelta", "closedAt")
+    TYPE_FIELD_NUMBER: _ClassVar[int]
+    ID_FIELD_NUMBER: _ClassVar[int]
+    CONNECTION_FIELD_NUMBER: _ClassVar[int]
+    UPLINKDELTA_FIELD_NUMBER: _ClassVar[int]
+    DOWNLINKDELTA_FIELD_NUMBER: _ClassVar[int]
+    CLOSEDAT_FIELD_NUMBER: _ClassVar[int]
+    type: ConnectionEventType
+    id: str
+    connection: Connection
+    uplinkDelta: int
+    downlinkDelta: int
+    closedAt: int
+    def __init__(self, type: _Optional[_Union[ConnectionEventType, str]] = ..., id: _Optional[str] = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., uplinkDelta: _Optional[int] = ..., downlinkDelta: _Optional[int] = ..., closedAt: _Optional[int] = ...) -> None: ...
+
+class ConnectionEvents(_message.Message):
+    __slots__ = ("events", "reset")
+    EVENTS_FIELD_NUMBER: _ClassVar[int]
+    RESET_FIELD_NUMBER: _ClassVar[int]
+    events: _containers.RepeatedCompositeFieldContainer[ConnectionEvent]
+    reset: bool
+    def __init__(self, events: _Optional[_Iterable[_Union[ConnectionEvent, _Mapping]]] = ..., reset: bool = ...) -> None: ...
+
+class Connection(_message.Message):
+    __slots__ = ("id", "inbound", "inboundType", "user", "closedAt")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    INBOUND_FIELD_NUMBER: _ClassVar[int]
+    INBOUNDTYPE_FIELD_NUMBER: _ClassVar[int]
+    USER_FIELD_NUMBER: _ClassVar[int]
+    CLOSEDAT_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    inbound: str
+    inboundType: str
+    user: str
+    closedAt: int
+    def __init__(self, id: _Optional[str] = ..., inbound: _Optional[str] = ..., inboundType: _Optional[str] = ..., user: _Optional[str] = ..., closedAt: _Optional[int] = ...) -> None: ...

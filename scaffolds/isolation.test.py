@@ -173,10 +173,65 @@ def check_status(admin, transfer, target):
             check_received(client, upload, "download", "upload")
 
 
+def check_user_connections(root, admin, transfer, target):
+    # Alice is SSM-only and already has a UDP flow. Bob has a stored record.
+    created = admin.post("/ssm/create", data={"username": "bob"}).raise_for_status().json()
+    profile = admin.get("/c", params={"j": "bob", "k": created["uPSK"]}).raise_for_status().json()
+    rows = admin.get("/ssm/server/v1/users").raise_for_status().json()["users"]
+    refs = {row["username"]: row["identity_ref"] for row in rows}
+    assert set(refs) == {"alice", "bob"}
+
+    def expect(alice, bob):
+        deadline = time.monotonic() + 7
+        while True:
+            snapshot = admin.get("/ssm/status").raise_for_status().json()["user_connections"]
+            if snapshot["availability"] == "Live" and snapshot["counts"] == {refs["alice"]: alice, refs["bob"]: bob}:
+                return
+            if time.monotonic() >= deadline:
+                raise AssertionError((alice, bob, snapshot["availability"], list(snapshot["counts"].values())))
+            time.sleep(0.1)
+
+    port, ready = ports(2)
+    client = root / "bob.json"
+    ss, tls = profile["outbounds"][:2]
+    tls["tls"]["insecure"] = True
+    client.write_text(json.dumps({
+        "log": {"level": "warn"},
+        "inbounds": [{"type": "socks", "listen": HOST, "listen_port": ready},
+                     {"type": "direct", "network": "tcp", "listen": HOST, "listen_port": port,
+                      "override_address": "1.1.1.1", "override_port": target}],
+        "outbounds": [ss, tls],
+    }))
+    with running(["sing-box", "run", "-c", client], ready), socket.create_server((HOST, target)) as listener:
+        listener.settimeout(4)
+        expect(1, 0)
+        with ExitStack() as stack:
+            def connect(proxy):
+                sock = stack.enter_context(socket.create_connection((HOST, proxy), 4))
+                sock.sendall(b"x")
+                peer = stack.enter_context(listener.accept()[0])
+                peer.settimeout(4)
+                assert peer.recv(1) == b"x"
+                return sock, peer
+
+            alice, alice_peer = connect(transfer)
+            bob, bob_peer = connect(port)
+            expect(2, 1)
+            admin.post("/ssm/disable", data={"username": "bob"}).raise_for_status()
+            bob.sendall(b"y")
+            assert bob_peer.recv(1) == b"y"
+            alice.close()
+            alice_peer.close()
+            expect(1, 1)
+        expect(1, 0)
+    admin.post("/ssm/delete", data={"username": "bob"}).raise_for_status()
+
+
 def profile_server(tmp, root, ssm, fastapi_port, native_port):
     api = HERE.parent / "api"
     env = dict(os.environ, APP_INTERNAL_CLIENT_DIR=str(root / "client"),
                APP_INTERNAL_DB_PATH=str(tmp / "users.db"), APP_INTERNAL_SSM_UPSTREAM=f"http://{HOST}:{ssm}",
+               SING_BOX_USER_ACTIVITY_ENABLED="true",
                SING_BOX_API_ENABLED="true", SING_BOX_API_PORT=str(native_port), APP_INTERNAL_SING_BOX_HOST=HOST,
                APP_INTERNAL_SING_BOX_SECRET_FILE=str(root / "sing-box-api.secret"),
                APP_HOST="localhost", APP_ADMIN_PASSWORD="test", APP_DEFAULT_DNS_PATH="/", NO_PROXY=HOST)
@@ -222,6 +277,7 @@ def check_proxy(root, socks, ssm, profile, target, *, native_port, admin):
         check_udp(public_port, private_port, ssm)
         if admin:
             check_status(admin, transfer, target)
+            check_user_connections(root, admin, transfer, target)
         for host in ("1.1.1.1", "public.test"):
             assert json.loads(request(host).stdout)["apiVersion"] == "v1"
         for host in (HOST, "0.0.0.0", "172.18.0.2", "10.1.2.3", "192.168.1.2",

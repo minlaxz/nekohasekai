@@ -5,7 +5,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
-from queue import Queue
+from queue import Empty, Queue
 from threading import Event
 
 import grpc
@@ -25,6 +25,7 @@ ORIGIN = "https://vpn.example"
 @pytest.fixture(autouse=True)
 def opt_out(monkeypatch):
     monkeypatch.setenv("SING_BOX_API_ENABLED", "false")
+    monkeypatch.delenv("SING_BOX_USER_ACTIVITY_ENABLED", raising=False)
 
 
 @pytest.fixture
@@ -48,6 +49,7 @@ def test_status_requires_admin_and_same_origin_even_for_allowed_cors_origins(bro
     assert automation.json() == {
         "availability": "Disabled", "observed_at": None, "open_connections": None,
         "memory_bytes": None, "uptime_seconds": None,
+        "user_connections": {"availability": "Disabled", "observed_at": None, "counts": {}},
         "upload_bytes_per_second": None, "download_bytes_per_second": None,
     }
 
@@ -63,7 +65,7 @@ def test_status_requires_admin_and_same_origin_even_for_allowed_cors_origins(bro
 
 
 class NativeService(rpc.StartedServiceServicer):
-    """Control the native client through the three RPCs on a loopback peer."""
+    """Control the native client through the read-only RPCs on a loopback peer."""
 
     def __init__(self):
         self.started = int(time.time() * 1000) - 75_000
@@ -74,6 +76,9 @@ class NativeService(rpc.StartedServiceServicer):
         self.secret = "a" * 64
         self.attempts = Queue()
         self.frames = Queue()
+        self.batches = Queue()
+        self.connection_subscriptions = 0
+        self.connections_closed = Event()
         self.subscriptions = 0
         self.closed = Event()
 
@@ -87,6 +92,18 @@ class NativeService(rpc.StartedServiceServicer):
 
     def GetStartedAt(self, request, context):
         return pb.StartedAt(startedAt=self.started)
+
+    def SubscribeConnections(self, request, context):
+        self.connection_subscriptions += 1
+        context.add_callback(self.connections_closed.set)
+        while context.is_active():
+            try:
+                batch = self.batches.get(timeout=0.05)
+            except Empty:
+                continue
+            if batch is None:
+                return
+            yield batch
 
     def SubscribeStatus(self, request, context):
         if not self.supports_status:
@@ -119,6 +136,8 @@ def native(monkeypatch, tmp_path):
             yield peer
         finally:
             server.stop(0).wait()
+            for _ in range(peer.connection_subscriptions):
+                peer.batches.put(None)
             for _ in range(peer.subscriptions):
                 peer.frames.put(None)
 
@@ -145,6 +164,7 @@ def test_tabs_share_one_observation_independent_of_accounting(native, browser, f
     assert first == {
         "availability": "Live", "observed_at": first["observed_at"], "open_connections": 7,
         "upload_bytes_per_second": None, "download_bytes_per_second": None,
+        "user_connections": {"availability": "Disabled", "observed_at": None, "counts": {}},
         "memory_bytes": 12345678, "uptime_seconds": int(observed.timestamp() - native.started / 1000),
     }
     assert browser.get(STATUS, auth=ADMIN).json() == first
@@ -371,3 +391,137 @@ def test_repaired_peer_with_silent_stream_no_longer_reports_a_bad_credential(nat
     assert wait_for_snapshot(browser, "Stale")["observed_at"] is None
     native.frames.put(pb.Status(memory=5678))
     assert wait_for_snapshot(browser, "Live")["memory_bytes"] == 5678
+
+
+@pytest.fixture
+def connections(native, browser, tmp_path, monkeypatch):
+    monkeypatch.setenv("SING_BOX_USER_ACTIVITY_ENABLED", "true")
+    (tmp_path / "sing-box-api.inbound").write_text('"shadowsocks"')
+    return native
+
+
+def directory(browser):
+    rows = browser.get(auth.OVERVIEW, auth=ADMIN).raise_for_status().json()["users"]
+    return {row["username"]: row["identity_ref"] for row in rows}
+
+
+def wait_for_users(browser, state="Live", *, after=None):
+    deadline = time.monotonic() + 4
+    while True:
+        sample = browser.get(STATUS, auth=ADMIN).raise_for_status().json()["user_connections"]
+        if sample["availability"] == state and (not after or sample["observed_at"] != after):
+            return sample
+        assert time.monotonic() < deadline, sample
+        time.sleep(0.025)
+
+
+def opened(key, name="alice", inbound="shadowsocks", kind="shadowsocks", closed=0):
+    return pb.ConnectionEvent(id=key, connection=pb.Connection(
+        id=key, inbound=inbound, inboundType=kind, user=name, closedAt=closed))
+
+
+def test_directory_counts_only_open_authenticated_connections(connections, browser, fake_ssm, caplog):
+    fake_ssm.users["Alice"] = {"username": "Alice", "uPSK": "b" * 24}
+    refs = directory(browser)
+    assert connections.connection_subscriptions == 0
+    assert wait_for_users(browser, "Connecting")["counts"] == {}
+    private = opened("private-flow")
+    # Wire fields 6, 7, 8 and 22 from the pinned native Connection. The reduced
+    # client schema deliberately leaves these metadata fields unknown.
+    private.connection.MergeFromString(
+        b"\x32\x09192.0.2.1\x3a\x09192.0.2.2\x42\x0cprivate.test\xb2\x01\x0b\x22\x09/bin/test"
+    )
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[
+        private, opened("private-flow"), opened("other-case", "Alice"),
+        opened("second", "Alice"), opened("unknown", "ALICE"), opened("closed", closed=123),
+        opened("ignored", inbound="secondary"), opened("wrong-type", kind="mixed"),
+    ]))
+    first = wait_for_users(browser)
+    assert first == {"availability": "Live", "observed_at": first["observed_at"],
+                     "counts": {refs["alice"]: 1, refs["Alice"]: 2}}
+    assert first["observed_at"]
+    response = browser.get(STATUS, auth=ADMIN).text
+    for value in ("private-flow", "192.0.2.", "private.test", "/bin/test", "b" * 24):
+        assert value not in response + caplog.text
+    assert wait_for_users(browser) == first
+    assert connections.connection_subscriptions == 1
+
+
+def test_idle_connections_are_live_then_closes_and_resets_replace_counts(connections, browser, monkeypatch):
+    monkeypatch.setattr("app.status.STALE_SECONDS", 2.5)
+    ref = directory(browser)["alice"]
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("one"), opened("two")]))
+    first = wait_for_users(browser)
+    assert first["counts"] == {ref: 2}
+    # No status frames or connection events. Only instance liveness advances.
+    second = wait_for_users(browser, after=first["observed_at"])
+    assert second["counts"] == first["counts"]
+    closed = pb.ConnectionEvent(id="one", type=pb.CONNECTION_EVENT_CLOSED)
+    connections.batches.put(pb.ConnectionEvents(events=[
+        closed, closed, pb.ConnectionEvent(id="missing", type=pb.CONNECTION_EVENT_UPDATE),
+        pb.ConnectionEvent(id="one", type=pb.CONNECTION_EVENT_UPDATE),
+        opened("three"), pb.ConnectionEvent(id="three", closedAt=123),
+    ]))
+    third = wait_for_users(browser, after=second["observed_at"])
+    assert third["counts"] == {ref: 1}
+    assert browser.get(STATUS, auth=ADMIN).json()["availability"] == "Stale"
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("two", closed=999)]))
+    assert wait_for_users(browser, after=third["observed_at"])["counts"] == {ref: 0}
+
+
+def test_connections_survive_revocation_but_never_follow_a_reused_name(
+        connections, browser, user_store, fake_ssm):
+    user_store.add(name="expired", password="e" * 20 + "==", expires_at="2000-01-01T00:00:00+00:00")
+    for name in ("disabled", "reused"):
+        browser.post("/ssm/create", auth=ADMIN, data={"username": name}).raise_for_status()
+    fake_ssm.users["alice"]["uPSK"] = "conflicting-key"
+    user_store.add(name="missing", password="m" * 20 + "==")
+    old = directory(browser)
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("flow-" + n, n) for n in old]))
+    first = wait_for_users(browser)
+    assert first["counts"] == {old["expired"]: 1, old["disabled"]: 1, old["reused"]: 1,
+                               old["alice"]: None, old["missing"]: None}
+    browser.post("/ssm/disable", auth=ADMIN, data={"username": "disabled"}).raise_for_status()
+    browser.post("/ssm/delete", auth=ADMIN, data={"username": "reused"}).raise_for_status()
+    browser.post("/ssm/create", auth=ADMIN, data={"username": "reused"}).raise_for_status()
+    refs = directory(browser)
+    assert refs["reused"] != old["reused"]
+    second = wait_for_users(browser, after=first["observed_at"])
+    assert second["counts"][refs["disabled"]] == 1
+    assert second["counts"][refs["reused"]] is None and old["reused"] not in second["counts"]
+    fake_ssm.down = True
+    assert wait_for_users(browser, "Unavailable")["counts"] == {}
+
+
+def test_restart_requires_a_new_reset_and_connection_failure_does_not_hide_status(connections, browser):
+    ref = directory(browser)["alice"]
+    connections.frames.put(pb.Status(memory=3456))
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("old")]))
+    live = wait_for_users(browser)
+    connections.started += 5000
+    lost = wait_for_users(browser, "Unavailable")
+    assert lost["counts"] == {} and lost["observed_at"] == live["observed_at"]
+    assert wait_for_snapshot(browser, "Live")["memory_bytes"] == 3456
+    assert connections.connections_closed.wait(1)
+    wait_for_users(browser, "Connecting")
+    connections.batches.put(pb.ConnectionEvents(events=[opened("partial")]))
+    assert wait_for_users(browser, "Unavailable")["counts"] == {}
+    wait_for_users(browser, "Connecting")
+    connections.batches.put(pb.ConnectionEvents(reset=True))
+    assert wait_for_users(browser)["counts"] == {ref: 0}
+
+
+def test_unowned_connection_cannot_move_to_a_new_record(connections, browser):
+    connections.batches.put(pb.ConnectionEvents(reset=True, events=[opened("orphan", "later")]))
+    before = wait_for_users(browser)
+    browser.post("/ssm/create", auth=ADMIN, data={"username": "later"}).raise_for_status()
+    ref = directory(browser)["later"]
+    assert wait_for_users(browser, after=before["observed_at"])["counts"][ref] is None
+
+
+def test_silent_subscription_ends_after_last_viewer(connections, browser, monkeypatch):
+    monkeypatch.setattr("app.status.IDLE_SECONDS", 0.25)
+    connections.batches.put(pb.ConnectionEvents(reset=True))
+    wait_for_users(browser)
+    assert connections.connections_closed.wait(2)
+    assert browser.get(STATUS, auth=ADMIN).json()["user_connections"]["availability"] == "Connecting"

@@ -2,6 +2,9 @@
   const field = id => document.getElementById(id);
   const availability = field("availability");
   const observed = field("observed-at");
+  const usersAvailability = field("users-availability");
+  const usersObserved = field("users-observed-at");
+  const cells = document.querySelectorAll("[data-connections-for]");
   const pause = field("pause-status");
   const interval = 2000;
   const windowMs = 60000;
@@ -68,20 +71,33 @@
     }
   }
 
-  function setState(state) {
-    if (availability.textContent !== state) availability.textContent = state;
-    availability.parentElement.className = "pill " + (state === "Live" ? "active" : "disabled");
+  function setState(label, state) {
+    if (label.textContent !== state) label.textContent = state;
+    label.parentElement.className = "pill " + (state === "Live" ? "active" : "disabled");
+  }
+
+  function setTime(element, time) {
+    if (time) {
+      element.dateTime = time;
+      element.textContent = new Date(time).toLocaleTimeString();
+    } else if (time === null) {
+      element.removeAttribute("datetime");
+      element.textContent = "";
+    }
   }
 
   function render(sample) {
-    const {availability: state, observed_at, open_connections, memory_bytes, uptime_seconds} = sample;
-    setState(state);
-    if (observed_at) {
-      observed.dateTime = observed_at;
-      observed.textContent = new Date(observed_at).toLocaleTimeString();
-    } else if (observed_at === null) {
-      observed.removeAttribute("datetime");
-      observed.textContent = "";
+    const {availability: state, observed_at, open_connections, memory_bytes, uptime_seconds, user_connections} = sample;
+    setState(availability, state);
+    setTime(observed, observed_at);
+    if (usersAvailability) {
+      const users = user_connections ?? {availability: stopped ? state : "Unavailable"};
+      setState(usersAvailability, users.availability);
+      setTime(usersObserved, users.observed_at);
+      for (const cell of cells) {
+        const count = users.availability === "Live" ? users.counts[cell.dataset.connectionsFor] : null;
+        cell.textContent = count?.toLocaleString() ?? "—";
+      }
     }
     field("connections").textContent = open_connections?.toLocaleString() ?? "—";
     field("memory").textContent = memory_bytes ? formatBytes(memory_bytes) : "—";
@@ -142,7 +158,8 @@
   pause.addEventListener("click", () => {
     paused = !paused;
     pause.textContent = paused ? "Resume updates" : "Pause updates";
-    setState(paused ? "Paused" : "Connecting");
+    setState(availability, paused ? "Paused" : "Connecting");
+    if (usersAvailability) setState(usersAvailability, paused ? "Paused" : "Connecting");
     refresh();
   });
   document.addEventListener("visibilitychange", refresh);

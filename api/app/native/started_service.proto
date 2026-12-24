@@ -1,4 +1,4 @@
-// Status-only subset of sing-box v1.14.2 (API 4).
+// Read-only subset of sing-box v1.14.2 (API 4).
 // https://github.com/SagerNet/sing-box/blob/v1.14.2/daemon/started_service.proto
 // Regenerate with sh scripts/generate-status.sh from the repository root.
 syntax = "proto3";
@@ -11,6 +11,7 @@ import "google/protobuf/empty.proto";
 service StartedService {
   rpc GetVersion(google.protobuf.Empty) returns(Version) {}
   rpc SubscribeStatus(SubscribeStatusRequest) returns(stream Status) {}
+  rpc SubscribeConnections(SubscribeConnectionsRequest) returns(stream ConnectionEvents) {}
   rpc GetStartedAt(google.protobuf.Empty) returns(StartedAt) {}
 }
 
@@ -37,4 +38,37 @@ message Status {
 
 message StartedAt {
   int64 startedAt = 1;
+}
+
+message SubscribeConnectionsRequest {
+  int64 interval = 1;
+}
+
+enum ConnectionEventType {
+  CONNECTION_EVENT_NEW = 0;
+  CONNECTION_EVENT_UPDATE = 1;
+  CONNECTION_EVENT_CLOSED = 2;
+}
+
+message ConnectionEvent {
+  ConnectionEventType type = 1;
+  string id = 2;
+  Connection connection = 3;
+  int64 uplinkDelta = 4;
+  int64 downlinkDelta = 5;
+  int64 closedAt = 6;
+}
+
+message ConnectionEvents {
+  repeated ConnectionEvent events = 1;
+  bool reset = 2;
+}
+
+// Only the fields required to identify an open managed flow.
+message Connection {
+  string id = 1;
+  string inbound = 2;
+  string inboundType = 3;
+  string user = 10;
+  int64 closedAt = 13;
 }

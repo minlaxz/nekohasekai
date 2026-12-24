@@ -45,6 +45,11 @@ class StartedServiceStub(object):
                 request_serializer=app_dot_native_dot_started__service__pb2.SubscribeStatusRequest.SerializeToString,
                 response_deserializer=app_dot_native_dot_started__service__pb2.Status.FromString,
                 _registered_method=True)
+        self.SubscribeConnections = channel.unary_stream(
+                '/daemon.StartedService/SubscribeConnections',
+                request_serializer=app_dot_native_dot_started__service__pb2.SubscribeConnectionsRequest.SerializeToString,
+                response_deserializer=app_dot_native_dot_started__service__pb2.ConnectionEvents.FromString,
+                _registered_method=True)
         self.GetStartedAt = channel.unary_unary(
                 '/daemon.StartedService/GetStartedAt',
                 request_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
@@ -62,6 +67,12 @@ class StartedServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def SubscribeStatus(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def SubscribeConnections(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -85,6 +96,11 @@ def add_StartedServiceServicer_to_server(servicer, server):
                     servicer.SubscribeStatus,
                     request_deserializer=app_dot_native_dot_started__service__pb2.SubscribeStatusRequest.FromString,
                     response_serializer=app_dot_native_dot_started__service__pb2.Status.SerializeToString,
+            ),
+            'SubscribeConnections': grpc.unary_stream_rpc_method_handler(
+                    servicer.SubscribeConnections,
+                    request_deserializer=app_dot_native_dot_started__service__pb2.SubscribeConnectionsRequest.FromString,
+                    response_serializer=app_dot_native_dot_started__service__pb2.ConnectionEvents.SerializeToString,
             ),
             'GetStartedAt': grpc.unary_unary_rpc_method_handler(
                     servicer.GetStartedAt,

@@ -18,6 +18,7 @@ def dashboard(user_store, fake_ssm, monkeypatch):
     if not chromium:
         pytest.skip("requires chromium")
     monkeypatch.setenv("APP_ADMIN_PASSWORD", "secret")
+    monkeypatch.setenv("SING_BOX_USER_ACTIVITY_ENABLED", "true")
     monkeypatch.setenv("APP_ADMIN_USER", "admin")
     user_store.add(name="alice", password="a" * 20 + "==")
     fake_ssm.stats_rows = [{"username": "alice", "downlinkBytes": 1024}]
@@ -40,7 +41,11 @@ def dashboard(user_store, fake_ssm, monkeypatch):
             if (window.latency) await new Promise(resolve => setTimeout(resolve, latency));
             if (window.failure) return new Response(null, {status: failure});
             if (window.outage) return Response.json(outage);
+            const ref = document.querySelector("[data-connections-for]")?.dataset.connectionsFor;
             return Response.json({
+              user_connections: window.users || {
+                availability: "Live", observed_at: new Date().toISOString(), counts: {[ref]: 0}
+              },
               availability: "Live", observed_at: new Date().toISOString(),
               download_bytes_per_second: window.gap ? null : 2048,
               upload_bytes_per_second: window.gap ? null : 0
@@ -135,3 +140,23 @@ def test_native_outage_keeps_last_observation_and_recovers_in_place(dashboard):
     assert observed.get_attribute("datetime") != last
     assert page.locator("#download-rate").text_content() == "2.00 KB/s"
     assert page.locator("#download-line").get_attribute("d").count("M") == 2
+
+
+def test_directory_refresh_is_bound_to_the_displayed_identity(dashboard):
+    page = dashboard
+    cell = page.locator("[data-connections-for]")
+    assert cell.count() == 1
+    assert cell.text_content() == "0"
+    observed = page.locator("#users-observed-at")
+    last = observed.get_attribute("datetime")
+    assert last
+    page.evaluate("window.users = {availability: 'Live', counts: {replacement: 3}}")
+    page.clock.run_for(2000)
+    assert cell.text_content() == "—"
+    page.evaluate("window.users = {availability: 'Unavailable', counts: {}}")
+    page.clock.run_for(2000)
+    assert page.locator("#availability").text_content() == "Live"
+    assert page.locator("#users-availability").text_content() == "Unavailable"
+    assert observed.get_attribute("datetime") == last
+    page.get_by_role("button", name="Pause updates").press("Enter")
+    assert page.locator("#users-availability").text_content() == "Paused"

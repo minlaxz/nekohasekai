@@ -1,8 +1,9 @@
 import os
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
-from app import identity, lifecycle, store, usage
+from app import connections, identity, lifecycle, store, usage
 from app.auth import check_browser_request, require_admin, same_origin
 from app.status import Snapshot
 from app.utils import MeshValidationError, mesh_defaults, profile_url
@@ -179,7 +180,7 @@ async def proxy_server_users(request: Request, response: Response):
         return templates.TemplateResponse(
             request, "users.html",
             {"users": stats, "entries": by_name, "counter_names": seen, "overview": overview(stats),
-             "as_of": now, "directory_ref": identity.directory_ref(stats)},
+             "as_of": now, "directory_ref": identity.directory_ref(stats), "show_connections": connections.enabled()},
             headers={"Cache-Control": "no-store"},
         )
     return {"users": stats}
@@ -197,7 +198,7 @@ async def instance_status(request: Request, response: Response) -> Snapshot:
     else:
         require_same_origin(request)
     response.headers["Cache-Control"] = "no-store"
-    return request.app.state.status.view()
+    return replace(request.app.state.status.view(), user_connections=request.app.state.connections.view())
 
 
 @router.post("/reset-usage", summary="Reset one live Managed user's upload and download usage")
