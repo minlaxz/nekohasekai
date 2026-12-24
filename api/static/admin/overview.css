@@ -105,3 +105,22 @@
 @media(max-width: 380px) {
   .mesh-saved td { font: 12px var(--sans); font-variant-numeric: tabular-nums; }
 }
+
+.instance, .instance dl { display: grid; align-items: center; gap: var(--gap); }
+.instance { grid-template-columns: 1fr 3fr; margin-bottom: var(--gap); }
+.instance dl { grid-template-columns: 1.3fr 1fr 1fr; margin: 0; }
+.instance dl div { padding-left: var(--pad); border-left: 1px solid var(--border); }
+.instance dt { font-size: 14px; font-weight: 600; }
+.instance dd { margin: 2px 0; font-size: clamp(20px,2vw,30px); line-height: 1.2; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+.instance time, .instance small { color: var(--muted); font-size: 12px; }
+.instance .row { flex-wrap: wrap; }
+@media(max-width: 960px) {
+  .instance { grid-template-columns: 1fr; }
+  .instance header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .instance h2 { margin: 0 auto 0 0; }
+  .instance dl div { padding: 0; border: 0; }
+}
+@media(max-width: 600px) {
+  .instance dl { grid-template-columns: 1fr 1fr; align-items: start; }
+  .instance dl div:first-child { grid-column: 1/-1; }
+}

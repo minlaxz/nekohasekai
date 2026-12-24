@@ -1,0 +1,40 @@
+// Status-only subset of sing-box v1.14.2 (API 4).
+// https://github.com/SagerNet/sing-box/blob/v1.14.2/daemon/started_service.proto
+// Regenerate with sh scripts/generate-status.sh from the repository root.
+syntax = "proto3";
+
+package daemon;
+option go_package = "github.com/sagernet/sing-box/daemon";
+
+import "google/protobuf/empty.proto";
+
+service StartedService {
+  rpc GetVersion(google.protobuf.Empty) returns(Version) {}
+  rpc SubscribeStatus(SubscribeStatusRequest) returns(stream Status) {}
+  rpc GetStartedAt(google.protobuf.Empty) returns(StartedAt) {}
+}
+
+message Version {
+  string version = 1;
+  int32 apiVersion = 2;
+}
+
+message SubscribeStatusRequest {
+  int64 interval = 1;
+}
+
+message Status {
+  uint64 memory = 1;
+  int32 goroutines = 2;
+  int32 connectionsIn = 3;
+  int32 connectionsOut = 4;
+  bool trafficAvailable = 5;
+  int64 uplink = 6;
+  int64 downlink = 7;
+  int64 uplinkTotal = 8;
+  int64 downlinkTotal = 9;
+}
+
+message StartedAt {
+  int64 startedAt = 1;
+}

@@ -1,5 +1,5 @@
 # /// script
-# dependencies = ["grpcio", "fastapi[standard]", "httpx", "apscheduler", "sqlmodel", "alembic"]
+# dependencies = ["grpcio==1.78.0", "protobuf==6.33.5", "fastapi[standard]", "httpx", "apscheduler", "sqlmodel", "alembic"]
 # ///
 """Offline ShadowTLS and native API smoke test. Requires sing-box, jq, curl and openssl."""
 
@@ -17,6 +17,7 @@ from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 import grpc
+import httpx
 
 HERE = Path(__file__).resolve().parent
 HOST = "127.0.0.1"
@@ -94,17 +95,33 @@ def check_api(port, secret):
         assert client.getresponse().status == 404
 
 
-def profile_server(tmp, root, ssm, port):
+def check_status(port):
+    with httpx.Client(base_url=f"http://{HOST}:{port}", auth=("admin", "test"), trust_env=False) as admin:
+        overview = admin.get("/ssm/server/v1/users", headers={"Accept": "text/html"}).raise_for_status()
+        assert "sing-box status" in overview.text and "Cumulative sessions" in overview.text
+        for _ in range(50):
+            sample = admin.get("/ssm/status").raise_for_status().json()
+            if sample["availability"] == "Live":
+                break
+            time.sleep(0.1)
+        assert sample["availability"] == "Live", sample
+        assert sample["memory_bytes"] > 0 and 0 <= sample["uptime_seconds"] < 60, sample
+        assert sample["open_connections"] > 0, sample  # UDP echo flow is still tracked
+
+
+def profile_server(tmp, root, ssm, port, native):
     api = HERE.parent / "api"
     env = dict(os.environ, APP_INTERNAL_CLIENT_DIR=str(root / "client"),
                APP_INTERNAL_DB_PATH=str(tmp / "users.db"), APP_INTERNAL_SSM_UPSTREAM=f"http://{HOST}:{ssm}",
+               SING_BOX_API_ENABLED="true", SING_BOX_API_PORT=str(native), APP_INTERNAL_SING_BOX_HOST=HOST,
+               APP_INTERNAL_SING_BOX_SECRET_FILE=str(root / "sing-box-api.secret"),
                APP_HOST="localhost", APP_ADMIN_PASSWORD="test", APP_DEFAULT_DNS_PATH="/", NO_PROXY=HOST)
     subprocess.run(["alembic", "upgrade", "head"], cwd=api, env=env, check=True)
     return running(["uvicorn", "app.main:app", "--host", HOST, "--port", str(port), "--no-access-log"],
                    port, cwd=api, env=env)
 
 
-def check_proxy(root, socks, ssm, profile, native):
+def check_proxy(root, socks, ssm, profile, native, status_port):
     def request(host, port=ssm):
         return subprocess.run(["curl", "-s", "--max-time", "4", "--noproxy", "",
                                "--socks5-hostname", f"{HOST}:{socks}",
@@ -126,6 +143,8 @@ def check_proxy(root, socks, ssm, profile, native):
     }))
     with running(["sing-box", "run", "-c", client], socks):
         check_udp(public_port, private_port, ssm)
+        if status_port:
+            check_status(status_port)
         for host in ("1.1.1.1", "public.test"):
             assert json.loads(request(host).stdout)["apiVersion"] == "v1"
         for host in (HOST, "0.0.0.0", "172.18.0.2", "10.1.2.3", "192.168.1.2",
@@ -212,7 +231,7 @@ def exercise(tmp, legacy, handshake_port):
             ("malformed", True, b"missing or invalid credential"),
             ("missing", True, b"missing or invalid credential"),
         ])
-    with profile_server(tmp, root, ssm, fastapi) as api_log:
+    with profile_server(tmp, root, ssm, fastapi, native) as api_log:
         for boot, (scenario, enabled, warning) in enumerate(scenarios):
             if scenario == "enabled" and legacy:
                 make_legacy(root / "server")
@@ -255,7 +274,8 @@ def exercise(tmp, legacy, handshake_port):
                     assert len(boots) == boot + 1 and boots[-1] == digest
                     assert json.loads(subprocess.check_output([*curl, users + "/alice"])) == saved
                 profile = subprocess.check_output([*curl, f"http://{HOST}:{fastapi}/c?j=alice&k={PSK}"])
-                check_proxy(root, socks, ssm, json.loads(profile), native if live else None)
+                check_proxy(root, socks, ssm, json.loads(profile), native if live else None,
+                            fastapi if scenario == "enabled" else None)
                 saved = json.loads(subprocess.check_output([*curl, users + "/alice"]))
                 assert saved["uplinkBytes"] > 0
                 logs = log_contents(log)

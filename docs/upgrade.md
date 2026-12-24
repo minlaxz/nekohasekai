@@ -29,14 +29,16 @@ Debug logs can contain usernames and destinations. Restore `SING_BOX_LOG_LEVEL=w
 
 ## Private native API
 
-The server image pins sing-box 1.14.2 (API version 4). To validate the service before release, use the Compose file from `dev`. Set `NEKO_IMAGE_TAG=neko-dev` and `SING_BOX_API_ENABLED=true` in `.env`, then run
+The server image pins sing-box 1.14.2 (API version 4). To validate the service before release, use the Compose file from `dev`. Set `NEKO_IMAGE_TAG=neko-dev`, `NEKO_API_IMAGE_TAG=neko-api-dev` and `SING_BOX_API_ENABLED=true` in `.env`, then run
 
 ```sh
-docker compose pull sing-box
-docker compose up -d sing-box
+docker compose pull sing-box sing-box-api
+docker compose up -d sing-box sing-box-api
 ```
 
 This recreates the proxy and briefly interrupts connections. The listener is opt-in until [Phase 1 qualification](https://github.com/minlaxz/nekohasekai/issues/142). The release defaults will be `true` and `SING_BOX_API_PORT=9091`. Set `SING_BOX_API_ENABLED=false` to opt out. Existing FastAPI images continue to use ssm-api independently.
+
+Sign in at `https://<APP_HOST>/ssm/server/v1/users`. Look for **Live** and an advancing observation time in **sing-box status**. A dash indicates a missing reading. The [status endpoint](api.md#live-sing-box-status) uses one FastAPI worker and reads the credential from the existing read-only mount.
 
 Use only the trusted single-host Compose network. The native listener shares the ssm-api listen address. It has no host port, Caddy route or native dashboard. **TLS is required across hosts.** This setup uses plaintext gRPC inside the private network and does not support remote access. Keep untrusted containers off that network.
 
@@ -44,7 +46,7 @@ On first setup or upgrade, even with monitoring disabled, Init generates 32 rand
 
 Check `docker compose logs sing-box | grep entrypoint` for warnings. Init suppresses existing native API entries in the temporary copy, including during opt-out. Remove conflicting entries or the reserved service tag `native-api` from the persistent configuration before enabling. Choose a port distinct from both the saved listeners and the current published ShadowTLS port. Custom inbounds, endpoints, outbounds or destination rewrites can prevent Init from verifying isolation. It leaves the native service off in that case. If only the native listener fails to bind, Init retries the protected proxy without it. Other startup failures remain fatal.
 
-Run `SING_BOX=/path/to/sing-box uv run scaffolds/isolation.test.py` from the repository root with the pinned binary. The test uses disposable volumes and local listeners. It checks native authentication, SSM users and counters, FastAPI profile delivery, ShadowTLS traffic and recovery after a collision or credential loss.
+Run `SING_BOX=/path/to/sing-box uv run scaffolds/isolation.test.py` from the repository root with the pinned binary. The test uses disposable volumes and local listeners. It checks native authentication, live status during a packet flow, SSM users and counters, FastAPI profile delivery, ShadowTLS traffic and recovery after a collision or credential loss.
 
 ## CSV compatibility and backups
 

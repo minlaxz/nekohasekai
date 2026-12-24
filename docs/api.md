@@ -7,7 +7,7 @@ Two surfaces:
 | Surface | Routes | Auth |
 |---|---|---|
 | Profile | `GET /c`, `GET /i` | per-user: `j` username + `k` PSK |
-| Admin | `POST /ssm/create`, `POST /ssm/renew`, `POST /ssm/expiry`, `POST /ssm/mesh`, `POST /ssm/mesh-routing`, `POST /ssm/warp`, `POST /ssm/admin`, `POST /ssm/reset-usage`, `POST /ssm/reset-all-usage`, `POST /ssm/disable`, `POST /ssm/enable`, `POST /ssm/delete`, `GET /ssm/server/v1/users` | HTTP Basic: `APP_ADMIN_USER` (default `admin`) / `APP_ADMIN_PASSWORD` |
+| Admin | `POST /ssm/create`, `POST /ssm/renew`, `POST /ssm/expiry`, `POST /ssm/mesh`, `POST /ssm/mesh-routing`, `POST /ssm/warp`, `POST /ssm/admin`, `POST /ssm/reset-usage`, `POST /ssm/reset-all-usage`, `POST /ssm/disable`, `POST /ssm/enable`, `POST /ssm/delete`, `GET /ssm/server/v1/users`, `GET /ssm/status` | HTTP Basic: `APP_ADMIN_USER` (default `admin`) / `APP_ADMIN_PASSWORD` |
 
 Terms (`CONTEXT.md`): a **Managed user** is one Shadowsocks identity; the **PSK** is their password; the **Admin credential** gates every admin route. The PSK is what users hold and what `k` carries; ssm-api itself holds the derived **SSM key** (so the raw ssm-api proxy and stats show `uPSK` in that form, not `k`). **Expiry** is when access ends, enforced by the API within a minute (ADR 0003).
 
@@ -224,6 +224,18 @@ Use the seven [User export](#user-export) fields shown in [example-users.csv](..
 `200 {"added": ["alice", "bob"]}`. Add-only and all-or-nothing. Every row is checked first: unknown, missing or repeated column, wrong number of cells, bad username, bad PSK, bad `expires_at`, `admin` / `disabled` not `true`, `false` or empty, a WARP key that `/ssm/warp` would reject, a name or PSK that repeats an earlier row or already exists in the store. Any failure adds nothing and returns `400 {"detail": ["row 2: bad username '-x'", "row 4: name 'alice' already exists"]}` with every bad row (the header is row 1). On success all rows are added in one transaction, and live users are in ssm-api before the response returns; Expired and Disabled users stay out. A browser form submit (the stats page has one) is answered with `303` to `/ssm/server/v1/users`. To change an existing user through import, delete them first.
 
 A row with both `admin=true` and `disabled=true` rejects the entire import. For a legacy record with both flags, enable the user or remove the Admin flag before exporting it for reimport.
+
+### Live sing-box status
+
+`GET /ssm/status` returns the latest instance sample with `Cache-Control: no-store`. Browser reads require the dashboard origin even if `APP_CORS_ORIGINS` lists other origins. HTTP Basic clients can omit the browser origin.
+
+```json
+{"availability":"Live","observed_at":"2026-12-24T12:01:02Z","open_connections":7,"memory_bytes":52428800,"uptime_seconds":75}
+```
+
+Open connections counts tracked inbound connections, including packet flows. Memory is the Linux process RSS. Uptime starts when sing-box attaches the service. Missing readings are `null`. The UTC timestamp identifies the last successful observation and stays `null` until the first sample.
+
+The first read starts a shared two-second subscription when [monitoring is enabled](upgrade.md#private-native-api). Poll again if the response says `Connecting`. The worker stops the subscription 30 seconds after the last read. Disabled, incompatible or unavailable monitoring leaves cumulative SSM sessions, Usage and access decisions unchanged.
 
 ### Traffic stats
 

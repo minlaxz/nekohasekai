@@ -3,7 +3,8 @@ from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from app import lifecycle, store, usage
-from app.auth import require_admin, same_origin
+from app.auth import check_browser_request, require_admin, same_origin
+from app.status import Snapshot
 from app.utils import MeshValidationError, mesh_defaults, profile_url
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.requests import Request
@@ -190,6 +191,16 @@ async def proxy_server_users(request: Request):
 def require_same_origin(request: Request) -> None:
     if not same_origin(request, APP_HOST):
         raise HTTPException(status_code=403, detail="Admin actions require a same-origin request")
+
+
+@router.get("/status", summary="Live sing-box status")
+async def instance_status(request: Request, response: Response) -> Snapshot:
+    if getattr(request.state, "browser_session", False):
+        check_browser_request(request)
+    else:
+        require_same_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    return request.app.state.status.view()
 
 
 @router.post("/reset-usage", summary="Reset one live Managed user's upload and download usage")

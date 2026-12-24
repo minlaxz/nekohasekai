@@ -10,10 +10,26 @@
   <div><div class="eyebrow">Workspace / Overview</div><h1>Network overview</h1><p>Usage and access across your managed users.</p></div>
   <a class="button primary" href="/ssm/form">+ Create user</a>
 </header>
+<section class="panel instance" aria-labelledby="instance-title">
+  <header>
+    <h2 id="instance-title">sing-box status</h2>
+    <div class="row">
+      <span class="pill disabled" role="status"><i class="dot"></i><span id="availability">Connecting</span></span>
+      <time id="observed-at" title="Last observation in local time"></time>
+    </div>
+    <noscript>Enable JavaScript for live status.</noscript>
+  </header>
+  <dl>
+    <div><dt>Open connections</dt><dd id="connections">—</dd><small>Inbound, including packet flows</small></div>
+    <div><dt>Process RSS</dt><dd id="memory">—</dd><small>Resident memory</small></div>
+    <div><dt>Service uptime</dt><dd id="uptime">—</dd><small>Since attachment</small></div>
+  </dl>
+</section>
+<script defer src="/ssm/assets/status.js"></script>
 <section class="metrics" aria-label="Network totals">
   <article class="panel metric contours"><h2>{{ metric_icon('m3 8 9-5 9 5-9 5-9-5zm0 5 9 5 9-5m-18 5 9 5 9-5') }} Total traffic</h2>{% set amount, unit = (overview.total|bytes).split() %}<strong>{{ amount }} <em>{{ unit }}</em></strong><small>Download + upload since reset</small></article>
   <article class="panel metric"><h2>{{ metric_icon('M15 21v-2a5 5 0 0 0-10 0v2m9-17a4 4 0 0 1 0 8m4 3a5 5 0 0 1 3 5 M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0') }} Managed users</h2><strong>{{ users|length }}</strong><small><i class="dot"></i> {{ overview.access.Active }} with active access</small></article>
-  <article class="panel metric"><h2>{{ metric_icon('M2 13h4l3-8 5 14 3-8 2 2h3') }} Sessions</h2><strong>{{ "{:,}".format(overview.tcp + overview.udp) }}</strong><small>{{ overview.tcp }} TCP &middot; {{ overview.udp }} UDP</small></article>
+  <article class="panel metric"><h2>{{ metric_icon('M2 13h4l3-8 5 14 3-8 2 2h3') }} Cumulative sessions</h2><strong>{{ "{:,}".format(overview.tcp + overview.udp) }}</strong><small>{{ overview.tcp }} TCP &middot; {{ overview.udp }} UDP</small></article>
 </section>
 <div class="charts">
   <section class="panel">

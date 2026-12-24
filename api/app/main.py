@@ -19,12 +19,11 @@ from fastapi.templating import Jinja2Templates
 from . import auth, lifecycle
 from .routes.ssm import router as ssm_router
 from .ssm_api import SsmUnavailable
+from .status import LiveStatus
 from .utils import (
     MeshOptions, MeshValidationError, build_profile, load_template, mesh_defaults, parse_host_aliases,
     parse_mesh_exit_node, parse_mesh_routes, profile_url, user_entry, verify_user,
 )
-
-scheduler: AsyncIOScheduler = AsyncIOScheduler()
 
 logging.basicConfig(
     level=logging.INFO,
@@ -107,13 +106,16 @@ async def lifespan(app: FastAPI):
     except Exception as exc:  # ssm-api not up yet
         logging.warning(f"reconcile skipped: {exc}")
     # Expiry enforcement (ADR 0003): ssm-api mirrors the User records every minute.
+    scheduler = AsyncIOScheduler()
     scheduler.add_job(lifecycle.reconcile, "interval", seconds=60)  # type: ignore
     scheduler.start()  # type: ignore
 
-    yield  # App runs here
-
-    # App tearsdown: cleanup logic on shutdown and so on
-    scheduler.shutdown()  # type: ignore
+    app.state.status = LiveStatus()
+    try:
+        yield
+    finally:
+        await app.state.status.close()
+        scheduler.shutdown()  # type: ignore
 
 
 app = FastAPI(
