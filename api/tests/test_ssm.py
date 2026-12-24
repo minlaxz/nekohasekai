@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import timedelta
 from functools import partial
 from html import unescape
 from pathlib import Path
@@ -157,7 +158,7 @@ def test_stats_json(client, monkeypatch):
     assert result["users"][0].pop("identity_ref")
     assert result == {"users": [{
         "username": "alice", "identity": "Matched", "ambiguous": False, "downlinkBytes": 1, "uPSK": ssm_key("a" * 20 + "=="), "downlinkBytesHuman": "1 B",
-        "expires_at": None, "expired": False, "disabled": False, "last_fetch": None,
+        "expires_at": None, "expired": False, "disabled": False, "last_fetch": None, "last_activity": None,
     }]}
     r = client.get("/ssm/server/v1/users", headers=HTML)
     assert r.headers["content-type"].startswith("text/html")
@@ -349,6 +350,208 @@ def test_last_fetch_kept_in_user_record(client, monkeypatch, frozen):
     assert last_fetch() is None
 
 
+@pytest.fixture
+def activity_clock(monkeypatch, tmp_path, frozen):
+    from app import usage
+
+    monkeypatch.setattr(usage, "SSM_CACHE", tmp_path / "ssm-cache.json")
+    boots = tmp_path / "ssm-boots"
+    boots.write_text("a" * 64 + "\n")
+
+    class MinuteScheduler:
+        def __init__(self):
+            self.jobs = []
+
+        def add_job(self, job, trigger, *, seconds, next_run_time=None):
+            assert trigger == "interval" and seconds == 60
+            self.jobs.append(job)
+
+        def start(self):
+            clock.jobs = self.jobs
+
+        def shutdown(self):
+            pass
+
+    class Clock:
+        at = frozen
+
+        def tick(self, browser, *, ssm_down=False):
+            self.at += timedelta(minutes=1)
+            for job in self.jobs:
+                try:
+                    browser.portal.call(job)
+                except ssm_api.SsmUnavailable:
+                    if not ssm_down:
+                        raise
+
+    clock = Clock()
+    monkeypatch.setattr(main, "AsyncIOScheduler", MinuteScheduler)
+    monkeypatch.setattr(lifecycle, "now", lambda: clock.at)
+    return clock, boots
+
+
+def activity_row(browser, username="alice"):
+    response = browser.get("/ssm/server/v1/users", headers=JSON)
+    response.raise_for_status()
+    return next(row for row in response.json()["users"] if row["username"] == username)
+
+
+def test_background_activity_appears_on_dashboard_and_survives_worker_restart(mesh_client, activity_clock):
+    clock, _ = activity_clock
+    counters = {"username": "alice", "uplinkBytes": 100, "downlinkBytes": 200}
+    mesh_client.ssm.stats_rows = [counters]
+    with mesh_client as browser:
+        clock.tick(browser)  # Baseline with no dashboard request or native connection subscription.
+        counters["downlinkBytes"] += 1
+        clock.tick(browser)
+        observed = clock.at.isoformat()
+        assert activity_row(browser)["last_activity"] == observed
+        page = browser.get("/ssm/server/v1/users", headers=HTML)
+        assert f'<time datetime="{observed}">just now</time>' in page.text
+        assert "Last activity" in page.text and "Last fetch" in page.text
+
+        # Only the profile delivery timestamp changes on a profile request.
+        clock.tick(browser)
+        browser.get("/c", params={"j": "alice", "k": "a" * 20 + "==", "dp": "/q"}).raise_for_status()
+        row = activity_row(browser)
+        assert row["last_fetch"] == clock.at.isoformat() and row["last_activity"] == observed
+
+        counters["downlinkBytes"] += 1
+        clock.tick(browser)
+        observed = clock.at.isoformat()
+        assert activity_row(browser)["last_activity"] == observed
+
+    counters["uplinkBytes"] += 100  # Bytes across a worker restart establish a new baseline.
+    with mesh_client as browser:
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == observed
+        assert activity_row(browser)["uplinkBytes"] == 200
+
+
+@pytest.mark.parametrize("gap", ["outage", "missed minute", "restart", "counter drop", "missing stats", "disappearance"])
+def test_activity_requires_consecutive_trustworthy_samples(client, activity_clock, gap):
+    clock, boots = activity_clock
+    counters = {"username": "alice", "uplinkBytes": 100, "downlinkBytes": 200, "tcpSessions": 1}
+    client.ssm.stats_rows = [counters]
+    with client as browser:
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] is None
+        counters["uplinkBytes"] += 1
+        clock.tick(browser)
+        first = clock.at.isoformat()
+        assert activity_row(browser)["last_activity"] == first
+
+        if gap == "outage":
+            client.ssm.down = True
+            clock.tick(browser, ssm_down=True)
+            client.ssm.down = False
+        elif gap == "missed minute":
+            clock.at += timedelta(minutes=1)
+        elif gap == "restart":
+            with boots.open("a") as log:
+                log.write("b" * 64 + "\n")
+        elif gap == "counter drop":
+            counters["downlinkBytes"] = 100
+        elif gap == "missing stats":
+            client.ssm.stats_rows = []
+            clock.tick(browser)
+            client.ssm.stats_rows = [counters]
+        elif gap == "disappearance":
+            del client.ssm.users["alice"]
+            clock.tick(browser)  # Reconcile re-adds the still-active User record.
+
+        counters["uplinkBytes"] += 500
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == first
+        counters["tcpSessions"] += 1
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == first
+        counters["downlinkBytes"] += 1
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == clock.at.isoformat()
+
+
+def test_activity_survives_access_changes_and_usage_resets(client, activity_clock):
+    clock, _ = activity_clock
+    client.ssm.stats_rows = [counters := {"username": "alice", "uplinkBytes": 100, "downlinkBytes": 1}]
+    with client as browser:
+        clock.tick(browser)
+        counters["uplinkBytes"] += 10
+        clock.tick(browser)
+        observed = clock.at.isoformat()
+        browser.post("/ssm/reset-usage", data={"username": "alice"}, headers=JSON).raise_for_status()
+        clock.tick(browser)
+        row = activity_row(browser)
+        assert row["last_activity"] == observed and row["uplinkBytes"] == 0
+        for action, fields in [("disable", {}), ("renew", {"months": 1}), ("enable", {})]:
+            browser.post(f"/ssm/{action}", data={"username": "alice", **fields}, headers=JSON).raise_for_status()
+            assert activity_row(browser)["last_activity"] == observed
+
+        # The re-added identity may surpass its old counters before the next tick.
+        counters["uplinkBytes"] += 500
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == observed
+        counters["uplinkBytes"] += 1
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == clock.at.isoformat()
+
+
+def test_activity_stays_with_its_identity_and_out_of_csv(client, activity_clock):
+    clock, _ = activity_clock
+    _live(client, "guest")
+    alice = {"username": "alice", "uplinkBytes": 10, "downlinkBytes": 100}
+    guest = {"username": "guest", "uplinkBytes": 1, "downlinkBytes": 10}
+    client.ssm.stats_rows = [alice, guest]
+    with client as browser:
+        clock.tick(browser)
+        alice["uplinkBytes"] += 1
+        guest["downlinkBytes"] += 5
+        clock.tick(browser)
+        observed = clock.at.isoformat()
+        assert activity_row(browser, "alice")["last_activity"] == observed
+        assert activity_row(browser, "guest")["last_activity"] == observed
+
+        csv = browser.get("/ssm/export", headers=ADMIN).text
+        assert "guest" not in csv and "last_activity" not in csv and observed not in csv
+        browser.post("/ssm/delete", data={"username": "alice"}, headers=JSON).raise_for_status()
+        # Re-import the same username and PSK while an observation awaits its scheduled write.
+        browser.post("/ssm/import", headers=JSON, files={"file": ("users.csv", csv)}).raise_for_status()
+        alice["uplinkBytes"] += 1000
+        clock.tick(browser)
+        assert activity_row(browser, "alice")["last_activity"] is None
+
+    with client as browser:
+        assert activity_row(browser, "alice")["last_activity"] is None
+        assert activity_row(browser, "guest")["last_activity"] is None
+
+
+def test_disputed_raw_counters_do_not_update_last_activity(client, activity_clock):
+    clock, boots = activity_clock
+    client.ssm.stats_rows = [counters := {"username": "alice", "uplinkBytes": 10, "downlinkBytes": 100}]
+    key = client.ssm.users["alice"]["uPSK"]
+    with client as browser:
+        clock.tick(browser)
+        counters["uplinkBytes"] += 1
+        clock.tick(browser)
+        observed = clock.at.isoformat()
+        client.ssm.users["alice"]["uPSK"] = "b" * 24
+        counters["uplinkBytes"] += 1000
+        clock.tick(browser)
+        disputed = activity_row(browser)
+        assert disputed["identity"] == "Identity mismatch" and disputed["last_activity"] is None
+
+        client.ssm.users["alice"]["uPSK"] = key
+        counters["uplinkBytes"] += 1000
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == observed
+        boots.write_text(boots.read_text() + "b" * 64 + "\n")
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == observed
+        counters["uplinkBytes"] += 1
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == clock.at.isoformat()
+
+
 # --- expiry -----------------------------------------------------------------
 
 
@@ -404,9 +607,9 @@ def test_stats_lists_expired_users(client, monkeypatch, frozen):
         assert row.pop("identity_ref")
     assert rows == [
         {"username": "alice", "identity": "Matched", "ambiguous": False, "downlinkBytes": 1, "uPSK": ssm_key("a" * 20 + "=="), "downlinkBytesHuman": "1 B",
-         "expires_at": "2026-12-01T00:00:00+00:00", "expired": False, "disabled": False, "last_fetch": None},
+         "expires_at": "2026-12-01T00:00:00+00:00", "expired": False, "disabled": False, "last_fetch": None, "last_activity": None},
         {"username": "old", "identity": "Inactive", "ambiguous": False, "uPSK": "o" * 20 + "==", "expires_at": "2026-01-01T00:00:00+00:00", "expired": True,
-         "disabled": False, "last_fetch": None},
+         "disabled": False, "last_fetch": None, "last_activity": None},
     ]
     html = client.get("/ssm/server/v1/users", headers=HTML).text
     assert "old" in html and html.count('class="pill expired"') == 1

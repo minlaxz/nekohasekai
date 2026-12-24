@@ -31,6 +31,7 @@ class User(SQLModel, table=True):
     warp_key: Optional[str] = None
     warp_ipv6: Optional[str] = None
     last_fetch: Optional[str] = None  # ISO UTC instant of the last Profile config delivered by /c
+    last_activity: Optional[str] = None  # ISO UTC instant of the last observed proxy bytes
 
 
 class AmbiguousName(SQLModel, table=True):
@@ -129,6 +130,18 @@ def record_fetch(name: str, identity_ref: str, at: str) -> None:
     with _session() as s:
         s.execute(sql_update(User).where(col(User.name) == name, col(User.identity_ref) == identity_ref)
                   .values(last_fetch=at))
+        s.commit()
+
+
+def save_activity(observations: dict[str, tuple[str, str]]) -> None:
+    """Update all pending timestamps, guarded against name reuse and older observations."""
+    with _session() as s:
+        for ref, (name, at) in observations.items():
+            s.execute(sql_update(User).where(
+                col(User.name) == name,
+                col(User.identity_ref) == ref,
+                col(User.last_activity).is_(None) | (col(User.last_activity) < at),
+            ).values(last_activity=at))
         s.commit()
 
 

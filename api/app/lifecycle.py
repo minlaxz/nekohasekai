@@ -139,7 +139,13 @@ async def _exists(username: str) -> bool:
 async def _add_live(username: str, key: str) -> None:
     # Clear before adding so a restart between the two operations is safe to retry.
     store.forget_usage_baseline(username)
+    identity.forget_counters(username)
     await ssm_api.client.add_user(username, key)
+
+
+async def _remove_live(username: str) -> None:
+    identity.forget_counters(username)
+    await ssm_api.client.remove_user(username)
 
 
 def _check_ref(entry: dict | None, ref: str | None) -> None:
@@ -172,8 +178,11 @@ async def _checked_live(username: str, entry: dict | None, ref: str | None = Non
         if ref is not None and identity.transient_ref(username) != ref:
             raise StaleIdentity()
     if live and entry and not identity.matches_live(entry, live):
+        identity.forget_counters(username)
         store.reconcile_ambiguity({username}, boot)
         raise IdentityMismatch()
+    if not live:
+        identity.forget_counters(username)
     return live
 
 
@@ -252,7 +261,7 @@ async def delete(username: str, ref: str | None = None) -> None:
             raise AdminEntry(username)
         live = await _checked_live(username, entry, ref)
         if live:
-            await ssm_api.client.remove_user(username)
+            await _remove_live(username)
         elif not entry:
             raise UserNotFound(username)
         store.delete(username, boot_offset=usage.confirmed_boot())
@@ -302,7 +311,7 @@ async def _set_access(previous: Dict[str, Any], at: datetime, **fields: Any) -> 
         raise
     if live and restoring:
         # The last sweep may not yet have removed the expired or disabled identity.
-        await ssm_api.client.remove_user(username)
+        await _remove_live(username)
     entry = _update(username, **fields)
     await _reconcile()
     return entry
@@ -405,7 +414,7 @@ def set_mesh_routing(username: str, routing: MeshRouting, ref: str | None = None
 
 
 # --- User import and User export --------------------------------------------------
-# Mesh settings and Last fetch stay in the user store.
+# Mesh settings, Last fetch and Last activity stay in the user store.
 
 CSV_FIELDS = ["name", "password", "admin", "expires_at", "disabled", "warp_key", "warp_ipv6"]
 
@@ -545,7 +554,7 @@ async def _reconcile(*, imported: set[str] | None = None) -> None:
             continue
         if is_out(u, at):
             if u["name"] in existing:
-                await ssm_api.client.remove_user(u["name"])
+                await _remove_live(u["name"])
                 removed.append(u["name"])
         elif u["name"] not in existing:
             try:

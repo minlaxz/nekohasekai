@@ -574,6 +574,46 @@ def test_alias_migration_preserves_existing_mesh_settings(tmp_path, monkeypatch)
         ).fetchall() == [("alice", "psk", "key"), ("bob", "other", "other-key"), ("carol", "c" * 20 + "==", None)]
 
 
+def test_last_activity_migration_round_trips_existing_user_and_usage_state(tmp_path):
+    from alembic import command
+    from alembic.config import Config
+    from sqlmodel import create_engine
+
+    url = f"sqlite:///{tmp_path / 'activity.db'}"
+    cfg = Config("alembic.ini")
+    cfg.set_main_option("sqlalchemy.url", url)
+    command.upgrade(cfg, "0007")
+    engine = create_engine(url)
+    with engine.begin() as connection:
+        connection.exec_driver_sql("""
+            INSERT INTO users (name, password, admin, disabled, expires_at, ts_auth_key,
+                               ts_advertise_routes, ts_accept_routes, ts_exit_node, ts_advertise_exit_node,
+                               ts_via, warp_key, warp_ipv6, last_fetch)
+            VALUES ('alice', 'aaaaaaaaaaaaaaaaaaaa==', 0, 1, '2027-01-01T00:00:00+00:00', 'mesh-key',
+                    '192.168.1.0/24', 1, NULL, 0, '["7,192.168.1.100,10.0.0.100"]',
+                    'warp-key', 'fd00::2', '2026-10-05T12:00:00+00:00')
+        """)
+        connection.exec_driver_sql("INSERT INTO usage_baselines VALUES ('alice', 42, 17, 20, 10, 'checkpoint', 65)")
+        connection.exec_driver_sql("INSERT INTO ambiguous_names VALUES ('alice', 65)")
+        original = {
+            table: connection.exec_driver_sql(f"SELECT * FROM {table}").all()
+            for table in ("users", "usage_baselines", "ambiguous_names")
+        }
+
+    command.upgrade(cfg, "head")
+    with engine.begin() as connection:
+        assert connection.exec_driver_sql("SELECT last_activity FROM users").scalar_one() is None
+        connection.exec_driver_sql("UPDATE users SET last_activity = '2026-10-05T13:00:00+00:00'")
+    command.downgrade(cfg, "0007")
+    with engine.connect() as connection:
+        for table, rows in original.items():
+            assert connection.exec_driver_sql(f"SELECT * FROM {table}").all() == rows
+    command.upgrade(cfg, "head")
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT last_activity FROM users").scalar_one() is None
+    engine.dispose()
+
+
 def test_conflicting_disabled_import_never_removes_or_rotates_live_key(ssm, frozen):
     live = {"username": "bob", "uPSK": "x" * 24}
     ssm.users["bob"] = live.copy()

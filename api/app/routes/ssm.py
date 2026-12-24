@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from app import connections, identity, lifecycle, store, usage
+from app.activity import LastActivity
 from app.auth import check_browser_request, require_admin, same_origin
 from app.status import Snapshot
 from app.utils import MeshValidationError, mesh_defaults, profile_url
@@ -150,7 +151,7 @@ async def get_stats() -> List[Dict[str, Any]]:
     summary="Per-user traffic stats",
     description=(
         "HTML table for browsers; JSON with `Accept: application/json`. Every row carries "
-        "`expires_at` (null = never), `expired`, `disabled` and `last_fetch` (null = never fetched); Expired and Disabled users are listed from "
+        "`expires_at` (null = never), `expired`, `disabled`, `last_fetch` and `last_activity` (null = no observation); Expired and Disabled users are listed from "
         "their User records with no traffic."
     ),
 )
@@ -159,6 +160,7 @@ async def proxy_server_users(request: Request, response: Response):
     stats: List[Dict[str, Any]] = await get_stats()
     now = lifecycle.now()
     by_name = {u["name"]: u for u in store.records()}
+    activity: LastActivity | None = getattr(request.app.state, "activity", None)
     seen = set()
     for row in stats:
         name = row["username"]
@@ -173,6 +175,9 @@ async def proxy_server_users(request: Request, response: Response):
         row["expired"] = lifecycle.is_expired(entry, now)
         row["disabled"] = bool(entry.get("disabled"))
         row["last_fetch"] = entry.get("last_fetch")
+        row["last_activity"] = activity.view(row, entry) if activity else (
+            None if row["identity"] == "Identity mismatch" else entry.get("last_activity")
+        )
     if wants_html(request):
         for name, entry in by_name.items():
             if APP_HOST and entry.get("password"):
@@ -230,7 +235,7 @@ async def reset_all_usage(request: Request, directory_ref: IdentityRef = None):
     summary="User export",
     description=(
         f"One row per user with columns `{','.join(lifecycle.CSV_FIELDS)}`. "
-        "Contains PSKs and WARP keys in plain text. Excludes Mesh settings and Last fetch."
+        "Contains PSKs and WARP keys in plain text. Excludes Mesh settings, Last fetch and Last activity."
     ),
 )
 async def export_users():

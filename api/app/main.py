@@ -3,6 +3,7 @@ import logging
 import os
 import urllib.parse
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any, Callable, Dict, Type, Union
 
 import anyio
@@ -17,7 +18,7 @@ from fastapi.responses import JSONResponse, Response, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import auth, lifecycle, utils
+from . import activity, auth, lifecycle, utils
 from .connections import LiveConnections
 from .routes.ssm import router as ssm_router
 from .ssm_api import SsmUnavailable
@@ -109,8 +110,10 @@ async def lifespan(app: FastAPI):
         await lifecycle.reconcile()
     except Exception as exc:  # ssm-api not up yet
         logging.warning(f"reconcile skipped: {exc}")
+    app.state.activity = observer = activity.LastActivity(lifecycle.now)
     # Expiry enforcement (ADR 0003): ssm-api mirrors the User records every minute.
     scheduler = AsyncIOScheduler()
+    scheduler.add_job(observer.observe, "interval", seconds=activity.INTERVAL, next_run_time=datetime.now(UTC))  # type: ignore
     scheduler.add_job(lifecycle.reconcile, "interval", seconds=60)  # type: ignore
     scheduler.start()  # type: ignore
 
@@ -119,9 +122,11 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        scheduler.shutdown()  # type: ignore
         await app.state.connections.close()
         await app.state.status.close()
-        scheduler.shutdown()  # type: ignore
+        observer.flush()
+        del app.state.activity
 
 
 app = FastAPI(

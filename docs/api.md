@@ -205,7 +205,7 @@ curl -u admin:$APP_ADMIN_PASSWORD -o users.csv https://$APP_HOST/ssm/export
 name,password,admin,expires_at,disabled,warp_key,warp_ipv6
 ```
 
-Each User record has one row, sorted by name. Booleans are `true` or `false`. An empty cell means unset. The file contains **PSKs and WARP keys in plain text**. It omits Last fetch, Mesh keys and all Mesh routing defaults, including IPv4 host aliases. [Back up the database](upgrade.md#csv-compatibility-and-backups) to keep those settings.
+Each User record has one row, sorted by name. Booleans are `true` or `false`. An empty cell means unset. The file contains **PSKs and WARP keys in plain text**. It omits Last fetch, Last activity, Mesh keys and all Mesh routing defaults, including IPv4 host aliases. [Back up the database](upgrade.md#csv-compatibility-and-backups) to keep those settings.
 
 ### User import
 
@@ -282,6 +282,8 @@ GET /ssm/server/v1/users
 ```
 
 `{"users": [...]}` sorted by download bytes, descending. Each entry includes the user’s upload and download bytes since their last reset, other ssm-api traffic counters, and their `uPSK`, `expires_at` (`null` = never), `expired` and `disabled`. The HTML overview summarizes traffic, sessions and access. Select a traffic bar or expand a user to inspect the counters and PSK, edit expiry, keys and Mesh routing, or manage access. Mesh and WARP keys are masked. The directory also offers CSV import and export. Stored users absent from ssm-api appear without traffic fields.
+
+`last_fetch` is the UTC time of the last successful Profile config delivery. `last_activity` is the approximate UTC observation time of the latest trustworthy increase in raw proxy bytes. FastAPI samples those counters every 60 seconds independently of dashboard requests and persists timestamps only for stored users. Both fields are `null` when no timestamp is available. See [Last activity](users.md#last-activity).
 
 The `identity` field distinguishes **Matched**, **SSM-only**, **Missing from SSM** (expected live), **Inactive** (absent as intended) and **Identity mismatch**. Matching uses the exact username and derived SSM key. A mismatch hides both credentials and traffic in the directory. Access changes, deletion and individual resets return `409` for disputed live identities. Check the original credentials and resolve the conflict explicitly. The API never rotates a conflicting key or removes that live user during a sweep. CSV export remains a plaintext backup of stored records.
 
