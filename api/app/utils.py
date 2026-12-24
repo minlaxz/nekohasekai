@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import base64
 import copy
-import hashlib
 import ipaddress
 import json
 import re
@@ -15,7 +13,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, TypedDict
 import httpx
 from fastapi import HTTPException
 
-from app.identity import ssm_key
+from app.identity import client_key, ssm_key as ssm_key
 
 # -------------------------------------------------------------------
 # Environment & Constants
@@ -42,7 +40,6 @@ PROXY_OUTBOUND = "shadowsocks-uot"
 logger = logging.getLogger(__name__)
 
 
-# A user's `k`: 20 base64 characters plus `==`. It is not a valid SS-2022 key by itself.
 SS_METHOD = "2022-blake3-aes-128-gcm"
 
 
@@ -50,14 +47,6 @@ def profile_url(host: str, path: str, username: str, psk: str) -> str:
     # Preserve the familiar == padding, but escape + in imported PSKs.
     query = urllib.parse.urlencode({"j": username, "k": psk}, safe="=")
     return f"https://{host}{path}?{query}"
-
-
-def client_key(k: str) -> str:
-    """The key the client outbounds get for a `k` (#24). sing-box's server (sing-shadowsocks) reduces
-    the 18-byte ssm_key to 16 bytes with SHA-256; its client (sing-shadowsocks2) takes exactly
-    16 bytes and nothing else, so the API applies the same reduction (verified, sing-box 1.14.2)."""
-    raw = base64.b64decode(ssm_key(k))
-    return base64.b64encode(hashlib.sha256(raw).digest()[:16]).decode()
 
 
 def load_json(path: str) -> Dict[str, Any]:

@@ -15,12 +15,20 @@ K_PATTERN = re.compile(r"^[A-Za-z0-9+/]{20}==$")
 def ssm_key(k: str) -> str:
     """The SS-2022 user key for a `k` (#24): drop `==`, append the first 4 characters.
     24 base64 characters, 18 bytes; sing-box hashes keys longer than 16 bytes down to 16.
-    `k` stays what the user holds; this is what ssm-api and the client outbounds get."""
+    The user keeps `k`. Client outbounds use the reduced key below."""
     if not K_PATTERN.match(k):
         raise ValueError("PSK must be 20 base64 characters followed by '=='")
     key = k[:-2] + k[:4]
     assert len(base64.b64decode(key, validate=True)) == 18
     return key
+
+
+def client_key(k: str) -> str:
+    """The key the client outbounds get for a `k` (#24). sing-box's server (sing-shadowsocks) reduces
+    the 18-byte ssm_key to 16 bytes with SHA-256; its client (sing-shadowsocks2) takes exactly
+    16 bytes and nothing else, so the API applies the same reduction (verified, sing-box 1.14.2)."""
+    raw = base64.b64decode(ssm_key(k))
+    return base64.b64encode(hashlib.sha256(raw).digest()[:16]).decode()
 
 
 def matches_live(entry: dict, live: dict) -> bool:
@@ -35,19 +43,51 @@ def disputes(records: dict[str, dict], live: dict[str, dict]) -> set[str]:
     return {name for name in records.keys() & live.keys() if not matches_live(records[name], live[name])}
 
 
-# SSM-only identities have no User record. References expire on API restart.
+# Only the current SSM-only set is retained. Never store a live credential.
+# A fresh random reference prevents an A -> B -> A transition reviving an old form.
 _secret = secrets.token_bytes(32)
+_transient: dict[str, tuple[bytes, str]] = {}
 
 
-def live_ref(live: dict, change: store.AmbiguousName | None, boot: int) -> str:
-    parts = (str(boot), live["username"], live.get("uPSK") or "", change.revision if change else "")
-    return hmac.new(_secret, "\0".join(parts).encode(), "sha256").hexdigest()
+def forget(name: str) -> None:
+    _transient.pop(name, None)
+
+
+def transient_ref(name: str) -> str | None:
+    current = _transient.get(name)
+    return current[1] if current else None
+
+
+def observe(name: str, live: dict | None) -> bool:
+    """Called under the membership lock. Return whether a known identity changed."""
+    previous = _transient.get(name)
+    if not live:
+        forget(name)
+    else:
+        fingerprint = hmac.digest(_secret, (live.get("uPSK") or "").encode(), "sha256")
+        if previous and previous[0] == fingerprint:
+            return False
+        _transient[name] = (fingerprint, secrets.token_hex(16))
+    return previous is not None
+
+
+def has_live_identity(info: dict) -> bool:
+    return info["identity"] in ("Matched", "SSM-only")
 
 
 def resolve(records: dict[str, dict], live: dict[str, dict], boot: int) -> dict[str, dict]:
     """Resolve one SSM snapshot. Only references from the same generation can own an observation."""
     disputed = disputes(records, live)
-    changes = store.ambiguous_names(disputed, boot)
+    changed = set()
+    for name in _transient.keys() | live.keys():
+        if name in records:
+            # A matching import changes the reference but keeps the same live user.
+            if name in _transient and observe(name, live.get(name)):
+                changed.add(name)
+            forget(name)
+        elif observe(name, live.get(name)):
+            changed.add(name)
+    changes = store.reconcile_ambiguity(disputed | changed, boot)
     result = {}
     for name in dict.fromkeys([*live, *records]):
         change = changes.get(name)
@@ -57,10 +97,15 @@ def resolve(records: dict[str, dict], live: dict[str, dict], boot: int) -> dict[
             if name in disputed:
                 state = "Identity mismatch"
         else:
-            ref = live_ref(live[name], change, boot)
+            ref = transient_ref(name)
             state = "SSM-only"
         result[name] = {"username": name, "identity_ref": ref, "identity": state, "ambiguous": change is not None}
     return result
+
+
+def known_refs(records: Iterable[dict]) -> set[str]:
+    """Include already observed SSM-only users when queuing a name-only bulk reset."""
+    return {u["identity_ref"] for u in records} | {ref for _, ref in _transient.values()}
 
 
 def directory_ref(rows: Iterable[dict]) -> str:

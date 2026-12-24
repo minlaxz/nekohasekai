@@ -182,7 +182,7 @@ def read_root(request: Request):
 def verify_user(username: str, psk: str) -> dict:
     try:
         return anyio.from_thread.run(lifecycle.profile_record, username, psk, utils.APP_DEFAULT_QUOTA_IN_BYTES)
-    except (lifecycle.UserNotFound, lifecycle.IdentityMismatch, ValueError, SsmUnavailable):
+    except (lifecycle.UserNotFound, lifecycle.IdentityMismatch, lifecycle.StaleIdentity, ValueError, SsmUnavailable):
         raise HTTPException(status_code=400, detail="User verification failed or quota exceeded.") from None
 
 

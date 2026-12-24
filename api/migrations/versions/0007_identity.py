@@ -18,7 +18,6 @@ def upgrade() -> None:
         "ambiguous_names",
         sa.Column("name", sa.String(), primary_key=True),
         sa.Column("boot_offset", sa.Integer(), nullable=False),
-        sa.Column("revision", sa.String(), nullable=False),
     )
 
 

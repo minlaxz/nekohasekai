@@ -126,7 +126,14 @@ def new_psk() -> str:
 
 async def _exists(username: str) -> bool:
     """In the store, or only in ssm-api."""
-    return store.get(username) is not None or username in await _ssm_usernames()
+    if store.get(username) is not None:
+        return True
+    boot = usage.confirmed_boot()
+    if username in await _ssm_usernames():
+        return True
+    if identity.observe(username, None):
+        store.reconcile_ambiguity({username}, boot)
+    return False
 
 
 async def _add_live(username: str, key: str) -> None:
@@ -143,10 +150,11 @@ def _check_ref(entry: dict | None, ref: str | None) -> None:
 @asynccontextmanager
 async def _target(username: str, ref: str | None):
     """Bind even a name-only operation before waiting behind a delete/import."""
-    before = store.get(username)
+    before = (store.get(username) or {}).get("identity_ref") or identity.transient_ref(username)
     async with usage.counter_lock:
         entry = store.get(username)
-        if (before or {}).get("identity_ref") != (entry or {}).get("identity_ref"):
+        current = (entry or {}).get("identity_ref") or identity.transient_ref(username)
+        if before != current:
             raise StaleIdentity()
         if entry:
             _check_ref(entry, ref)
@@ -156,23 +164,26 @@ async def _target(username: str, ref: str | None):
 async def _checked_live(username: str, entry: dict | None, ref: str | None = None) -> dict | None:
     boot = usage.confirmed_boot()
     live = await ssm_api.client.get_user(username)
-    if not entry and ref is not None:
-        if not live or identity.live_ref(live, store.ambiguous_names(set(), boot).get(username), boot) != ref:
+    if live and live.get("username") != username:
+        raise IdentityMismatch()
+    if not entry:
+        if identity.observe(username, live):
+            store.reconcile_ambiguity({username}, boot)
+        if ref is not None and identity.transient_ref(username) != ref:
             raise StaleIdentity()
     if live and entry and not identity.matches_live(entry, live):
-        store.ambiguous_names({username}, boot)
+        store.reconcile_ambiguity({username}, boot)
         raise IdentityMismatch()
     return live
 
 
 async def profile_record(username: str, psk: str, quota: int) -> dict:
     """Return only the settings verified with the live credential. SSM-only users have none."""
-    async with usage.counter_lock:
-        live = await ssm_api.client.get_user(username)
-        if not live or live["username"] != username or live.get("uPSK") != ssm_key(psk):
+    async with _target(username, None) as entry:
+        live = await _checked_live(username, entry)
+        if not live or live.get("uPSK") != ssm_key(psk):
             raise UserNotFound(username)
-        entry = store.get(username)
-        if entry and (not identity.matches_live(entry, live) or is_out(entry, now())):
+        if entry and is_out(entry, now()):
             raise UserNotFound(username)
         if usage.used_bytes(live) > quota:
             raise UserNotFound(username)
@@ -181,9 +192,9 @@ async def profile_record(username: str, psk: str, quota: int) -> dict:
 
 async def reset_usage(username: str, ref: str | None = None) -> None:
     async with _target(username, ref) as entry:
+        boot_offset = usage.boot_log_size()
         if (entry and is_out(entry, now())) or not await _checked_live(username, entry, ref):
             raise UserNotFound(username)
-        boot_offset = usage.boot_log_size()
         rows = await ssm_api.client.stats()
         for row in rows:
             if row["username"] == username:
@@ -194,6 +205,8 @@ async def reset_usage(username: str, ref: str | None = None) -> None:
 
 async def reset_all_usage(directory_ref: str | None = None) -> int:
     """Reset everyone eligible for the individual action, including live users awaiting import."""
+    if directory_ref is None:
+        before = identity.known_refs(store.records())
     async with usage.counter_lock:
         boot_offset = usage.boot_log_size()
         boot = usage.confirmed_boot()
@@ -201,11 +214,14 @@ async def reset_all_usage(directory_ref: str | None = None) -> int:
         users = {u["username"]: u for u in await ssm_api.client.list_users()}
         records = {u["name"]: u for u in store.records()}
         identities = identity.resolve(records, users, boot)
-        if directory_ref is not None and directory_ref != identity.directory_ref(identities.values()):
+        if directory_ref is None:
+            if not before.issubset(identity.known_refs(records.values())):
+                raise StaleIdentity()
+        elif directory_ref != identity.directory_ref(identities.values()):
             raise StaleIdentity()
         at = now()
         eligible = {name for name, info in identities.items()
-                    if info["identity"] in ("Matched", "SSM-only") and not is_out(records.get(name, {}), at)}
+                    if identity.has_live_identity(info) and not is_out(records.get(name, {}), at)}
         live = [row for row in rows if row["username"] in eligible]
         if live:
             usage.save_resets(live, boot_offset)
@@ -239,7 +255,8 @@ async def delete(username: str, ref: str | None = None) -> None:
             await ssm_api.client.remove_user(username)
         elif not entry:
             raise UserNotFound(username)
-        store.delete(username, boot_offset=usage.boot_log_size())
+        store.delete(username, boot_offset=usage.confirmed_boot())
+        identity.forget(username)
 
 
 # --- Renewal, Expiry, disable and enable -----------------------------------------
@@ -253,7 +270,9 @@ def _get(username: str) -> Dict[str, Any]:
     return entry
 
 
-def _update(username: str, **fields: Any) -> Dict[str, Any]:
+def _update(username: str, *, ref: str | None = None, **fields: Any) -> Dict[str, Any]:
+    if ref is not None:
+        _check_ref(store.get(username), ref)
     entry = store.update(username, **fields)
     if entry is None:  # missing, or deleted since it was read
         raise UserNotFound(username)
@@ -349,8 +368,7 @@ def parse_warp_key(key: str, ipv6: str) -> tuple[Optional[str], Optional[str]]:
 def set_warp_key(username: str, key: str, ipv6: str, ref: str | None = None) -> Dict[str, Any]:
     """Both empty clears the WARP key."""
     warp_key, warp_ipv6 = parse_warp_key(key, ipv6)
-    _check_ref(store.get(username), ref)
-    return _update(username, warp_key=warp_key, warp_ipv6=warp_ipv6)
+    return _update(username, ref=ref, warp_key=warp_key, warp_ipv6=warp_ipv6)
 
 
 def set_mesh_key(username: str, key: str, ref: str | None = None) -> Dict[str, Any]:
@@ -358,8 +376,7 @@ def set_mesh_key(username: str, key: str, ref: str | None = None) -> Dict[str, A
     key = key.strip()
     if any(c.isspace() for c in key):  # loose on purpose: headscale's key format changes between versions
         raise InvalidField("ts_auth_key", "must not contain whitespace")
-    _check_ref(store.get(username), ref)
-    return _update(username, ts_auth_key=key or None)
+    return _update(username, ref=ref, ts_auth_key=key or None)
 
 
 class MeshRouting(BaseModel):
@@ -384,8 +401,7 @@ def set_mesh_routing(username: str, routing: MeshRouting, ref: str | None = None
     aliases = parse_host_alias_rows(routing.via)
     if aliases:
         validate_host_aliases(aliases, load_template(), mesh_defaults(fields), [])
-    _check_ref(store.get(username), ref)
-    return _update(username, **fields)
+    return _update(username, ref=ref, **fields)
 
 
 # --- User import and User export --------------------------------------------------
@@ -522,11 +538,10 @@ async def _reconcile() -> None:
     users = {u["name"]: u for u in store.records()}
     boot = usage.confirmed_boot()
     existing = {u["username"]: u for u in await ssm_api.client.list_users()}
-    disputed = identity.disputes(users, existing)
-    store.ambiguous_names(disputed, boot)
+    identities = identity.resolve(users, existing, boot)
     added, removed = [], []
     for u in users.values():
-        if u["name"] in disputed:
+        if identities[u["name"]]["identity"] == "Identity mismatch":
             continue
         if is_out(u, at):
             if u["name"] in existing:

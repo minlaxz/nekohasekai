@@ -330,7 +330,7 @@ async def renew_user(
 ):
     if not username:
         if not identity_ref:
-            raise HTTPException(400, "Username required")
+            raise lifecycle.InvalidField("username", "required")
         username = next((u["name"] for u in store.records() if u["identity_ref"] == identity_ref), "")
         if not username:
             raise lifecycle.StaleIdentity()

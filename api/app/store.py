@@ -38,7 +38,6 @@ class AmbiguousName(SQLModel, table=True):
 
     name: str = Field(primary_key=True)
     boot_offset: int
-    revision: str = Field(default_factory=lambda: secrets.token_hex(16))
 
 
 class UsageBaseline(SQLModel, table=True):
@@ -133,15 +132,18 @@ def record_fetch(name: str, identity_ref: str, at: str) -> None:
         s.commit()
 
 
-def ambiguous_names(disputed: set[str], boot_offset: int) -> dict[str, AmbiguousName]:
+def reconcile_ambiguity(disputed: set[str], boot_offset: int) -> dict[str, AmbiguousName]:
     """One marker per disputed or retired name, only for the current sing-box boot."""
     with _session() as s:
         changes = {}
         for row in s.exec(select(AmbiguousName)):
-            if row.boot_offset < boot_offset:
+            if row.boot_offset < 0 or row.name in disputed:
+                # The first trustworthy boot after a gap establishes a baseline.
+                row.boot_offset = boot_offset
+            elif row.boot_offset < boot_offset:
                 s.delete(row)
-            else:
-                changes[row.name] = row
+                continue
+            changes[row.name] = row
         for name in disputed - changes.keys():
             changes[name] = AmbiguousName(name=name, boot_offset=boot_offset)
             s.add(changes[name])

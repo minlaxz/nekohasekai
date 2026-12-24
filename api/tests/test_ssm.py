@@ -1406,6 +1406,8 @@ def test_conflicting_import_warns_without_credentials_or_traffic(client, frozen)
         assert "Identity mismatch" in response.text
         assert all(secret not in response.text for secret in (live, "b" * 20 + "==", ssm_key("b" * 20 + "==")))
         assert "555 B" not in response.text
+    bob = next(row for row in response.json()["users"] if row["username"] == "bob")
+    assert "downlinkBytes" not in bob and "uPSK" not in bob
     assert client.ssm.users["bob"]["uPSK"] == live
 
 
@@ -1467,9 +1469,11 @@ def test_dispute_remains_ambiguous_until_a_new_proxy_boot(client, tmp_path, monk
     client.ssm.users["alice"]["uPSK"] = "a" * 24
     row = TestClient(app).get(page, headers=JSON).json()["users"][0]
     assert row["ambiguous"] and row["identity"] == "Matched"
-    (tmp_path / "ssm-boots").write_text("e" * 64 + "\n")
-    row = client.get(page, headers=JSON).json()["users"][0]
-    assert not row["ambiguous"]
+    boots = tmp_path / "ssm-boots"
+    boots.write_text("e" * 64 + "\n")  # First readable checkpoint may be from the same boot.
+    assert client.get(page, headers=JSON).json()["users"][0]["ambiguous"]
+    boots.write_text(boots.read_text() + "f" * 64 + "\n")
+    assert not client.get(page, headers=JSON).json()["users"][0]["ambiguous"]
 
 
 def test_ssm_only_form_cannot_delete_a_matching_import(client):
@@ -1518,3 +1522,48 @@ def test_failed_ssm_check_does_not_lose_disable_policy(mesh_client):
     assert mesh_client.get("/c", params=params).status_code == 400
     assert mesh_client.get("/help", params=params).status_code == 404
     assert mesh_client.get("/ssm/server/v1/users", headers=JSON).json()["users"][0]["disabled"]
+
+
+def test_profile_check_alone_can_observe_a_dispute(client):
+    client.ssm.users["alice"]["uPSK"] = "x" * 24
+    assert client.get("/help", params={"j": "alice", "k": "a" * 20 + "=="}).status_code == 404
+    client.ssm.users["alice"]["uPSK"] = "a" * 24
+    row = client.get("/ssm/server/v1/users", headers=JSON).json()["users"][0]
+    assert row["identity"] == "Matched" and row["ambiguous"]
+
+
+def test_reset_refuses_a_restart_during_live_identity_check(client, monkeypatch, tmp_path):
+    from app import usage
+
+    monkeypatch.setattr(usage, "SSM_CACHE", tmp_path / "ssm-cache.json")
+    client.ssm.stats_rows = [{"username": "alice", "uplinkBytes": 80}]
+
+    async def restarted(name):
+        (tmp_path / "ssm-boots").write_text("a" * 64 + "\n")
+        return client.ssm.users[name]
+
+    monkeypatch.setattr(client.ssm, "get_user", restarted)
+    assert client.post("/ssm/reset-usage", headers=JSON, data={"username": "alice"}).status_code == 502
+    assert client.get("/ssm/server/v1/users", headers=JSON).json()["users"][0]["uplinkBytes"] == 80
+
+
+@pytest.mark.parametrize("intervening", ["changed", "absent"])
+def test_ssm_only_replacement_invalidates_even_a_returning_key(client, intervening):
+    page = "/ssm/server/v1/users"
+
+    def bob():
+        return next(row for row in client.get(page, headers=JSON).json()["users"] if row["username"] == "bob")
+
+    _live(client, "bob")
+    old = bob()["identity_ref"]
+    if intervening == "changed":
+        client.ssm.users["bob"]["uPSK"] = "x" * 24
+    else:
+        del client.ssm.users["bob"]
+    assert client.get(page, headers=JSON).status_code == 200
+    _live(client, "bob")
+    current = bob()
+    assert current["ambiguous"] and current["identity_ref"] != old
+    data = {"username": "bob", "identity_ref": old}
+    assert client.post("/ssm/delete", headers=JSON, data=data).status_code == 409
+    assert "bob" in client.ssm.users

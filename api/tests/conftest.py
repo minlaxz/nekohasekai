@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import lifecycle, ssm_api, store  # noqa: E402
+from app import identity, lifecycle, ssm_api, store  # noqa: E402
 
 NOW = datetime(2026, 10, 5, 12, 0, tzinfo=timezone.utc)
 
@@ -53,6 +53,7 @@ class InMemorySsm:
 @pytest.fixture(autouse=True)
 def fake_ssm(monkeypatch):
     """Every test talks to an in-memory ssm-api, never the network."""
+    monkeypatch.setattr(identity, "_transient", {})
     fake = InMemorySsm()
     monkeypatch.setattr(ssm_api, "client", fake)
     return fake

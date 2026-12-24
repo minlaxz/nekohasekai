@@ -27,11 +27,11 @@ def confirmed_boot() -> int:
         with SSM_CACHE.with_name("ssm-boots").open("rb") as boots:
             size = boots.seek(0, 2)
             if not size or size % 65:
-                return 0
+                return -1
             boots.seek(-65, 2)
-            return size if re.fullmatch(rb"[a-f0-9]{64}\n", boots.read(65)) else 0
+            return size if re.fullmatch(rb"[a-f0-9]{64}\n", boots.read(65)) else -1
     except OSError:
-        return 0
+        return -1
 
 
 def _next_boot(offset: int) -> str:
@@ -105,7 +105,7 @@ async def stats() -> list[dict]:
             if name not in identities:
                 continue
             info = identities[name]
-            if info["identity"] in ("Matched", "SSM-only"):
+            if identity.has_live_identity(info):
                 row = _adjust(counters[name], baselines.get(name)) if name in counters else {}
                 info = {**row, **info, "uPSK": live[name].get("uPSK"), "has_counters": name in counters}
             result.append(info)

@@ -261,7 +261,7 @@ The dashboard administrator can select **Reset usage** on any live user's row, i
 
 `POST /ssm/reset-usage` takes the form field `username`. It returns `200 {"username": "alice"}` for a JSON client or redirects a browser to the stats page with `303`. An unknown, expired, or disabled username returns `404`. An unavailable ssm-api returns `502`.
 
-`POST /ssm/reset-all-usage` takes no fields. It applies the same reset to every live user with counters, including admins and users awaiting import. It skips disabled, expired and disputed users. The API takes one traffic snapshot and saves all resets in one transaction. It returns the number of users reset, for example `200 {"reset": 3}`, or redirects a browser to the dashboard with `303`. If ssm-api is unavailable, the request returns `502` and usage stays unchanged.
+`POST /ssm/reset-all-usage` accepts an optional `directory_ref` from the dashboard. It returns `409` if the directory has changed. It applies the same reset to every live user with counters, including admins and users awaiting import. It skips disabled, expired and disputed users. The API takes one traffic snapshot and saves all resets in one transaction. It returns the number of users reset, for example `200 {"reset": 3}`, or redirects a browser to the dashboard with `303`. If ssm-api is unavailable, the request returns `502` and usage stays unchanged.
 
 ```
 GET /ssm/server/v1/users

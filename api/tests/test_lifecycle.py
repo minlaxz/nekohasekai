@@ -547,6 +547,7 @@ def test_alias_migration_preserves_existing_mesh_settings(tmp_path, monkeypatch)
     command.upgrade(cfg, "0005")
     engine = create_engine(url)
     with engine.begin() as connection:
+        connection.exec_driver_sql("INSERT INTO usage_baselines VALUES ('alice', 42, 17, 0, 0, NULL, 0)")
         connection.exec_driver_sql("""
             INSERT INTO users (name, password, admin, disabled, ts_auth_key, ts_advertise_routes,
                                ts_accept_routes, ts_exit_node, ts_advertise_exit_node)
@@ -567,6 +568,7 @@ def test_alias_migration_preserves_existing_mesh_settings(tmp_path, monkeypatch)
 
     command.downgrade(cfg, "0006")
     with engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT name, uplink, downlink FROM usage_baselines").all() == [("alice", 42, 17)]
         assert connection.exec_driver_sql(
             "SELECT name, password, ts_auth_key FROM users ORDER BY name"
         ).fetchall() == [("alice", "psk", "key"), ("bob", "other", "other-key"), ("carol", "c" * 20 + "==", None)]
@@ -610,19 +612,21 @@ def test_queued_action_cannot_demote_a_reimported_admin(ssm, monkeypatch):
         monkeypatch.setattr(ssm, "remove_user", delayed_remove)
         deleting = asyncio.create_task(lifecycle.delete("alice"))
         await started.wait()
-        admin = f"alice,{'x' * 20}==,true,,false,,"
+        admin = f"alice,{'a' * 20}==,true,,false,,"
         importing = asyncio.create_task(lifecycle.import_csv(f"{HEADER}\n{admin}\n"))
         demoting = asyncio.create_task(lifecycle.set_admin("alice", False))
+        resetting = asyncio.create_task(lifecycle.reset_all_usage())
+        fetching = asyncio.create_task(lifecycle.profile_record("alice", "a" * 20 + "==", 100))
         await asyncio.sleep(0)
         resume.set()
         await deleting
         assert await importing == ["alice"]
-        with pytest.raises(lifecycle.StaleIdentity):
-            await demoting
+        results = await asyncio.gather(demoting, resetting, fetching, return_exceptions=True)
+        assert all(isinstance(result, lifecycle.StaleIdentity) for result in results)
         with pytest.raises(lifecycle.AdminEntry):
             await lifecycle.delete("alice")
         assert admin in lifecycle.export_csv()
-        assert ssm.users["alice"]["uPSK"] == "x" * 24
+        assert ssm.users["alice"]["uPSK"] == "a" * 24
 
     monkeypatch.setattr(usage, "counter_lock", asyncio.Lock())
     asyncio.run(race())
