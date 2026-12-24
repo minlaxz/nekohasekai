@@ -19,6 +19,7 @@ REPO = "ghcr.io/minlaxz/nekohasekai@sha256:"
 OLD = (REPO + "508ba4b4754a521fa8669260115a15dba074e68dc544f643fe70bda86e9c8988",
        REPO + "74d9d38a58b939929969fc18dc1c3452d19831d6142a3a4abf0cf4ce5c861dfc")
 NEW = ("candidate-server", "candidate-api")
+SERVER, API = 0, 1
 HOST = "127.0.0.1"
 MIB = 1 << 20
 
@@ -36,7 +37,7 @@ def seed(root, count, gateway):
     volume = root / "volume"
     data = root / "data"
     data.mkdir(parents=True)
-    docker("run", "--rm", "-v", f"{data}:/data", OLD[1], "alembic", "upgrade", "head")
+    docker("run", "--rm", "-v", f"{data}:/data", OLD[API], "alembic", "upgrade", "head")
     with sqlite3.connect(data / "users.db") as db:
         db.executemany("INSERT INTO users(name,password,admin,disabled) VALUES (?,?,0,0)",
                        [(f"user{i}", key(i)) for i in range(count)])
@@ -116,6 +117,14 @@ def container(image, root, gateway, server, *, mode="default"):
             time.sleep(0.2)
         path = Path(f"/proc/{info['State']['Pid']}/cgroup").read_text().strip().split("::")[1]
         assert path.startswith("/phase1.slice/")
+        if image == OLD[SERVER]:
+            # The legacy entrypoint runs the persistent directory directly.
+            merged = docker("exec", cid, "sh", "-ec", """
+                sing-box merge -C /sing-box/server /dev/shm/check.json >/dev/null
+                jq -c '[.inbounds[] | select(.type == "shadowsocks") | .multiplex.enabled]' /dev/shm/check.json
+                rm /dev/shm/check.json
+            """)
+            assert json.loads(merged) == [True]
         yield ip, Path("/sys/fs/cgroup" + path)
     finally:
         docker("stop", "-t", "30", cid)
@@ -131,11 +140,12 @@ def verify(admin, ip, pair, mode="default"):
     assert set(rows) == {"user0", "user1", "user2", "legacy"}
     for name, upload, download in (("user0", 600, 800), ("legacy", 700, 1100)):
         assert (rows[name]["uplinkBytes"], rows[name]["downlinkBytes"]) == (upload, download)
-    assert admin.get("/c", params={"j": "user1", "k": key(1)}).status_code == 200
-    native = pair[0] == NEW[0] and mode == "default"
+    for name, password in (("user1", key(1)), ("legacy", key(3))):
+        assert admin.get("/c", params={"j": name, "k": password}).status_code == 200
+    native = pair[SERVER] == NEW[SERVER] and mode == "default"
     assert listening(ip, 9091) == native
-    assert listening(ip, 7777) == (pair[0] == OLD[0])
-    if pair[1] == NEW[1]:
+    assert listening(ip, 7777) == (pair[SERVER] == OLD[SERVER])
+    if pair[API] == NEW[API]:
         assert admin.get("/ssm/status", auth=None).status_code == 401
         assert admin.get("/ssm/status", headers={"Origin": "https://other.test"}).status_code == 403
         expected = {"Live"} if native else {"Unavailable", "Misconfigured"}
@@ -163,23 +173,24 @@ def drill(root, gateway):
                     db.execute("SELECT * FROM usage_baselines").fetchall())
 
     original = records()
-    for first in (0, 1):
+    for order in ((SERVER, API), (API, SERVER)):
         pair: list[str] = list(OLD)
         with ExitStack() as stack:
             services = [stack.enter_context(ExitStack()) for _ in pair]
             peers = {}
-            for index in (first, 1 - first, first, 1 - first, first, 1 - first):
-                if index in peers:
+            for target in (OLD, NEW, OLD):
+                for index in order:
                     services[index].close()
-                    pair[index] = NEW[index] if pair[index] == OLD[index] else OLD[index]
-                peers[index] = services[index].enter_context(container(pair[index], root, gateway, index == 0))
-                if len(peers) == 2:
-                    with httpx.Client(base_url=f"http://{peers[1][0]}:8000", auth=("admin", "test")) as admin:
-                        verify(admin, peers[0][0], pair)
-                    assert records() == original
+                    pair[index] = target[index]
+                    ip, _ = services[index].enter_context(container(pair[index], root, gateway, index == SERVER))
+                    peers[index] = ip
+                    if len(peers) == 2:
+                        with httpx.Client(base_url=f"http://{peers[API]}:8000", auth=("admin", "test")) as admin:
+                            verify(admin, peers[SERVER], pair)
+                        assert records() == original
     for mode in ("disabled", "conflict", "default"):
-        with (container(NEW[0], root, gateway, True, mode=mode) as (ip, _),
-              container(NEW[1], root, gateway, False, mode=mode) as (api, _),
+        with (container(NEW[SERVER], root, gateway, True, mode=mode) as (ip, _),
+              container(NEW[API], root, gateway, False, mode=mode) as (api, _),
               httpx.Client(base_url=f"http://{api}:8000", auth=("admin", "test")) as admin):
             verify(admin, ip, NEW, mode)
             assert records() == original
@@ -259,8 +270,8 @@ async def bench(root, gateway, pair, stress):
         tabs = 0
     print("candidate" if pair == NEW else "baseline", count, online, total, tabs)
     seed(root, count, gateway)
-    with container(pair[0], root, gateway, True) as (ip, server), \
-            container(pair[1], root, gateway, False) as (api, backend):
+    with container(pair[SERVER], root, gateway, True) as (ip, server), \
+            container(pair[API], root, gateway, False) as (api, backend):
         async with httpx.AsyncClient(base_url=f"http://{api}:8000", auth=("admin", "test")) as admin:
             client = {"log": {"level": "warn"}, "inbounds": [], "outbounds": [], "route": {"rules": []}}
             for i in range(online):
