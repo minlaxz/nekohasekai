@@ -4,7 +4,7 @@ Single bounded context. Glossary of domain terms as used in this repo. Mechanics
 
 ## Deployment
 
-- **Server config** — the sing-box config directory the VPS runs (`server/`). Seeded from the image on first start, then persistent.
+- **Server config** — the persistent sing-box config directory (`server/`). Init seeds it on first start and runs a protected temporary copy on every start.
 - **Client template** — the sing-box client config directory (`client/`) that every Profile config is built from. Init fills in Deploy values; per-user values are filled by the API.
 - **Init** — the container entrypoint. Seeds Server config and Client template into the volume and writes Deploy values once; Public IP is refreshed on every start.
 - **Template refresh** — the every-start step of Init that copies every Client template file except `outbounds.json` from the image into the volume, so routine upgrades need only `pull` + `up -d` (`docs/upgrade.md`).

@@ -100,13 +100,35 @@ jqi "$CLIENT_OUT" --arg ip "$ip" \
     '(.outbounds[] | select(.tag == "shadowtls")).server = $ip'
 echo "entrypoint: public ip $ip"
 
+# Keep relative paths (notably the SSM cache) rooted in the volume. Use sing-box's
+# own merge order for operator fragments and validate before overriding anything.
+cd "$ROOT"
+sing-box check -C server
+runtime=$(mktemp -d)
+trap 'rm -rf "$runtime"' EXIT
+sing-box merge -C server "$runtime/server.json"
+# Resolve before testing IPs, ahead of any operator route. Pin UDP flows to
+# the checked destination. Move an existing identical rule instead of adding it twice.
+jqi "$runtime/server.json" --arg level "${SING_BOX_LOG_LEVEL:-warn}" '
+    .log.level = $level
+    | [
+        .inbounds[] | select(.type == "shadowsocks")
+        | if (.tag // "") == "" then error("Shadowsocks isolation requires an inbound tag") else . end
+        | {inbound: .tag, action: "resolve"},
+          {inbound: .tag, ip_is_private: true, action: "reject"},
+          {inbound: .tag, network: "udp", action: "route-options", udp_connect: true}
+      ] as $guards
+    | if $guards == [] then error("missing Shadowsocks inbound") else . end
+    | .route.rules = $guards + ((.route.rules // []) - $guards)'
+sing-box check -C "$runtime"
+
 # Record the checkpoint this boot restores so the API can recover pending usage resets.
-cache="$ROOT/cache/ssm-cache.json"
+cache=cache/ssm-cache.json
 if [ -f "$cache" ]; then
     digest=$(sha256sum < "$cache")
 else
     digest=$(printf '' | sha256sum)
 fi
-printf '%s\n' "${digest%% *}" >> "$ROOT/cache/ssm-boots"
+printf '%s\n' "${digest%% *}" >> cache/ssm-boots
 
-exec sing-box run -C "$ROOT/server"
+exec sing-box run -C "$runtime"

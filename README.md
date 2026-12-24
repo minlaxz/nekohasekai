@@ -45,6 +45,7 @@ Edit `.env`:
 | `SHADOWTLS_SNI` | yes | Domain the handshake imitates, e.g. `mozilla.org` |
 | `SHADOWTLS_PASSWORD` | yes | Shared handshake password |
 | `PUBLIC_IP` | no | Skips auto-detection |
+| `SING_BOX_LOG_LEVEL` | no | Server logging defaults to `warn`. See [troubleshooting](docs/upgrade.md#server-configuration-and-logging) |
 | `APP_HOST` | yes | Public hostname of the API, used in import links and Caddy |
 | `APP_ADMIN_PASSWORD` | yes | Admin password for dashboard sign-in and HTTP Basic. Unset disables admin access |
 | `APP_ADMIN_USER` | no | Admin username, default `admin` |
@@ -91,12 +92,14 @@ SING_BOX_ROOT=/path/to/scratch SHADOWSOCKS_PORT=1 SHADOWSOCKS_PASSWORD=$(openssl
   SHADOWTLS_SNI=x SHADOWTLS_PASSWORD=y \
   PUBLIC_IP=1.2.3.4 sh scaffolds/entrypoint.sh
 
-# Tests. SING_BOX is optional; it adds `sing-box check` on the generated Server config.
+# Init tests. Omit SING_BOX to use a stub if sing-box is unavailable.
 SING_BOX=/path/to/sing-box sh scaffolds/entrypoint.test.sh
+# Offline ShadowTLS startup, isolation and restart checks (sing-box 1.14.2, Python 3, jq, curl, openssl)
+SING_BOX=/path/to/sing-box python3 scaffolds/isolation.test.py
 cd api && uv run --with 'fastapi[standard]' --with httpx --with apscheduler --with sqlmodel --with alembic --with pytest pytest -q tests
 ```
 
-Validate a config inside the image: `sing-box check -C /sing-box/server`.
+Validate the persistent Server config inside the image with `sing-box check -C /sing-box/server`. Init also checks the [temporary configuration](docs/upgrade.md#server-configuration-and-logging) used by the running proxy.
 
 ### Pull request flows
 

@@ -1,7 +1,6 @@
 #!/bin/sh
 # Runs entrypoint.sh against temp dirs with `sing-box run` stubbed.
-# `check` uses a real binary when SING_BOX names one (or sing-box is on PATH);
-# without one the `sing-box check` assertions are skipped.
+# Set SING_BOX or add sing-box to PATH for real config merging and validation.
 # Asserts: once-only seed + deploy values persist; non-outbounds client files refresh from the
 # image defaults on every start (#14); ShadowTLS as the sole transport without Hysteria2
 # settings; SS-2022 on a fresh volume and on a volume configured
@@ -9,22 +8,37 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-real=${SING_BOX:-$(command -v sing-box || true)}
+real=$(command -v "${SING_BOX:-sing-box}" || true)
+if [ -n "${SING_BOX:-}" ] && [ -z "$real" ]; then echo "Missing $SING_BOX" >&2; exit 1; fi
+if [ -n "$real" ]; then real=$(realpath "$real"); fi
+unset SING_BOX_LOG_LEVEL
 
 sspw=AAAAAAAAAAAAAAAAAAAAAA==  # 16 zero bytes: a well-formed SS-2022 server PSK
 mkdir -p "$tmp/bin" "$tmp/defaults"
-cat > "$tmp/bin/sing-box" <<EOF
+export real
+cat > "$tmp/bin/sing-box" <<'EOF'
 #!/bin/sh
-[ "\$1" = run ] && exit 0
-[ -n "$real" ] && exec "$real" "\$@"
-echo "entrypoint.test: unexpected sing-box command: \$*" >&2
+set -eu
+if [ "$1" = run ]; then
+    [ "$PWD" = "$SING_BOX_ROOT" ]
+    [ "$2" = -C ] && [ "$3" != "$SING_BOX_ROOT/server" ] || exit 1
+    cp "$3"/*.json "$SING_BOX_ROOT/ran.json"
+    exit 0
+fi
+[ -z "$real" ] || exec "$real" "$@"
+# The fixtures have one file per section. Only the real binary tests merging and validation.
+case "$1" in
+    check) exit 0 ;;
+    merge) jq -s 'add' "$3"/*.json > "$4"; exit ;;
+esac
+echo "entrypoint.test: unexpected sing-box command: $*" >&2
 exit 1
 EOF
 chmod +x "$tmp/bin/sing-box"
 for d in cache server client; do cp -R "$here/$d" "$tmp/defaults/$d"; done
 
 run() { # run <root> <shadowsocks port>
-    PATH="$tmp/bin:$PATH" SING_BOX_ROOT="$1" SING_BOX_DEFAULTS="$tmp/defaults" \
+    PATH="$tmp/bin:$PATH" SING_BOX_ROOT="$1" SING_BOX_DEFAULTS="$tmp/defaults" TMPDIR="$tmp" \
     SHADOWSOCKS_PORT="$2" SHADOWSOCKS_PASSWORD="${SHADOWSOCKS_PASSWORD-$sspw}" \
     SHADOWTLS_PORT=2222 SHADOWTLS_SNI=x.org SHADOWTLS_PASSWORD=pw \
     PUBLIC_IP=1.2.3.4 \
@@ -38,10 +52,6 @@ no() { # no <grep -E pattern> <file>...
     if grep -Eq "$@"; then echo "entrypoint.test: FAIL found $1" >&2; exit 1; fi
 }
 ob() { echo ".outbounds[] | select(.tag == \"$1\")"; }
-check() { # real binary only: sing-box check on the Server config
-    [ -n "$real" ] || return 0
-    (cd "$1" && "$real" check -C server)
-}
 # SS-2022 state both sides must agree on (#24)
 ss2022_ok() { # ss2022_ok <root>
     srv="$1/server/inbounds.json"; cli="$1/client/outbounds.json"
@@ -49,6 +59,11 @@ ss2022_ok() { # ss2022_ok <root>
     is "$cli" '[.outbounds[] | select(.type == "shadowsocks") | [.method, .password]] | unique' "[[2022-blake3-aes-128-gcm,$sspw]]"
     is "$1/cache/ssm-cache.json" '.endpoints["/"] | [.users, .user_uplink, .global_uplink]' '[{},{},0]'
     no xchacha20 "$srv" "$cli"
+}
+protected() {
+    is "$1/ran.json" '[.route.rules[] | select(.inbound == "shadowsocks") | .action]' '[resolve,reject,route-options]'
+    is "$1/ran.json" '.route.rules[1].ip_is_private' true
+    is "$1/ran.json" '.route.rules[2].udp_connect' true
 }
 # Retirement must not require any Hysteria2 deploy values.
 unset HYSTERIA2_PORT HYSTERIA2_PASSWORD HYSTERIA2_OBFS_PASSWORD
@@ -62,6 +77,11 @@ if (SHADOWSOCKS_PASSWORD=short run "$tmp/badpw" 1111) 2>"$tmp/err"; then echo "e
 grep -q "16 base64-encoded bytes" "$tmp/err" || { echo "entrypoint.test: FAIL wrong error: $(cat "$tmp/err")" >&2; exit 1; }
 
 run "$root" 1111
+protected "$root"
+is "$root/ran.json" '.log | [.level, .timestamp]' '[warn,true]'
+is "$root/ran.json" '.inbounds | map(.listen_port)' '[1111,2222]'
+is "$root/ran.json" '.services | map(.cache_path)' '[cache/ssm-cache.json]'
+is "$root/ran.json" '.experimental.cache_file.path' cache.db
 digest=$(sha256sum < "$root/cache/ssm-cache.json")
 [ "$(cat "$root/cache/ssm-boots")" = "${digest%% *}" ]
 is "$out" "$(ob shadowtls) | [.server, .server_port, .tls.server_name, .password]" '[1.2.3.4,2222,x.org,pw]'
@@ -76,7 +96,7 @@ is "$root/client/http_clients.json" '.http_clients[] | select(.tag == "proxy").d
 is "$out" "$(ob shadowsocks-uot) | [.detour, .udp_over_tcp.enabled]" '[shadowtls,true]'
 no hysteria2 "$root/server/inbounds.json" "$root/server/route.json" "$out"
 ss2022_ok "$root"
-check "$root"
+cmp "$root/client/experimental.json" "$here/client/experimental.json"
 cp "$root/server/inbounds.json" "$tmp/in1"; cp "$root/server/route.json" "$tmp/route1"
 
 # image update: new route.json + new outbounds.json in defaults
@@ -96,8 +116,26 @@ run "$root" 9999
 cmp "$out" "$tmp/out2"                         # idempotent
 cmp "$root/server/inbounds.json" "$tmp/in1"    # same password, same port
 cmp "$root/server/route.json" "$tmp/route1"
+protected "$root"
 ss2022_ok "$root"
 [ -f "$root/server/.configured" ]
+
+# ---- existing SS-2022 deployment with the former debug default ----
+echo '{"log":{"level":"debug","timestamp":true,"disabled":false}}' > "$root/server/log.json"
+cp -R "$root/server" "$tmp/persisted"
+SING_BOX_LOG_LEVEL=debug run "$root" 9999
+is "$root/ran.json" '.log.level' debug
+run "$root" 9999
+is "$root/ran.json" '.log.level' warn
+diff -r "$tmp/persisted" "$root/server"
+cmp "$root/client/experimental.json" "$here/client/experimental.json"
+if [ -n "$real" ]; then
+    # An invalid deployed log level must fail before the runtime override or boot record.
+    echo '{"log":{"level":"broken"}}' > "$root/server/log.json"
+    if run "$root" 9999 2>"$tmp/err"; then echo "accepted broken Server config" >&2; exit 1; fi
+    grep -q 'broken' "$tmp/err"
+    [ "$(wc -l < "$root/cache/ssm-boots")" -eq 5 ]
+fi
 
 # ---- SS-2022 upgrade for an older ShadowTLS-only volume (#24) ----
 old="$tmp/old"; out="$old/client/outbounds.json"
@@ -122,9 +160,9 @@ unchanged() {
     is "$out" "$(ob shadowtls) | [.server, .server_port, .tls.server_name, .password]" '[1.2.3.4,6666,old.org,oldpw]'
 }
 run "$old" 9999
+protected "$old"
 unchanged
 ss2022_ok "$old"
-check "$old"
 for f in server/inbounds.json server/route.json client/outbounds.json; do cp "$old/$f" "$tmp/$(basename "$f").old"; done
 run "$old" 9999; run "$old" 9999
 for f in server/inbounds.json server/route.json client/outbounds.json; do cmp "$old/$f" "$tmp/$(basename "$f").old"; done

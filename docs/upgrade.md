@@ -8,6 +8,21 @@ For deployments already using only ShadowTLS, that is the whole upgrade path. Th
 
 `git pull` on the server is only needed when `docker-compose.yaml` changes or `.env` gains a new variable.
 
+## Server configuration and logging
+
+Pull the updated Compose file to mount `/tmp` in memory and pass through `SING_BOX_LOG_LEVEL`. Keep the existing ShadowTLS volume. On each start, Init checks the deployed `/sing-box/server` directory, merges its JSON files with sing-box and checks the protected copy before running it. Fix configuration errors in the persistent directory. The temporary copy contains credentials and disappears when the container stops. The working directory stays `/sing-box` so the SSM cache, boot checkpoints and relative file paths still work.
+
+The running proxy resolves names and rejects private, loopback and link-local destinations before operator routes on each tagged Shadowsocks inbound. This includes Docker service names with private addresses and names with a mix of public and private answers. UDP flows stay connected to the checked destination. Keep the inbound tags and avoid operator rules that redirect allowed traffic to internal services.
+
+Server logging defaults to `warn`, including on older volumes that still specify `debug`. To troubleshoot, set `SING_BOX_LOG_LEVEL=debug` in `.env` and run
+
+```sh
+docker compose up -d sing-box
+docker compose logs -f sing-box
+```
+
+Debug logs can contain usernames and destinations. Restore `SING_BOX_LOG_LEVEL=warn` and run `docker compose up -d sing-box` again when finished. Each change briefly interrupts proxy connections. Client logging still uses `APP_DEFAULT_LOG_LEVEL`.
+
 ## CSV compatibility and backups
 
 Upgrading an existing SQLite store keeps Mesh settings. No CSV import is needed. To preserve complete User records, including Mesh keys, routing defaults and IPv4 host aliases, back up `./data/users.db` with SQLite's backup command or stop `sing-box-api` before copying `./data/`. Protect the backup like `.env`.
