@@ -125,7 +125,7 @@
       {% if show_connections %}<span>Open connections</span><span>Current speed</span>{% endif %}
       <span>Download</span><span>Upload</span><span>Last fetch</span>
       {% if show_activity %}<span>Last activity</span>{% endif %}</div>
-    <p class="directory-empty" id="directory-empty" hidden>No users match this view.</p>
+    <p class="directory-empty" id="directory-empty" role="status" hidden></p>
     <div id="directory-users">
     {% for user in users %}
       {% set entry = entries.get(user.username) %}
@@ -192,18 +192,17 @@
 </section>
 <span class="copy-status" role="status"></span>
 <script>
+  function revealLinkedUser(record) {
+    if (record.hidden) { document.getElementById("user-filter").value = "all"; document.getElementById("apply-directory").click(); }
+    record.open = true;
+  }
   function openLinkedUser() {
     const record = document.getElementById(location.hash.slice(1));
-    if (record?.matches("details.user")) {
-      if (record.hidden) { document.getElementById("user-filter").value = "all"; document.getElementById("apply-directory").click(); }
-      record.open = true;
-    }
+    if (record?.matches("details.user")) revealLinkedUser(record);
   }
   window.addEventListener("hashchange", openLinkedUser);
   document.querySelectorAll(".bar").forEach(link => link.addEventListener("click", () => {
-    const record = document.getElementById(link.hash.slice(1));
-    if (record.hidden) { document.getElementById("user-filter").value = "all"; document.getElementById("apply-directory").click(); }
-    record.open = true;
+    revealLinkedUser(document.getElementById(link.hash.slice(1)));
   }));
   const copyStatus = document.querySelector(".copy-status");
   document.querySelectorAll("[data-import-url]").forEach(button => {

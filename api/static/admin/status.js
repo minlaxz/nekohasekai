@@ -196,6 +196,9 @@
     const rows = Array.from(container.querySelectorAll(".user"));
     directoryView.hidden = false;
     field("apply-directory").addEventListener("click", () => {
+      const focused = container.contains(document.activeElement) ? document.activeElement : null;
+      const selection = focused && typeof focused.selectionStart === "number"
+        ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
       const filter = field("user-filter").value;
       const sort = field("user-sort").value;
       const live = latestUsers?.availability === "Live";
@@ -213,7 +216,11 @@
           (filter === "revoked" && revoked);
         const value = sort === "upload" ? upload : sort === "download" ? download :
           sort === "activity" && Number.isFinite(activity) ? activity : null;
-        return {row, index, matches, value: Number.isFinite(value) ? value : null};
+        const unknown = filter !== "all" && (!live || !ref ||
+          (filter === "open" && count == null) ||
+          (filter === "transferring" && !matches && (upload == null || download == null)) ||
+          (filter === "revoked" && count == null && !revoked));
+        return {row, index, matches, unknown, value: Number.isFinite(value) ? value : null};
       });
       values.sort((a, b) => {
         if (sort === "default") return a.index - b.index;
@@ -221,10 +228,19 @@
         if (b.value === null) return -1;
         return b.value - a.value || a.index - b.index;
       });
-      field("directory-empty").hidden = values.some(item => item.matches);
+      const anyMatches = values.some(item => item.matches);
+      const anyUnknown = values.some(item => item.unknown);
+      const message = field("directory-empty");
+      message.hidden = anyMatches && !anyUnknown;
+      message.textContent = (anyMatches ? "" : anyUnknown ? "No known matches. " : "No users match this view. ") +
+        (anyUnknown ? "Some users have unavailable or disputed observations." : "");
       for (const item of values) {
         item.row.hidden = !item.matches;
         container.append(item.row);
+      }
+      if (focused && !focused.closest(".user").hidden) {
+        focused.focus({preventScroll: true});
+        if (selection) focused.setSelectionRange(...selection);
       }
     });
   }

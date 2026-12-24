@@ -21,7 +21,7 @@ def dashboard(user_store, fake_ssm, monkeypatch, request):
     monkeypatch.setenv("APP_ADMIN_USER", "admin")
     user_store.add(name="alice", password="a" * 20 + "==")
     fake_ssm.stats_rows = [{"username": "alice", "downlinkBytes": 1024}]
-    if request.node.name.startswith("test_directory_view_"):
+    if getattr(request, "param", False):
         for name in ("bob", "carol"):
             user_store.add(name=name, password=name[0] * 20 + "==")
             fake_ssm.stats_rows.append({"username": name, "downlinkBytes": 0})
@@ -205,6 +205,7 @@ def test_live_user_fields_render_without_replacing_a_row(dashboard):
     assert page.get_by_role("button", name="Pause updates").is_visible()
 
 
+@pytest.mark.parametrize("dashboard", [True], indirect=True)
 def test_directory_view_filter_and_sort_are_applied_only_on_request(dashboard):
     page = dashboard
     page.evaluate("""() => {
@@ -225,15 +226,19 @@ def test_directory_view_filter_and_sort_are_applied_only_on_request(dashboard):
     page.locator("details.user:visible > summary").first.press("Enter")
     edit = page.locator("details.user:visible input[name=ts_auth_key]").first
     edit.fill("unfinished")
+    page.evaluate("document.getElementById('apply-directory').click()")
+    assert edit.evaluate("e => e === document.activeElement")
     page.evaluate("window.users = {availability: 'Unavailable'}")
     page.clock.run_for(2000)
     assert visible.all_text_contents() == ["bob", "alice"]
     assert edit.input_value() == "unfinished" and edit.evaluate("e => e === document.activeElement")
     page.get_by_role("button", name="Apply directory view").click()
     assert visible.count() == 0
+    assert "unavailable or disputed" in page.locator("#directory-empty").text_content()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
+@pytest.mark.parametrize("dashboard", [True], indirect=True)
 def test_directory_view_filters_sorts_and_pause(dashboard):
     page = dashboard
     page.evaluate("""() => {
