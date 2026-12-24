@@ -359,3 +359,15 @@ def test_transient_outage_backs_off_without_repeated_warnings(native, browser, c
     assert 1.6 <= third - second < 3
     assert browser.get(STATUS, auth=ADMIN).json()["availability"] == "Unavailable"
     assert caplog.text.count("Live sing-box status") == 1
+
+
+def test_repaired_peer_with_silent_stream_no_longer_reports_a_bad_credential(native, browser, monkeypatch):
+    monkeypatch.setattr("app.status.SLOW_RETRY_SECONDS", 0.25)
+    monkeypatch.setattr("app.status.STALE_SECONDS", 0.15)
+    native.secret = "b" * 64
+    wait_for_snapshot(browser, "Misconfigured")
+    native.secret = "a" * 64
+    wait_for_snapshot(browser, "Connecting")
+    assert wait_for_snapshot(browser, "Stale")["observed_at"] is None
+    native.frames.put(pb.Status(memory=5678))
+    assert wait_for_snapshot(browser, "Live")["memory_bytes"] == 5678

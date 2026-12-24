@@ -6,6 +6,7 @@ import os
 import re
 import stat
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import grpc.aio
@@ -47,7 +48,8 @@ def _credential() -> str:
     return secret
 
 
-async def status_frames() -> AsyncIterator[tuple[int, Status]]:
+@asynccontextmanager
+async def status_stream() -> AsyncIterator[tuple[int, AsyncIterator[Status]]]:
     host = os.getenv("APP_INTERNAL_SING_BOX_HOST", "sing-box")
     port = os.getenv("SING_BOX_API_PORT") or "9091"
     if not host or not re.fullmatch("[1-9][0-9]{0,4}", port) or int(port) > 65535:
@@ -68,8 +70,7 @@ async def status_frames() -> AsyncIterator[tuple[int, Status]]:
                 raise Incompatible
             started = await client.GetStartedAt(Empty(), metadata=metadata, timeout=2)
             request = SubscribeStatusRequest(interval=2_000_000_000)  # Go time.Duration in nanoseconds
-            async for frame in client.SubscribeStatus(request, metadata=metadata):
-                yield started.startedAt, frame
+            yield started.startedAt, client.SubscribeStatus(request, metadata=metadata)
     except grpc.aio.AioRpcError as error:
         if error.code() in (grpc.StatusCode.UNAUTHENTICATED, grpc.StatusCode.PERMISSION_DENIED):
             raise Misconfigured from None

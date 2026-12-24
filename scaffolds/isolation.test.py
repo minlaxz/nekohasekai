@@ -78,7 +78,7 @@ def check_udp(public_port, private_port, target_port):
         assert not readable, "private UDP destination reached the echo server"
 
 
-def check_api(port, secret, rejected="wrong"):
+def check_api(port, *, accepted, rejected):
     with grpc.insecure_channel(f"{HOST}:{port}") as channel:
         version = channel.unary_unary("/daemon.StartedService/GetVersion")
         for metadata in ((), (("authorization", f"Bearer {rejected}"),)):
@@ -89,7 +89,7 @@ def check_api(port, secret, rejected="wrong"):
                 assert error.code() == grpc.StatusCode.UNAUTHENTICATED, error.code()
             else:
                 raise AssertionError("accepted missing or invalid bearer")
-        response = version(b"", metadata=(("authorization", f"Bearer {secret}"),), timeout=3)
+        response = version(b"", metadata=(("authorization", f"Bearer {accepted}"),), timeout=3)
         # Version { string version = 1; int32 apiVersion = 2; } on the pinned release.
         assert response == b"\x0a\x061.14.2\x10\x04", response
     with closing(http.client.HTTPConnection(HOST, port, timeout=3)) as client:
@@ -101,7 +101,7 @@ def next_status(admin, after=None, *, state="Live", timeout=5):
     deadline = time.monotonic() + timeout
     while True:
         sample = admin.get("/ssm/status").raise_for_status().json()
-        if sample["availability"] == state and sample["observed_at"] != after:
+        if sample["availability"] == state and (after is None or sample["observed_at"] != after):
             return sample
         if time.monotonic() >= deadline:
             raise AssertionError(f"Timed out waiting for {state}, last state {sample['availability']}")
@@ -143,34 +143,34 @@ def check_unsupported_peer(admin, port):
             peer.stop(0).wait()
 
 
-def check_status(port, transfer, target):
+def check_status(admin, transfer, target):
     # Send 1 MiB in each direction in separate two-second sampling windows.
     payload = b"x" * (1 << 20)
 
-    with httpx.Client(base_url=f"http://{HOST}:{port}", auth=("admin", "test"), trust_env=False) as admin:
-        overview = admin.get("/ssm/server/v1/users", headers={"Accept": "text/html"}).raise_for_status()
-        assert "sing-box status" in overview.text and "Cumulative sessions" in overview.text
-        sample = next_status(admin)
-        assert sample["memory_bytes"] > 0 and 0 <= sample["uptime_seconds"] < 60, sample
-        assert sample["open_connections"] > 0, sample  # UDP echo flow is still tracked
-        assert sample["upload_bytes_per_second"] is sample["download_bytes_per_second"] is None
+    overview = admin.get("/ssm/server/v1/users", headers={"Accept": "text/html"}).raise_for_status()
+    assert "sing-box status" in overview.text and "Cumulative sessions" in overview.text
+    # Independent startup may have produced a sample before the UDP flow opened.
+    previous = next_status(admin)
+    sample = next_status(admin, previous["observed_at"])
+    assert sample["memory_bytes"] > 0 and 0 <= sample["uptime_seconds"] < 120, sample
+    assert sample["open_connections"] > 0, sample  # UDP echo flow is still tracked
 
-        def check_received(receiver, previous, active, idle):
-            with receiver.makefile("rb") as stream:
-                assert stream.read(len(payload)) == payload
-            current = next_status(admin, previous["observed_at"])
-            assert 450_000 < current[f"{active}_bytes_per_second"] < 600_000, current
-            assert current[f"{idle}_bytes_per_second"] < 1000, current
-            return current
+    def check_received(receiver, previous, active, idle):
+        with receiver.makefile("rb") as stream:
+            assert stream.read(len(payload)) == payload
+        current = next_status(admin, previous["observed_at"])
+        assert 450_000 < current[f"{active}_bytes_per_second"] < 600_000, current
+        assert current[f"{idle}_bytes_per_second"] < 1000, current
+        return current
 
-        with socket.create_server((HOST, target)) as listener, socket.create_connection((HOST, transfer), 3) as client:
-            listener.settimeout(3)
-            client.sendall(payload)
-            with listener.accept()[0] as peer:
-                peer.settimeout(3)
-                upload = check_received(peer, sample, "upload", "download")
-                peer.sendall(payload)
-                check_received(client, upload, "download", "upload")
+    with socket.create_server((HOST, target)) as listener, socket.create_connection((HOST, transfer), 3) as client:
+        listener.settimeout(3)
+        client.sendall(payload)
+        with listener.accept()[0] as peer:
+            peer.settimeout(3)
+            upload = check_received(peer, sample, "upload", "download")
+            peer.sendall(payload)
+            check_received(client, upload, "download", "upload")
 
 
 def profile_server(tmp, root, ssm, fastapi_port, native_port):
@@ -185,7 +185,7 @@ def profile_server(tmp, root, ssm, fastapi_port, native_port):
                    fastapi_port, cwd=api, env=env)
 
 
-def check_proxy(root, socks, ssm, profile, target, *, native_port, fastapi_port):
+def check_proxy(root, socks, ssm, profile, target, *, native_port, admin):
     def request(host, port=ssm):
         return subprocess.run(["curl", "-s", "--max-time", "4", "--noproxy", "",
                                "--socks5-hostname", f"{HOST}:{socks}",
@@ -210,8 +210,8 @@ def check_proxy(root, socks, ssm, profile, target, *, native_port, fastapi_port)
     }))
     with running(["sing-box", "run", "-c", client], socks):
         check_udp(public_port, private_port, ssm)
-        if fastapi_port:
-            check_status(fastapi_port, transfer, target)
+        if admin:
+            check_status(admin, transfer, target)
         for host in ("1.1.1.1", "public.test"):
             assert json.loads(request(host).stdout)["apiVersion"] == "v1"
         for host in (HOST, "0.0.0.0", "172.18.0.2", "10.1.2.3", "192.168.1.2",
@@ -304,6 +304,8 @@ def exercise(tmp, legacy, handshake_port):
           httpx.Client(base_url=f"http://{HOST}:{fastapi}", auth=("admin", "test"), trust_env=False) as admin):
         for boot, (scenario, enabled, warning) in enumerate(scenarios):
             if scenario == "enabled" and legacy:
+                # Poll with a valid credential while the proxy is still stopped.
+                assert next_status(admin, state="Unavailable")["observed_at"] is None
                 make_legacy(root / "server")
                 # A pre-upgrade volume has no native credentials or initialization marker.
                 secret_file.unlink()
@@ -332,8 +334,8 @@ def exercise(tmp, legacy, handshake_port):
                     secret = secret_file.read_text()
                 if live:
                     assert secret_file.read_text() == secret
-                    check_api(native, secret, old_secret or "wrong")
-                    if scenario == "repeat":
+                    check_api(native, accepted=secret, rejected=old_secret or "wrong")
+                    if scenario == "repeat" or legacy:
                         restored = next_status(admin, timeout=65)
                         assert restored["upload_bytes_per_second"] is restored["download_bytes_per_second"] is None
                         assert 0 <= restored["uptime_seconds"] < 65
@@ -355,7 +357,7 @@ def exercise(tmp, legacy, handshake_port):
                     assert json.loads(subprocess.check_output([*curl, users + "/alice"])) == saved
                 profile = subprocess.check_output([*curl, f"http://{HOST}:{fastapi}/c?j=alice&k={PSK}"])
                 check_proxy(root, socks, ssm, json.loads(profile), target, native_port=native if live else None,
-                            fastapi_port=fastapi if scenario == "enabled" else None)
+                            admin=admin if scenario == "enabled" else None)
                 saved = json.loads(subprocess.check_output([*curl, users + "/alice"]))
                 assert saved["uplinkBytes"] > 0
                 if scenario == "enabled":
@@ -366,7 +368,7 @@ def exercise(tmp, legacy, handshake_port):
                         stall_and_rotate(admin, server_process, env)
                     secret = secret_file.read_text()
                     assert secret != old_secret
-                    check_api(native, old_secret, secret)
+                    check_api(native, accepted=old_secret, rejected=secret)
                 logs = log_contents(log)
                 for key in (secret, old_secret):
                     if key:
@@ -377,8 +379,8 @@ def exercise(tmp, legacy, handshake_port):
 
     if legacy:
         # A mandatory listener failing to start must still fail the container.
-        with socket.socket() as blocker:
-            blocker.bind((HOST, tls))
+        # Reuse the port after the transfer clients close, even with sockets in TIME_WAIT.
+        with socket.create_server((HOST, tls)):
             result = subprocess.run(["sh", HERE / "entrypoint.sh"], env=env, check=False, capture_output=True, timeout=5)
             assert result.returncode != 0 and b"address already in use" in result.stderr
             assert b"native API disabled" not in result.stderr

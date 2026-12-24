@@ -81,8 +81,12 @@ class LiveStatus:
     async def _subscribe(self) -> None:
         # Each subscription reads the instance start time once and owns its baseline.
         previous: native.Status | None = None
-        async with asyncio.timeout(FRAME_TIMEOUT) as timeout:
-            async for started_ms, frame in native.status_frames():
+        async with asyncio.timeout(FRAME_TIMEOUT) as timeout, native.status_stream() as (started_ms, frames):
+            # A successful handshake clears any previous fault, even if the first frame stalls.
+            self._received = monotonic()
+            self._snapshot = Snapshot("Connecting", self._snapshot.observed_at)
+            timeout.reschedule(asyncio.get_running_loop().time() + FRAME_TIMEOUT)
+            async for frame in frames:
                 timeout.reschedule(asyncio.get_running_loop().time() + FRAME_TIMEOUT)
                 received = monotonic()
                 interval = received - self._received
