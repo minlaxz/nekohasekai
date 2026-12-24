@@ -12,7 +12,7 @@ On every start, Init refreshes the client template from the image. It keeps `cli
 
 ## Server configuration and logging
 
-On each start, Init checks the deployed `/sing-box/server` directory, merges its JSON files with sing-box and checks the protected copy before running it. Fix configuration errors in the persistent directory. The temporary copy contains credentials. It lives in a private directory on Docker's in-memory `/dev/shm` mount and disappears when the container stops. The working directory stays `/sing-box` so the SSM cache, boot checkpoints and relative file paths still work.
+On each start, Init merges the deployed `/sing-box/server` directory with sing-box, removes any existing native API entries from the copy and checks the proxy configuration before and after applying protections. Fix configuration errors in the persistent directory. The temporary copy contains credentials. It lives in a private directory on Docker's in-memory `/dev/shm` mount and disappears when the container stops. The working directory stays `/sing-box` so the SSM cache, boot checkpoints and relative file paths still work.
 
 The running proxy resolves names and rejects private, loopback and link-local destinations before operator routes on each Shadowsocks inbound. This includes Docker service names with private addresses and names with a mix of public and private answers. UDP flows stay connected to the checked destination. Avoid operator rules that redirect allowed traffic to internal services.
 
@@ -29,7 +29,14 @@ Debug logs can contain usernames and destinations. Restore `SING_BOX_LOG_LEVEL=w
 
 ## Private native API
 
-The server image pins sing-box 1.14.2 (API version 4). To validate the service now, pull the updated Compose file, set `SING_BOX_API_ENABLED=true` in `.env` and run `docker compose up -d`. This recreates the proxy and briefly interrupts connections. The listener is opt-in until [Phase 1 qualification](https://github.com/minlaxz/nekohasekai/issues/142). The release defaults will be `true` and `SING_BOX_API_PORT=9091`. Set `SING_BOX_API_ENABLED=false` to opt out. Existing FastAPI images continue to use ssm-api independently.
+The server image pins sing-box 1.14.2 (API version 4). To validate the service before release, use the Compose file from `dev`. Set `NEKO_IMAGE_TAG=neko-dev` and `SING_BOX_API_ENABLED=true` in `.env`, then run
+
+```sh
+docker compose pull sing-box
+docker compose up -d sing-box
+```
+
+This recreates the proxy and briefly interrupts connections. The listener is opt-in until [Phase 1 qualification](https://github.com/minlaxz/nekohasekai/issues/142). The release defaults will be `true` and `SING_BOX_API_PORT=9091`. Set `SING_BOX_API_ENABLED=false` to opt out. Existing FastAPI images continue to use ssm-api independently.
 
 Use only the trusted single-host Compose network. The native listener shares the ssm-api listen address. It has no host port, Caddy route or native dashboard. **TLS is required across hosts.** This setup uses plaintext gRPC inside the private network and does not support remote access. Keep untrusted containers off that network.
 

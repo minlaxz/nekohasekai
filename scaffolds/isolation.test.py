@@ -104,11 +104,11 @@ def profile_server(tmp, root, ssm, port):
                    port, cwd=api, env=env)
 
 
-def check_proxy(root, socks, ssm, profile):
-    def request(host):
+def check_proxy(root, socks, ssm, profile, native):
+    def request(host, port=ssm):
         return subprocess.run(["curl", "-s", "--max-time", "4", "--noproxy", "",
                                "--socks5-hostname", f"{HOST}:{socks}",
-                               f"http://{host}:{ssm}/server/v1/"], check=False, capture_output=True)
+                               f"http://{host}:{port}/server/v1/"], check=False, capture_output=True)
 
     ss_out, tls_out = profile["outbounds"][:2]
     tls_out["tls"]["insecure"] = True
@@ -133,6 +133,10 @@ def check_proxy(root, socks, ssm, profile):
                      "ula.test", "mixed.test"):
             response = request(host)
             assert response.returncode in (52, 56) and not response.stdout, (host, response)
+        if native:
+            for host in (HOST, "loopback.test"):
+                response = request(host, native)
+                assert response.returncode in (52, 56) and not response.stdout, (host, response)
         assert json.loads(request("public.test").stdout)["apiVersion"] == "v1"
 
 
@@ -180,11 +184,11 @@ def exercise(tmp, legacy, handshake_port):
     (server / "dns.json").write_text(json.dumps({
         "dns": {"servers": [{"type": "hosts", "predefined": names}]}
     }))
-    # Send every allowed request to a known live HTTP endpoint. Even unroutable
+    # Send allowed SSM probes to a known live HTTP endpoint. Even unroutable
     # test addresses would succeed if the isolation rules failed or ran too late.
     (server / "00-operator.json").write_text(json.dumps({"route": {"rules": [{
         "inbound": "shadowsocks", "outbound": "direct-out", "override_address": HOST,
-        "override_port": ssm,
+        "port": ssm, "override_port": ssm,
     }]}}))
 
     env = dict(os.environ, TMPDIR=str(tmp), SING_BOX_ROOT=str(root), SING_BOX_DEFAULTS=str(defaults),
@@ -197,11 +201,19 @@ def exercise(tmp, legacy, handshake_port):
     secret_file = root / "sing-box-api.secret"
     secret = None
     saved = None
-    scenarios = ["enabled", "repeat", "disabled", "collision", "malformed", "missing"]
+    # Scenario, native service requested, expected fallback warning.
+    scenarios = [("enabled", True, b""), ("repeat", True, b"")]
     if legacy:
-        scenarios = ["before-upgrade", "enabled", "repeat"]
+        scenarios.insert(0, ("before-upgrade", False, b""))
+    else:
+        scenarios.extend([
+            ("disabled", False, b""),
+            ("collision", True, b"listener startup failed"),
+            ("malformed", True, b"missing or invalid credential"),
+            ("missing", True, b"missing or invalid credential"),
+        ])
     with profile_server(tmp, root, ssm, fastapi) as api_log:
-        for boot, scenario in enumerate(scenarios):
+        for boot, (scenario, enabled, warning) in enumerate(scenarios):
             if scenario == "enabled" and legacy:
                 make_legacy(root / "server")
                 # A pre-upgrade volume has no native credentials or initialization marker.
@@ -215,17 +227,17 @@ def exercise(tmp, legacy, handshake_port):
                 secret_file.write_text("x" * 64)
             if scenario == "missing":
                 secret_file.unlink()
-            env["SING_BOX_API_ENABLED"] = "false" if scenario in ("before-upgrade", "disabled") else "true"
+            env["SING_BOX_API_ENABLED"] = "true" if enabled else "false"
+            live = enabled and not warning
             with ExitStack() as stack:
                 if scenario == "collision":
                     blocker = stack.enter_context(socket.socket())
                     blocker.bind((HOST, native))
                 # On a real bind failure 1.14.2 briefly opens SSM before reporting the failure.
-                ready = b"warning: native API disabled" if scenario == "collision" else b""
-                log = stack.enter_context(running(["sh", HERE / "entrypoint.sh"], ssm, wait_for=ready, env=env))
+                log = stack.enter_context(running(["sh", HERE / "entrypoint.sh"], ssm, wait_for=warning, env=env))
                 if scenario == "enabled":
                     secret = secret_file.read_text()
-                if scenario in ("enabled", "repeat"):
+                if live:
                     assert secret_file.read_text() == secret
                     check_api(native, secret)
                 else:
@@ -243,14 +255,13 @@ def exercise(tmp, legacy, handshake_port):
                     assert len(boots) == boot + 1 and boots[-1] == digest
                     assert json.loads(subprocess.check_output([*curl, users + "/alice"])) == saved
                 profile = subprocess.check_output([*curl, f"http://{HOST}:{fastapi}/c?j=alice&k={PSK}"])
-                check_proxy(root, socks, ssm, json.loads(profile))
+                check_proxy(root, socks, ssm, json.loads(profile), native if live else None)
                 saved = json.loads(subprocess.check_output([*curl, users + "/alice"]))
                 assert saved["uplinkBytes"] > 0
                 logs = log_contents(log)
                 if secret:
                     assert secret.encode() not in profile + logs + log_contents(api_log)
-                if scenario in ("collision", "malformed", "missing"):
-                    assert b"warning: native API disabled" in logs
+                assert (b"warning: native API disabled" in logs) == bool(warning)
 
     if legacy:
         # A mandatory listener failing to start must still fail the container.

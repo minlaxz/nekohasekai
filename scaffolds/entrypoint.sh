@@ -103,35 +103,42 @@ echo "entrypoint: public ip $ip"
 # Keep relative paths (notably the SSM cache) rooted in the volume. Use sing-box's
 # own merge order for operator fragments and validate before overriding anything.
 cd "$ROOT"
-sing-box check -C server
 # Docker mounts /dev/shm as tmpfs even with an older Compose file. The shell
 # cleans up on setup failure. After exec, the mount lasts until container stop.
 runtime=$(mktemp -d "${TMPDIR:-/dev/shm}/sing-box.XXXXXX")
 trap 'rm -rf "$runtime"' EXIT
 sing-box merge -C server "$runtime/server.json"
+# Drop inherited API entries before checking the proxy. An old listener may
+# allow anonymous access or depend on a TLS certificate that no longer exists.
+existing_api=$(jq 'any(.services[]?; .type == "api")' "$runtime/server.json")
+if [ "$existing_api" = true ]; then
+    jqi "$runtime/server.json" '.services |= map(select(.type != "api"))'
+fi
+sing-box check -C "$runtime"
+
+# sing-box uses the index in the merged inbound list for an empty tag.
+ss_tags=$(jq -c '[.inbounds | to_entries[] | select(.value.type == "shadowsocks")
+    | if (.value.tag // "") == "" then (.key | tostring) else .value.tag end]' "$runtime/server.json")
 # Resolve before testing IPs, ahead of any operator route. Pin UDP flows to
 # the checked destination. Move an existing identical rule instead of adding it twice.
-jqi "$runtime/server.json" --arg level "${SING_BOX_LOG_LEVEL:-warn}" '
+jqi "$runtime/server.json" --arg level "${SING_BOX_LOG_LEVEL:-warn}" --argjson ss "$ss_tags" '
     .log.level = $level
     | [
-        .inbounds | to_entries[] | select(.value.type == "shadowsocks")
-        # sing-box uses the index in the merged inbound list for an empty tag.
-        | (if (.value.tag // "") == "" then (.key | tostring) else .value.tag end) as $tag
+        $ss[] as $tag
         | {inbound: $tag, action: "resolve"},
           {inbound: $tag, ip_is_private: true, action: "reject"},
           {inbound: $tag, network: "udp", action: "route-options", udp_connect: true}
       ] as $guards
     | if $guards == [] then error("missing Shadowsocks inbound") else . end
     | .route.rules = $guards + ((.route.rules // []) - $guards)'
-# Never inherit a second, potentially anonymous listener from an operator fragment.
+sing-box check -C "$runtime"
+
 port=${SING_BOX_API_PORT:-9091}
-problem=$(jq -r --arg port "$port" --arg published "$SHADOWTLS_PORT" '
+api_conflict() {
+    jq -r --argjson ss "$ss_tags" --arg port "$port" --arg published "$SHADOWTLS_PORT" '
     def controller_port: select(type == "string") | split(":") | last | tonumber?;
     [.inbounds[], .services[]?] as $listeners
-    | [.inbounds | to_entries[] | select(.value.type == "shadowsocks")
-        | if (.value.tag // "") == "" then (.key | tostring) else .value.tag end] as $ss
-    | if any(.services[]?; .type == "api") then "existing API entry"
-      elif any($listeners[]; .tag == "native-api") then "reserved tag in use"
+    | if any($listeners[]; .tag == "native-api") then "reserved tag in use"
       elif ($port | test("^[1-9][0-9]{0,4}\\z") | not) or ($port | tonumber) > 65535 then "invalid port"
       elif ($published | test("^[0-9]+\\z") | not) then "unknown published port"
       elif ([$listeners[].listen_port, ($published | tonumber),
@@ -148,11 +155,8 @@ problem=$(jq -r --arg port "$port" --arg published "$SHADOWTLS_PORT" '
         or any(.route.rules[]?; .override_address and
               (.action == "route-options" or (.override_port // 0) == 0 or .override_port == ($port | tonumber)))
       then "cannot verify proxy isolation"
-      else "" end' "$runtime/server.json")
-if [ "$problem" = "existing API entry" ]; then
-    jqi "$runtime/server.json" '.services |= map(select(.type != "api"))'
-fi
-sing-box check -C "$runtime"
+      else "" end' "$runtime/server.json"
+}
 
 # The marker survives credential loss. Never replace an established key on boot.
 secret=sing-box-api.secret
@@ -176,9 +180,10 @@ initialize_secret() (
 warn_api() { echo "entrypoint: warning: native API disabled ($1)" >&2; }
 if ! initialize_secret; then
     warn_api "missing or invalid credential"
-elif [ "$problem" = "existing API entry" ]; then
-    warn_api "$problem"
+elif [ "$existing_api" = true ]; then
+    warn_api "existing API entry"
 elif [ "${SING_BOX_API_ENABLED:-false}" = true ]; then
+    problem=$(api_conflict) || problem="cannot verify proxy isolation"
     if [ -n "$problem" ]; then
         warn_api "$problem"
     elif jq -e --rawfile key "$secret" --argjson port "$port" '

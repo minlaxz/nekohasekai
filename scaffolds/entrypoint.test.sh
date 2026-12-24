@@ -146,6 +146,10 @@ expect_disabled 3333
 expect_disabled 2222
 jq '.services += [{type:"api", listen:"127.0.0.1", listen_port:9092}]' "$here/server/services.json" > "$off/server/services.json"
 expect_disabled 9091
+# A stale optional certificate must not make the protected proxy fail its check.
+jq '.services[1].tls = {enabled:true, certificate_path:"missing.pem"}' "$off/server/services.json" > "$tmp/services"
+mv "$tmp/services" "$off/server/services.json"
+expect_disabled 9091
 SING_BOX_API_ENABLED=false run "$off" 9999
 is "$off/ran.json" '[.services[].type]' '[ssm-api]'
 is "$off/server/services.json" '[.services[].type]' '[ssm-api,api]'
