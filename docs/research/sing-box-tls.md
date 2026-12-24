@@ -99,7 +99,7 @@ Three separate questions: does the struct embed the container, do the docs mark 
 | `socks` | **no**: `SocksInboundOptions` has no container ([`option/simple.go:8-12`](https://github.com/SagerNet/sing-box/blob/v1.14.1/option/simple.go#L8-L12)); `protocol/socks/inbound.go` contains zero references to TLS | not in docs | no field |
 | `shadowtls` | no ([`option/shadowtls.go:11`](https://github.com/SagerNet/sing-box/blob/v1.14.1/option/shadowtls.go#L11)) | not in docs | no field; it relays a handshake to a decoy server instead |
 | `shadowsocks` | no | not in docs | no field |
-| `ccm`, `ssm-api` services | docs list it ([`service/ccm.md:93`](https://github.com/SagerNet/sing-box/blob/v1.14.1/docs/configuration/service/ccm.md?plain=1#L93), [`service/ssm-api.md:56`](https://github.com/SagerNet/sing-box/blob/v1.14.1/docs/configuration/service/ssm-api.md?plain=1#L56)) | no | optional; option structs not read |
+| `ssm-api` service | docs list it ([`service/ssm-api.md:56`](https://github.com/SagerNet/sing-box/blob/v1.14.1/docs/configuration/service/ssm-api.md?plain=1#L56)) | no | optional; option struct not read |
 
 Reading: the missing Required marker on `trojan` / `naive` / `anytls` inbounds is deliberate, not a docs gap, because the code agrees with it. It supports terminating TLS in front of sing-box (nginx, a CDN). **Inferred**: that is the intended use; the docs do not say why.
 
@@ -204,7 +204,7 @@ Derived by lining the two structures up; each row follows from the cited field d
 ## Open questions / unknowns
 
 - Actual server-side minimum TLS version of a v1.14.1 release binary (§2). Depends on the Go toolchain used for the release build; not checked.
-- `hysteria` (v1) inbound constructor and the `ccm` / `ssm-api` option structs were not read (§3). Docs only.
+- `hysteria` (v1) inbound constructor and the `ssm-api` option struct were not read (§3). Docs only.
 - `direct`, `ssh`, `tor`, `wireguard` outbound pages were read on `testing`, not at the tag (§4).
 - vmess `none` vs `zero` semantics, and any cross-check against v2fly's protocol docs (§5.3).
 - HTTP-01 with `alternative_http_port`: whether the CA must still reach port 80 (§6). Owner is RFC 8555, not read.
