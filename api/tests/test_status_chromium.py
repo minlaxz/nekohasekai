@@ -4,16 +4,15 @@ import shutil
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
-
 from app import auth
 from app.main import app
+from fastapi.testclient import TestClient
 
 playwright = pytest.importorskip("playwright.sync_api")
 
 
 @pytest.fixture
-def dashboard(user_store, fake_ssm, monkeypatch):
+def dashboard(user_store, fake_ssm, monkeypatch, request):
     chromium = shutil.which("chromium")
     if not chromium:
         pytest.skip("requires chromium")
@@ -22,6 +21,10 @@ def dashboard(user_store, fake_ssm, monkeypatch):
     monkeypatch.setenv("APP_ADMIN_USER", "admin")
     user_store.add(name="alice", password="a" * 20 + "==")
     fake_ssm.stats_rows = [{"username": "alice", "downlinkBytes": 1024}]
+    if request.node.name.startswith("test_directory_view_"):
+        for name in ("bob", "carol"):
+            user_store.add(name=name, password=name[0] * 20 + "==")
+            fake_ssm.stats_rows.append({"username": name, "downlinkBytes": 0})
     with TestClient(app) as client:
         html = client.get(auth.OVERVIEW, auth=("admin", "secret"), headers={"Accept": "text/html"}).text
 
@@ -178,7 +181,7 @@ def test_live_user_fields_render_without_replacing_a_row(dashboard):
     assert page.locator("[data-upload-rate]").text_content() == "1.00 KB/s"
     assert page.locator("[data-download-rate]").text_content() == "0 B/s"
     assert page.locator("[data-activity-for] time").get_attribute("datetime") == page.evaluate("window.at")
-    assert page.get_by_text("Traffic after revocation").is_visible()
+    assert page.locator("[data-revocation-for]").is_visible()
     assert edit.is_visible() and edit.input_value() == "unfinished"
     for width in (320, 721, 1280):
         page.set_viewport_size({"width": width, "height": 800})
@@ -188,7 +191,7 @@ def test_live_user_fields_render_without_replacing_a_row(dashboard):
     page.clock.run_for(2000)
     assert page.locator("[data-upload-rate]").text_content() == "—"
     assert page.locator("[data-activity-for] time").get_attribute("datetime") == page.evaluate("window.at")
-    assert not page.get_by_text("Traffic after revocation").is_visible()
+    assert not page.locator("[data-revocation-for]").is_visible()
 
     page.evaluate("""() => {
       const ref = document.querySelector('[data-activity-for]').dataset.activityFor;
@@ -200,3 +203,78 @@ def test_live_user_fields_render_without_replacing_a_row(dashboard):
     assert page.locator("[data-activity-for] time").get_attribute("datetime") == page.evaluate("window.at")
     assert not page.locator(".traffic-plot").is_visible()
     assert page.get_by_role("button", name="Pause updates").is_visible()
+
+
+def test_directory_view_filter_and_sort_are_applied_only_on_request(dashboard):
+    page = dashboard
+    page.evaluate("""() => {
+      const rows = [...document.querySelectorAll('.user')];
+      const refs = rows.map(row => row.querySelector('[data-connections-for]').dataset.connectionsFor);
+      window.users = {availability: 'Live', counts: {[refs[0]]: 1, [refs[1]]: 2, [refs[2]]: 0},
+        rates: {[refs[0]]: {upload_bytes_per_second: 0, download_bytes_per_second: 0},
+                [refs[1]]: {upload_bytes_per_second: 20, download_bytes_per_second: 1},
+                [refs[2]]: {upload_bytes_per_second: 0, download_bytes_per_second: 0}},
+        traffic_after_revocation: [refs[1]]};
+    }""")
+    page.clock.run_for(2000)
+    page.get_by_label("Filter users").select_option("open")
+    page.get_by_label("Sort users").select_option("upload")
+    page.get_by_role("button", name="Apply directory view").click()
+    visible = page.locator("details.user:visible .identity b")
+    assert visible.all_text_contents() == ["bob", "alice"]
+    page.locator("details.user:visible > summary").first.press("Enter")
+    edit = page.locator("details.user:visible input[name=ts_auth_key]").first
+    edit.fill("unfinished")
+    page.evaluate("window.users = {availability: 'Unavailable'}")
+    page.clock.run_for(2000)
+    assert visible.all_text_contents() == ["bob", "alice"]
+    assert edit.input_value() == "unfinished" and edit.evaluate("e => e === document.activeElement")
+    page.get_by_role("button", name="Apply directory view").click()
+    assert visible.count() == 0
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_directory_view_filters_sorts_and_pause(dashboard):
+    page = dashboard
+    page.evaluate("""() => {
+      const rows = [...document.querySelectorAll('.user')];
+      const refs = rows.map(row => row.querySelector('[data-connections-for]').dataset.connectionsFor);
+      window.refs = refs;
+      window.users = {availability: 'Live', counts: {[refs[0]]: 1, [refs[1]]: 1},
+        rates: {[refs[0]]: {upload_bytes_per_second: 0, download_bytes_per_second: 0},
+                [refs[1]]: {upload_bytes_per_second: 0, download_bytes_per_second: 50}},
+        last_activity: {[refs[0]]: '2026-01-01T00:00:00Z', [refs[1]]: '2026-02-01T00:00:00Z'},
+        traffic_after_revocation: [refs[1]]};
+    }""")
+    page.clock.run_for(2000)
+    visible = page.locator("details.user:visible .identity b")
+    apply = page.get_by_role("button", name="Apply directory view")
+    filters = page.get_by_label("Filter users")
+    sort = page.get_by_label("Sort users")
+    filters.select_option("transferring")
+    apply.click()
+    assert visible.all_text_contents() == ["bob"]
+    filters.select_option("revoked")
+    apply.click()
+    assert visible.all_text_contents() == ["bob"]
+    filters.select_option("all")
+    sort.select_option("download")
+    apply.click()
+    assert visible.all_text_contents() == ["bob", "alice", "carol"]
+    sort.select_option("activity")
+    apply.click()
+    assert visible.all_text_contents() == ["bob", "alice", "carol"]
+    sort.select_option("default")
+    apply.click()
+    assert visible.all_text_contents() == ["alice", "bob", "carol"]
+    page.get_by_role("button", name="Pause updates").click()
+    page.evaluate("window.users = {availability: 'Unavailable'}")
+    page.clock.run_for(6000)
+    filters.select_option("open")
+    apply.click()
+    assert visible.all_text_contents() == ["alice", "bob"]
+    page.get_by_role("button", name="Resume updates").click()
+    playwright.expect(page.locator("#users-availability")).to_have_text("Unavailable")
+    assert visible.all_text_contents() == ["alice", "bob"]
+    apply.click()
+    assert visible.count() == 0

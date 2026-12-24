@@ -149,3 +149,10 @@
 .traffic-plot path { fill: none; stroke: var(--swatch); stroke-width: 2.5; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .traffic-plot .up { stroke-dasharray: 5 5; }
 .time-scale { grid-column: 2; color: var(--muted); font: 10px var(--mono); }
+
+.directory-view:not([hidden]) { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding: 8px var(--pad) 16px; }
+.directory-view label { display: grid; gap: 4px; font-size: 13px; }
+.directory-view small { flex-basis: 100%; color: var(--muted); }
+.user[hidden] { display: none; }
+
+.directory-empty:not([hidden]) { padding: 12px var(--pad); color: var(--muted); }

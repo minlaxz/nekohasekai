@@ -24,6 +24,7 @@
   let pending;
   let paused = false;
   let stopped = false;
+  let latestUsers = null;
 
   function formatBytes(bytes) {
     for (const [size, unit] of [[2 ** 30, "GB"], [2 ** 20, "MB"], [1024, "KB"]]) {
@@ -100,6 +101,7 @@
   }
 
   function renderUsers(users) {
+    latestUsers = users;
     const live = users.availability === "Live";
     setState(usersAvailability, users.availability);
     setTime(usersObserved, users.observed_at);
@@ -186,6 +188,45 @@
     } else {
       poll();
     }
+  }
+
+  const directoryView = field("directory-view");
+  if (directoryView) {
+    const container = field("directory-users");
+    const rows = Array.from(container.querySelectorAll(".user"));
+    directoryView.hidden = false;
+    field("apply-directory").addEventListener("click", () => {
+      const filter = field("user-filter").value;
+      const sort = field("user-sort").value;
+      const live = latestUsers?.availability === "Live";
+      const values = rows.map((row, index) => {
+        const ref = row.querySelector("[data-connections-for]")?.dataset.connectionsFor;
+        const count = live && ref ? latestUsers.counts?.[ref] : null;
+        const rates = live && ref ? latestUsers.rates?.[ref] : null;
+        const upload = rates?.upload_bytes_per_second;
+        const download = rates?.download_bytes_per_second;
+        const time = row.querySelector("[data-activity-for] time")?.dateTime;
+        const activity = time ? Date.parse(time) : null;
+        const revoked = live && ref && latestUsers.traffic_after_revocation?.includes(ref);
+        const matches = filter === "all" || (filter === "open" && count > 0) ||
+          (filter === "transferring" && (upload > 0 || download > 0)) ||
+          (filter === "revoked" && revoked);
+        const value = sort === "upload" ? upload : sort === "download" ? download :
+          sort === "activity" && Number.isFinite(activity) ? activity : null;
+        return {row, index, matches, value: Number.isFinite(value) ? value : null};
+      });
+      values.sort((a, b) => {
+        if (sort === "default") return a.index - b.index;
+        if (a.value === null) return b.value === null ? a.index - b.index : 1;
+        if (b.value === null) return -1;
+        return b.value - a.value || a.index - b.index;
+      });
+      field("directory-empty").hidden = values.some(item => item.matches);
+      for (const item of values) {
+        item.row.hidden = !item.matches;
+        container.append(item.row);
+      }
+    });
   }
 
   pause.addEventListener("click", () => {

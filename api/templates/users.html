@@ -106,10 +106,27 @@
     </form><a href="/ssm/export" class="button">Export users (CSV)</a></div>
   </details>
   {% if users %}
+    {% if show_connections or show_activity %}
+    <div class="directory-view" id="directory-view" hidden>
+      <label>Filter users <select id="user-filter">
+        <option value="all">All users</option>
+        {% if show_connections %}<option value="open">Open connections</option><option value="transferring">Currently transferring</option><option value="revoked">Traffic after revocation</option>{% endif %}
+      </select></label>
+      <label>Sort users <select id="user-sort">
+        <option value="default">Default order</option>
+        {% if show_connections %}<option value="upload">Current upload</option><option value="download">Current download</option>{% endif %}
+        {% if show_activity %}<option value="activity">Last activity</option>{% endif %}
+      </select></label>
+      <button type="button" id="apply-directory">Apply directory view</button>
+      <small>Apply again to use the latest observations. Unknown or disputed observations are excluded from activity filters.</small>
+    </div>
+    {% endif %}
     <div class="user-grid col-labels" aria-hidden="true"><span>User</span><span>Access</span>
       {% if show_connections %}<span>Open connections</span><span>Current speed</span>{% endif %}
       <span>Download</span><span>Upload</span><span>Last fetch</span>
       {% if show_activity %}<span>Last activity</span>{% endif %}</div>
+    <p class="directory-empty" id="directory-empty" hidden>No users match this view.</p>
+    <div id="directory-users">
     {% for user in users %}
       {% set entry = entries.get(user.username) %}
       {% set routes = entry.ts_advertise_routes.split(',') if entry and entry.ts_advertise_routes else [] %}
@@ -170,17 +187,23 @@
         </div>
       </details>
     {% endfor %}
+    </div>
   {% else %}<p class="empty">No managed users yet. Create a user or import a CSV to get started.</p>{% endif %}
 </section>
 <span class="copy-status" role="status"></span>
 <script>
   function openLinkedUser() {
     const record = document.getElementById(location.hash.slice(1));
-    if (record?.matches("details.user")) record.open = true;
+    if (record?.matches("details.user")) {
+      if (record.hidden) { document.getElementById("user-filter").value = "all"; document.getElementById("apply-directory").click(); }
+      record.open = true;
+    }
   }
   window.addEventListener("hashchange", openLinkedUser);
   document.querySelectorAll(".bar").forEach(link => link.addEventListener("click", () => {
-    document.getElementById(link.hash.slice(1)).open = true;
+    const record = document.getElementById(link.hash.slice(1));
+    if (record.hidden) { document.getElementById("user-filter").value = "all"; document.getElementById("apply-directory").click(); }
+    record.open = true;
   }));
   const copyStatus = document.querySelector(".copy-status");
   document.querySelectorAll("[data-import-url]").forEach(button => {
