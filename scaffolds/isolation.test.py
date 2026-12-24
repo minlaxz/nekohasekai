@@ -9,10 +9,12 @@ import json
 import os
 import select
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
@@ -42,7 +44,7 @@ def running(args, port, *, wait_for=b"", **options):
                 time.sleep(0.05)
             else:
                 raise TimeoutError(args[0])
-            yield log
+            yield log, process
         except Exception:
             log.seek(0)
             print(log.read().decode(errors="replace"))
@@ -76,10 +78,10 @@ def check_udp(public_port, private_port, target_port):
         assert not readable, "private UDP destination reached the echo server"
 
 
-def check_api(port, secret):
+def check_api(port, secret, rejected="wrong"):
     with grpc.insecure_channel(f"{HOST}:{port}") as channel:
         version = channel.unary_unary("/daemon.StartedService/GetVersion")
-        for metadata in ((), (("authorization", "Bearer wrong"),)):
+        for metadata in ((), (("authorization", f"Bearer {rejected}"),)):
             try:
                 version(b"", metadata=metadata, timeout=3, wait_for_ready=True)
             except grpc.RpcError as error:
@@ -95,13 +97,50 @@ def check_api(port, secret):
         assert client.getresponse().status == 404
 
 
-def next_status(admin, after=None):
-    for _ in range(50):
+def next_status(admin, after=None, *, state="Live", timeout=5):
+    deadline = time.monotonic() + timeout
+    while True:
         sample = admin.get("/ssm/status").raise_for_status().json()
-        if sample["availability"] == "Live" and sample["observed_at"] != after:
+        if sample["availability"] == state and sample["observed_at"] != after:
             return sample
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"Timed out waiting for {state}, last state {sample['availability']}")
         time.sleep(0.1)
-    raise AssertionError("Timed out waiting for a new live status sample")
+
+
+def stall_and_rotate(admin, server, env):
+    # Freeze only this test's private proxy process group, keeping FastAPI responsive.
+    os.killpg(server.pid, signal.SIGSTOP)
+    try:
+        stale = next_status(admin, state="Stale", timeout=9)
+        assert stale["observed_at"] and stale["memory_bytes"] is None
+        lost = next_status(admin, state="Unavailable", timeout=27)
+        assert lost["observed_at"] == stale["observed_at"]
+        assert lost["open_connections"] is lost["download_bytes_per_second"] is None
+        rotate(env)
+    finally:
+        os.killpg(server.pid, signal.SIGCONT)
+    # The old listener still has the original key. The next handshake uses the new one.
+    rejected = next_status(admin, state="Misconfigured")
+    assert rejected["observed_at"] == lost["observed_at"]
+
+
+def rotate(env):
+    result = subprocess.run(["sh", HERE / "entrypoint.sh", "rotate-api-secret"],
+                            env=env, capture_output=True, check=True)
+    assert not result.stdout and not result.stderr
+
+
+def check_unsupported_peer(admin, port):
+    # A gRPC peer without StartedService in place of the disabled native listener.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        peer = grpc.server(pool)
+        assert peer.add_insecure_port(f"{HOST}:{port}") == port
+        peer.start()
+        try:
+            next_status(admin, state="Incompatible", timeout=10)
+        finally:
+            peer.stop(0).wait()
 
 
 def check_status(port, transfer, target):
@@ -242,7 +281,7 @@ def exercise(tmp, legacy, handshake_port):
     env = dict(os.environ, TMPDIR=str(tmp), SING_BOX_ROOT=str(root), SING_BOX_DEFAULTS=str(defaults),
                PUBLIC_IP=HOST, SHADOWSOCKS_PORT=str(ss), SHADOWTLS_PORT=str(tls),
                SHADOWSOCKS_PASSWORD="AAAAAAAAAAAAAAAAAAAAAA==", SHADOWTLS_SNI=HOST,
-               SHADOWTLS_PASSWORD="test", SING_BOX_API_PORT=str(native))
+               SHADOWTLS_PASSWORD="test")
     users = f"http://{HOST}:{ssm}/server/v1/users"
     curl = ["curl", "-fsS", "--max-time", "5", "--noproxy", "*"]
     cache = root / "cache/ssm-cache.json"
@@ -260,7 +299,9 @@ def exercise(tmp, legacy, handshake_port):
             ("malformed", True, b"missing or invalid credential"),
             ("missing", True, b"missing or invalid credential"),
         ])
-    with profile_server(tmp, root, ssm, fastapi, native) as api_log:
+    old_secret = None
+    with (profile_server(tmp, root, ssm, fastapi, native) as (api_log, _),
+          httpx.Client(base_url=f"http://{HOST}:{fastapi}", auth=("admin", "test"), trust_env=False) as admin):
         for boot, (scenario, enabled, warning) in enumerate(scenarios):
             if scenario == "enabled" and legacy:
                 make_legacy(root / "server")
@@ -278,19 +319,29 @@ def exercise(tmp, legacy, handshake_port):
             env["SING_BOX_API_ENABLED"] = "true" if enabled else "false"
             live = enabled and not warning
             with ExitStack() as stack:
+                env["SING_BOX_API_PORT"] = str(native)
                 if scenario == "collision":
+                    # The previous peer may still have connections in TIME_WAIT.
                     blocker = stack.enter_context(socket.socket())
-                    blocker.bind((HOST, native))
+                    blocker.bind((HOST, 0))
+                    env["SING_BOX_API_PORT"] = str(blocker.getsockname()[1])
                 # On a real bind failure 1.14.2 briefly opens SSM before reporting the failure.
-                log = stack.enter_context(running(["sh", HERE / "entrypoint.sh"], ssm, wait_for=warning, env=env))
+                log, server_process = stack.enter_context(running(
+                    ["sh", HERE / "entrypoint.sh"], ssm, wait_for=warning, env=env, start_new_session=True))
                 if scenario == "enabled":
                     secret = secret_file.read_text()
                 if live:
                     assert secret_file.read_text() == secret
-                    check_api(native, secret)
+                    check_api(native, secret, old_secret or "wrong")
+                    if scenario == "repeat":
+                        restored = next_status(admin, timeout=65)
+                        assert restored["upload_bytes_per_second"] is restored["download_bytes_per_second"] is None
+                        assert 0 <= restored["uptime_seconds"] < 65
                 else:
                     with socket.socket() as sock:
-                        assert sock.connect_ex((HOST, native)) != 0
+                        assert sock.connect_ex((HOST, int(env["SING_BOX_API_PORT"]))) != 0
+                if scenario == "disabled":
+                    check_unsupported_peer(admin, native)
                 if scenario == "missing":
                     assert not secret_file.exists()
                 if scenario == "malformed":
@@ -307,10 +358,22 @@ def exercise(tmp, legacy, handshake_port):
                             fastapi_port=fastapi if scenario == "enabled" else None)
                 saved = json.loads(subprocess.check_output([*curl, users + "/alice"]))
                 assert saved["uplinkBytes"] > 0
+                if scenario == "enabled":
+                    old_secret = secret
+                    if legacy:
+                        rotate(env)
+                    else:
+                        stall_and_rotate(admin, server_process, env)
+                    secret = secret_file.read_text()
+                    assert secret != old_secret
+                    check_api(native, old_secret, secret)
                 logs = log_contents(log)
-                if secret:
-                    assert secret.encode() not in profile + logs + log_contents(api_log)
+                for key in (secret, old_secret):
+                    if key:
+                        assert key.encode() not in profile + logs + log_contents(api_log) + admin.get("/ssm/status").content
                 assert (b"warning: native API disabled" in logs) == bool(warning)
+            if scenario == "repeat" or (legacy and scenario == "enabled"):
+                next_status(admin, state="Unavailable")
 
     if legacy:
         # A mandatory listener failing to start must still fail the container.

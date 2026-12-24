@@ -46,7 +46,20 @@ On first setup or upgrade, even with monitoring disabled, Init generates 32 rand
 
 Check `docker compose logs sing-box | grep entrypoint` for warnings. Init suppresses existing native API entries in the temporary copy, including during opt-out. Remove conflicting entries or the reserved service tag `native-api` from the persistent configuration before enabling. Choose a port distinct from both the saved listeners and the current published ShadowTLS port. Custom inbounds, endpoints, outbounds or destination rewrites can prevent Init from verifying isolation. It leaves the native service off in that case. If only the native listener fails to bind, Init retries the protected proxy without it. Other startup failures remain fatal.
 
-Run `SING_BOX=/path/to/sing-box uv run scaffolds/isolation.test.py` from the repository root with the pinned binary. The test uses disposable volumes and local listeners. It checks native authentication, live status during a packet flow, upload and download rates during separate 1 MiB transfers, SSM users and counters, FastAPI profile delivery, ShadowTLS traffic and recovery after a collision or credential loss.
+### Rotate the native credential
+
+Use the server image with the `rotate-api-secret` command. Schedule a brief interruption to proxy connections and ssm-api while sing-box restarts. Keep the dashboard open with updates running. From the Compose directory run
+
+```sh
+docker compose exec -T sing-box /entrypoint.sh rotate-api-secret &&
+  docker compose restart sing-box
+```
+
+The command creates a private file in the same volume and atomically renames it over the old credential. It prints neither key. This also repairs a missing or invalid file on an initialized volume. The running listener still accepts the old key until restart. If the restart fails, retry the restart immediately and check the container logs. After restart only the new key works. User credentials, SSM counters and Usage baselines stay in place.
+
+FastAPI stays running. The next connection reads the replacement file and refreshes the service start time. Look for **Live** with an advancing time and a new uptime. Rates need two samples. A reconnect between rotation and restart can briefly show **Misconfigured**. Allow up to a minute for another attempt. If it persists, check Init warnings and [status diagnostics](api.md#live-sing-box-status). Never paste a key into a probe or log.
+
+To verify the procedure offline, run `SING_BOX=/path/to/sing-box uv run scaffolds/isolation.test.py` from the repository root with the pinned Linux binary. The test uses disposable volumes and local listeners. It pauses the proxy to check stale and unavailable readings, verifies rejection of the old credential after restart and waits for the same FastAPI process to recover. It also checks authentication, an unsupported gRPC peer, packet flows, separate 1 MiB transfers, SSM users and counters, profile delivery, ShadowTLS traffic and fallback after a collision or credential loss.
 
 ## CSV compatibility and backups
 

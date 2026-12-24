@@ -239,7 +239,19 @@ Upload and download are bytes per second from the client's perspective. The work
 
 The overview polls every two seconds while visible. **Pause updates** freezes the display. Resuming fetches the latest observation immediately. Each tab keeps only the last 60 seconds of samples, leaves gaps for missed observations and starts empty on reload.
 
-The first read starts a shared two-second subscription when [monitoring is enabled](upgrade.md#private-native-api). Poll again if the response says `Connecting`. The worker stops the subscription 30 seconds after the last read. Disabled, incompatible or unavailable monitoring leaves Cumulative sessions from ssm-api, Usage and access decisions unchanged.
+The first read starts one shared two-second subscription when [monitoring is enabled](upgrade.md#private-native-api). The worker stops monitoring 30 seconds after the last read. The browser can keep polling through failures. Only `Live` responses include measurements. Other states keep the last successful `observed_at` and clear all measurements to `null`.
+
+| `availability` | Meaning |
+| --- | --- |
+| `Disabled` | The operator left monitoring off. |
+| `Connecting` | The worker is waiting for its first sample. |
+| `Live` | A recent sample is available. |
+| `Stale` | Six seconds have passed without an expected frame. |
+| `Unavailable` | The stream ended, the service could not be reached or no frame arrived for 30 seconds. |
+| `Incompatible` | The peer reports an unsupported API version or lacks a required RPC. |
+| `Misconfigured` | Check the native service settings, credential file, ownership and permissions. The listener may have rejected the credential. |
+
+Known failures appear immediately. The worker retries transient failures with jittered exponential delays from about one second to 30 seconds. Configuration and compatibility errors retry every 48–60 seconds. Each attempt rereads the credential, checks API version 4 and calls `GetStartedAt` and `SubscribeStatus` before publishing live data. FastAPI logs the numeric core and API versions when they change. A native outage leaves Cumulative sessions from ssm-api, Usage and access decisions unchanged.
 
 ### Traffic stats
 

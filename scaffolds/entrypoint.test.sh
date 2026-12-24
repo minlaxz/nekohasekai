@@ -129,6 +129,19 @@ jq -e --rawfile key "$secret" '.services[1].secret == $key' "$root/ran.json" >/d
 if grep -rFq -f "$secret" "$root/client" "$root/server"; then echo "secret leaked" >&2; exit 1; fi
 [ -f "$root/server/.configured" ]
 
+# Rotation publishes a new inode without running Init or changing the active configuration.
+cp -R "$root/cache" "$tmp/before-rotation"
+old_inode=$(stat -c %i "$secret")
+SING_BOX_ROOT="$root" sh "$here/entrypoint.sh" rotate-api-secret >"$tmp/rotation" 2>&1
+[ ! -s "$tmp/rotation" ]
+[ "$(stat -c %i "$secret")" != "$old_inode" ]
+[ "$(stat -c %a:%h:%s "$secret")" = 600:1:64 ]
+if cmp -s "$secret" "$tmp/first-secret"; then echo "rotation reused key" >&2; exit 1; fi
+diff -r "$tmp/before-rotation" "$root/cache"
+jq -e --rawfile key "$tmp/first-secret" '.services[1].secret == $key' "$root/ran.json" >/dev/null
+SING_BOX_API_ENABLED=true run "$root" 9999
+jq -e --rawfile key "$secret" '.services[1].secret == $key' "$root/ran.json" >/dev/null
+
 # The deployed transport can differ from what Compose publishes today.
 off="$tmp/conflict"
 SING_BOX_API_ENABLED=true run "$off" 1111
@@ -179,7 +192,7 @@ if [ -n "$real" ]; then
     echo '{"log":{"level":"broken"}}' > "$root/server/log.json"
     if run "$root" 9999 2>"$tmp/err"; then echo "accepted broken Server config" >&2; exit 1; fi
     grep -q 'broken' "$tmp/err"
-    [ "$(wc -l < "$root/cache/ssm-boots")" -eq 6 ]
+    [ "$(wc -l < "$root/cache/ssm-boots")" -eq 7 ]
 fi
 
 # ---- SS-2022 upgrade for an older ShadowTLS-only volume (#24) ----

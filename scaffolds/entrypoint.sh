@@ -8,6 +8,24 @@ CLIENT_OUT="$ROOT/client/outbounds.json"
 
 die() { echo "entrypoint: $*" >&2; exit 1; }
 
+secret=sing-box-api.secret
+marker=.sing-box-api-initialized
+replace_secret() (
+    umask 077
+    key=$(mktemp "$secret.XXXXXX") || exit 1
+    trap 'rm -f "$key"' EXIT
+    od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n' > "$key" || exit 1
+    [ "$(wc -c < "$key")" -eq 64 ] && mv -fT "$key" "$secret"
+)
+
+# Operator command only. The running listener reads its key at the next boot.
+if [ "${1:-}" = rotate-api-secret ]; then
+    cd "$ROOT"
+    [ -f "$marker" ] || die "native API credential not initialized"
+    replace_secret || die "native API credential rotation failed"
+    exit 0
+fi
+
 # Deploy values. Compose refuses to start without them; checked here too for runs outside compose.
 for v in SHADOWSOCKS_PORT SHADOWSOCKS_PASSWORD SHADOWTLS_PORT SHADOWTLS_SNI SHADOWTLS_PASSWORD; do
     eval "[ -n \"\${$v:-}\" ]" || die "$v is required"
@@ -159,16 +177,11 @@ api_conflict() {
 }
 
 # The marker survives credential loss. Never replace an established key on boot.
-secret=sing-box-api.secret
-marker=.sing-box-api-initialized
 initialize_secret() (
     umask 077
     if [ ! -e "$marker" ]; then
         if [ ! -e "$secret" ] && [ ! -L "$secret" ]; then
-            key=$(mktemp "$secret.XXXXXX") || exit 1
-            trap 'rm -f "$key"' EXIT
-            od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n' > "$key" || exit 1
-            [ "$(wc -c < "$key")" -eq 64 ] && mv "$key" "$secret" || exit 1
+            replace_secret || exit 1
         fi
         touch "$marker" || exit 1
     fi

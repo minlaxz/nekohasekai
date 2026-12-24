@@ -1,8 +1,10 @@
 """Live instance status through the admin HTTP surface."""
 
+import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from pathlib import Path
 from queue import Queue
 from threading import Event
 
@@ -10,7 +12,7 @@ import grpc
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth
+from app import auth, main
 from app.main import app
 from app.native import started_service_pb2 as pb
 from app.native import started_service_pb2_grpc as rpc
@@ -66,20 +68,29 @@ class NativeService(rpc.StartedServiceServicer):
     def __init__(self):
         self.started = int(time.time() * 1000) - 75_000
         self.version = 4
+        self.core = "1.14.2"
+        self.supports_status = True
         self.error = None
+        self.secret = "a" * 64
+        self.attempts = Queue()
         self.frames = Queue()
         self.subscriptions = 0
         self.closed = Event()
 
     def GetVersion(self, request, context):
+        self.attempts.put(time.monotonic())
+        if dict(context.invocation_metadata()).get("authorization") != f"Bearer {self.secret}":
+            context.abort(grpc.StatusCode.UNAUTHENTICATED, "invalid authorization")
         if self.error:
             context.abort(grpc.StatusCode.UNAVAILABLE, self.error)
-        return pb.Version(apiVersion=self.version, version="1.14.2")
+        return pb.Version(apiVersion=self.version, version=self.core)
 
     def GetStartedAt(self, request, context):
         return pb.StartedAt(startedAt=self.started)
 
     def SubscribeStatus(self, request, context):
+        if not self.supports_status:
+            context.abort(grpc.StatusCode.UNIMPLEMENTED, "unknown method")
         self.subscriptions += 1
         context.add_callback(self.closed.set)
         while context.is_active():
@@ -243,3 +254,108 @@ def test_new_subscription_after_restart_starts_without_rates(native, traffic, mo
     native.started += 60_000
     assert traffic(400, 500) == (None, None)
     assert traffic(420, 600) == (10, 50)
+
+
+@pytest.mark.parametrize("problem", ["missing", "malformed", "permissions", "rejected", "port"])
+def test_invalid_configuration_is_distinct_from_an_outage(native, browser, tmp_path, monkeypatch, caplog, problem):
+    secret = tmp_path / "sing-box-api.secret"
+    if problem == "missing":
+        secret.unlink()
+    elif problem == "malformed":
+        secret.write_text("x" * 64)
+    elif problem == "permissions":
+        secret.chmod(0o644)
+    elif problem == "rejected":
+        native.secret = "b" * 64
+    else:
+        monkeypatch.setenv("SING_BOX_API_PORT", "99999")
+    result = wait_for_snapshot(browser, "Misconfigured")
+    assert result["observed_at"] is None
+    assert native.subscriptions == 0
+    assert "a" * 64 not in str(result) + caplog.text
+
+
+def test_api_v4_requires_the_status_rpc_and_records_only_safe_version_info(native, browser, caplog):
+    native.supports_status = False
+    native.core = "1.14.3"
+    with caplog.at_level(logging.INFO):
+        result = wait_for_snapshot(browser, "Incompatible")
+    assert "1.14.3" in caplog.text
+    assert "1.14.3" not in str(result)
+    assert result["open_connections"] is None
+
+
+def test_terminated_stream_reconnects_with_new_credential_and_instance(native, browser, tmp_path):
+    native.frames.put(pb.Status(trafficAvailable=True, uplinkTotal=100, connectionsIn=4))
+    live = wait_for_snapshot(browser, "Live")
+    native.frames.put(None)
+    lost = wait_for_snapshot(browser, "Unavailable")
+    assert lost["observed_at"] == live["observed_at"]
+    assert lost["open_connections"] is None
+    native.secret = "b" * 64
+    (tmp_path / "sing-box-api.secret").write_text(native.secret)
+    native.started = int(time.time() * 1000)
+    native.frames.put(pb.Status(trafficAvailable=True, uplinkTotal=300, connectionsIn=1))
+    restored = wait_for_snapshot(browser, "Live", after=live["observed_at"])
+    assert restored["open_connections"] == 1
+    assert restored["upload_bytes_per_second"] is restored["download_bytes_per_second"] is None
+    assert 0 <= restored["uptime_seconds"] < 4
+    assert native.subscriptions == 2
+
+
+def test_first_frame_can_stall_and_recover_without_an_observation(native, browser, monkeypatch):
+    monkeypatch.setattr("app.status.STALE_SECONDS", 0.1)
+    monkeypatch.setattr("app.status.FRAME_TIMEOUT", 0.5)
+    assert browser.get(STATUS, auth=ADMIN).json()["availability"] == "Connecting"
+    assert wait_for_snapshot(browser, "Stale")["observed_at"] is None
+    assert wait_for_snapshot(browser, "Unavailable")["observed_at"] is None
+    assert native.closed.wait(1)
+    native.frames.put(None)
+    native.frames.put(pb.Status(memory=1234))
+    assert wait_for_snapshot(browser, "Live")["memory_bytes"] == 1234
+
+
+@pytest.mark.parametrize("fault", ["Incompatible", "Misconfigured"])
+def test_repaired_peer_recovers_without_restarting_fastapi(native, browser, monkeypatch, caplog, fault):
+    monkeypatch.setattr("app.status.SLOW_RETRY_SECONDS", 0.3)
+    native.core = "private-peer " + native.secret
+    if fault == "Incompatible":
+        native.version = 5
+    else:
+        native.secret = "c" * 64
+    with caplog.at_level(logging.INFO, logger="app.native"):
+        wait_for_snapshot(browser, fault)
+        native.secret = "a" * 64
+        native.version = 4
+        native.core = "1.14.4"
+        native.frames.put(pb.Status(memory=5678))
+        assert wait_for_snapshot(browser, "Live")["memory_bytes"] == 5678
+    assert "private-peer" not in caplog.text and native.secret not in caplog.text
+    assert native.subscriptions == 1
+
+
+def test_proxy_starting_late_does_not_block_account_operations(native, browser, monkeypatch):
+    native.error = "not ready"
+    wait_for_snapshot(browser, "Unavailable")
+    template = main.load_template(str(Path(__file__).resolve().parents[2] / "scaffolds/client"))
+    monkeypatch.setattr(main, "load_template", lambda: template)
+    created = browser.post("/ssm/create", data={"username": "bob"}, auth=ADMIN).raise_for_status().json()
+    profile = browser.get("/c", params={"j": "bob", "k": created["uPSK"], "dp": "/q"})
+    assert profile.status_code == 200
+    assert native.secret not in profile.text
+    assert browser.post("/ssm/disable", data={"username": "bob"}, auth=ADMIN).status_code == 200
+    native.error = None
+    native.frames.put(pb.Status(memory=5678))
+    assert wait_for_snapshot(browser, "Live")["memory_bytes"] == 5678
+
+
+def test_transient_outage_backs_off_without_repeated_warnings(native, browser, caplog):
+    native.error = "not ready"
+    wait_for_snapshot(browser, "Unavailable")
+    first = native.attempts.get(timeout=1)
+    second = native.attempts.get(timeout=2)
+    third = native.attempts.get(timeout=3)
+    assert 0.8 <= second - first < 1.6
+    assert 1.6 <= third - second < 3
+    assert browser.get(STATUS, auth=ADMIN).json()["availability"] == "Unavailable"
+    assert caplog.text.count("Live sing-box status") == 1

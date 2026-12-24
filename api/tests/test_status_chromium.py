@@ -39,6 +39,7 @@ def dashboard(user_store, fake_ssm, monkeypatch):
             requests++;
             if (window.latency) await new Promise(resolve => setTimeout(resolve, latency));
             if (window.failure) return new Response(null, {status: failure});
+            if (window.outage) return Response.json(outage);
             return Response.json({
               availability: "Live", observed_at: new Date().toISOString(),
               download_bytes_per_second: window.gap ? null : 2048,
@@ -112,3 +113,23 @@ def test_polling_cadence_includes_network_time(dashboard):
     dashboard.evaluate("window.latency = 200")
     dashboard.clock.run_for(6300)
     assert dashboard.evaluate("requests") == 4
+
+
+def test_native_outage_keeps_last_observation_and_recovers_in_place(dashboard):
+    page = dashboard
+    observed = page.locator("#observed-at")
+    last = observed.get_attribute("datetime")
+    assert last
+    for state in ("Stale", "Unavailable", "Misconfigured", "Incompatible"):
+        page.evaluate("sample => window.outage = sample", {"availability": state, "observed_at": last})
+        page.clock.run_for(2000)
+        assert page.locator("#availability").text_content() == state
+        assert observed.get_attribute("datetime") == last
+        assert page.locator("#upload-rate").text_content() == "—"
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.evaluate("window.outage = null")
+    page.clock.run_for(2000)
+    assert page.locator("#availability").text_content() == "Live"
+    assert observed.get_attribute("datetime") != last
+    assert page.locator("#download-rate").text_content() == "2.00 KB/s"
+    assert page.locator("#download-line").get_attribute("d").count("M") == 2
