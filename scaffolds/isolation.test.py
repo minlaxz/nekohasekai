@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import select
 import shutil
 import socket
 import subprocess
@@ -39,12 +40,28 @@ def running(args, port, **options):
             process.wait(timeout=5)
 
 
-def ports(count):
+def ports(count, kind=socket.SOCK_STREAM):
     with ExitStack() as stack:
-        sockets = [stack.enter_context(socket.socket()) for _ in range(count)]
+        sockets = [stack.enter_context(socket.socket(type=kind)) for _ in range(count)]
         for sock in sockets:
             sock.bind((HOST, 0))
         return [sock.getsockname()[1] for sock in sockets]
+
+
+def check_udp(public_port, private_port, target_port):
+    # The operator route maps allowed datagrams to a local echo socket.
+    with socket.socket(type=socket.SOCK_DGRAM) as echo, socket.socket(type=socket.SOCK_DGRAM) as client:
+        echo.bind((HOST, target_port))
+        echo.settimeout(3)
+        client.settimeout(3)
+        client.sendto(b"public", (HOST, public_port))
+        data, addr = echo.recvfrom(32)
+        assert data == b"public"
+        echo.sendto(b"reply", addr)
+        assert client.recv(32) == b"reply"
+        client.sendto(b"private", (HOST, private_port))
+        readable, _, _ = select.select([echo], [], [], 0.5)
+        assert not readable, "private UDP destination reached the echo server"
 
 
 def check_proxy(root, socks, ssm):
@@ -56,13 +73,20 @@ def check_proxy(root, socks, ssm):
     ss_out, tls_out = json.loads((root / "client/outbounds.json").read_text())["outbounds"][:2]
     ss_out["password"] += ":" + USER["uPSK"]
     tls_out["tls"]["insecure"] = True
+    public_port, private_port = ports(2, socket.SOCK_DGRAM)
+    udp = {"type": "direct", "network": "udp", "listen": HOST, "override_port": ssm}
     client = root / "probe.json"
     client.write_text(json.dumps({
         "log": {"level": "warn"},
-        "inbounds": [{"type": "socks", "listen": HOST, "listen_port": socks}],
+        "inbounds": [
+            {"type": "socks", "listen": HOST, "listen_port": socks},
+            dict(udp, listen_port=public_port, override_address="1.1.1.1"),
+            dict(udp, listen_port=private_port, override_address="10.1.2.3"),
+        ],
         "outbounds": [ss_out, tls_out],
     }))
     with running(["sing-box", "run", "-c", client], socks):
+        check_udp(public_port, private_port, ssm)
         for host in ("1.1.1.1", "public.test"):
             assert json.loads(request(host).stdout)["apiVersion"] == "v1"
         for host in (HOST, "0.0.0.0", "172.18.0.2", "10.1.2.3", "192.168.1.2",
@@ -81,19 +105,22 @@ def edit(path):
 
 
 def make_legacy(server):
-    # No private-address rule, old logging default and an operator-chosen inbound tag.
+    # No private-address rule, old logging default and sing-box's implicit tag
+    # for an untagged Shadowsocks inbound in the second position.
     (server / "route.json").write_text('{"route":{"final":"direct-out"}}')
     (server / "log.json").write_text('{"log":{"level":"debug"}}')
     with edit(server / "inbounds.json") as config:
         ss, tls = config["inbounds"]
-        ss["tag"] = tls["detour"] = "renamed"
+        del ss["tag"]
+        tls["detour"] = "1"
+        config["inbounds"] = [tls, ss]
     with edit(server / "services.json") as config:
-        config["services"][0]["servers"]["/"] = "renamed"
+        config["services"][0]["servers"]["/"] = "1"
     with edit(server / "00-operator.json") as config:
-        config["route"]["rules"][0]["inbound"] = "renamed"
+        config["route"]["rules"][0]["inbound"] = "1"
 
 
-def exercise(tmp, legacy, handshake):
+def exercise(tmp, legacy, handshake_port):
     ss, tls, ssm, clash, socks = ports(5)
     defaults = tmp / "defaults"
     root = tmp / "volume"
@@ -104,7 +131,7 @@ def exercise(tmp, legacy, handshake):
 
     # Only loopback listeners. A local TLS handshake and static DNS keep the test offline.
     with edit(server / "inbounds.json") as config:
-        config["inbounds"][1].update(listen=HOST, handshake={"server_port": handshake})
+        config["inbounds"][1].update(listen=HOST, handshake={"server_port": handshake_port})
     with edit(server / "services.json") as config:
         config["services"][0].update(listen=HOST, listen_port=ssm)
     with edit(server / "experimental.json") as config:
@@ -160,11 +187,11 @@ if __name__ == "__main__":
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj",
                         "/CN=localhost", "-keyout", base / "key", "-out", base / "cert"],
                        check=True, stderr=subprocess.DEVNULL)
-        (handshake,) = ports(1)
-        with running(["openssl", "s_server", "-accept", f"{HOST}:{handshake}", "-quiet",
-                      "-key", base / "key", "-cert", base / "cert", "-www"], handshake):
+        (handshake_port,) = ports(1)
+        with running(["openssl", "s_server", "-accept", f"{HOST}:{handshake_port}", "-quiet",
+                      "-key", base / "key", "-cert", base / "cert", "-www"], handshake_port):
             for legacy in (False, True):
                 tmp = base / ("legacy" if legacy else "fresh")
                 tmp.mkdir()
-                exercise(tmp, legacy, handshake)
+                exercise(tmp, legacy, handshake_port)
                 print(f"isolation.test: {tmp.name} ok")

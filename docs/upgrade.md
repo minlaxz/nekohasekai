@@ -1,18 +1,20 @@
 # Upgrade
 
+For ShadowTLS installations, keep the existing volume. Run `git pull` first to pick up Compose changes, including support for the optional server logging setting. For image-only updates, run
+
 ```sh
 docker compose pull && docker compose up -d
 ```
 
-For deployments already using only ShadowTLS, that is the whole upgrade path. The image carries the configs: every start copies the client template (`route.json`, `dns.json`, `inbounds.json`, ...) from the image into the volume, so rule and DNS changes land without touching it. `client/outbounds.json`, `server/`, and `cache/` persist; outbounds the image adds (new tags) are appended to `outbounds.json` on start, existing entries stay as they are.
-
-`git pull` on the server is only needed when `docker-compose.yaml` changes or `.env` gains a new variable.
+On every start, Init refreshes the client template from the image. It keeps `client/outbounds.json`, `server/` and `cache/` in the volume. New outbound tags are appended to `outbounds.json` without replacing existing entries.
 
 ## Server configuration and logging
 
-Pull the updated Compose file to mount `/tmp` in memory and pass through `SING_BOX_LOG_LEVEL`. Keep the existing ShadowTLS volume. On each start, Init checks the deployed `/sing-box/server` directory, merges its JSON files with sing-box and checks the protected copy before running it. Fix configuration errors in the persistent directory. The temporary copy contains credentials and disappears when the container stops. The working directory stays `/sing-box` so the SSM cache, boot checkpoints and relative file paths still work.
+On each start, Init checks the deployed `/sing-box/server` directory, merges its JSON files with sing-box and checks the protected copy before running it. Fix configuration errors in the persistent directory. The temporary copy contains credentials. It lives in a private directory on Docker's in-memory `/dev/shm` mount and disappears when the container stops. The working directory stays `/sing-box` so the SSM cache, boot checkpoints and relative file paths still work.
 
-The running proxy resolves names and rejects private, loopback and link-local destinations before operator routes on each tagged Shadowsocks inbound. This includes Docker service names with private addresses and names with a mix of public and private answers. UDP flows stay connected to the checked destination. Keep the inbound tags and avoid operator rules that redirect allowed traffic to internal services.
+The running proxy resolves names and rejects private, loopback and link-local destinations before operator routes on each Shadowsocks inbound. This includes Docker service names with private addresses and names with a mix of public and private answers. UDP flows stay connected to the checked destination. Avoid operator rules that redirect allowed traffic to internal services.
+
+Existing SS-2022 installations retain SSM-only users and counters, including volumes without the private-address rule. If you still use the older Shadowsocks cipher, review the [one-time SS-2022 migration](adr/0002-ss2022-derive-keys-from-psk.md) before upgrading. It resets the incompatible cache, so counters restart and users held only in SSM need to be imported into the API first.
 
 Server logging defaults to `warn`, including on older volumes that still specify `debug`. To troubleshoot, set `SING_BOX_LOG_LEVEL=debug` in `.env` and run
 

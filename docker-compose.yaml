@@ -52,9 +52,7 @@ services:
       - SHADOWTLS_SNI=${SHADOWTLS_SNI?}
       - SHADOWTLS_PASSWORD=${SHADOWTLS_PASSWORD?}
       - PUBLIC_IP=${PUBLIC_IP:-}
-      - SING_BOX_LOG_LEVEL=${SING_BOX_LOG_LEVEL:-warn}
-    tmpfs:
-      - /tmp
+      - SING_BOX_LOG_LEVEL
     volumes:
       - sing-box-configs:/sing-box
     # Loggings and others

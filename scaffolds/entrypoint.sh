@@ -104,7 +104,9 @@ echo "entrypoint: public ip $ip"
 # own merge order for operator fragments and validate before overriding anything.
 cd "$ROOT"
 sing-box check -C server
-runtime=$(mktemp -d)
+# Docker mounts /dev/shm as tmpfs even with an older Compose file. The shell
+# cleans up on setup failure. After exec, the mount lasts until container stop.
+runtime=$(mktemp -d "${TMPDIR:-/dev/shm}/sing-box.XXXXXX")
 trap 'rm -rf "$runtime"' EXIT
 sing-box merge -C server "$runtime/server.json"
 # Resolve before testing IPs, ahead of any operator route. Pin UDP flows to
@@ -112,11 +114,12 @@ sing-box merge -C server "$runtime/server.json"
 jqi "$runtime/server.json" --arg level "${SING_BOX_LOG_LEVEL:-warn}" '
     .log.level = $level
     | [
-        .inbounds[] | select(.type == "shadowsocks")
-        | if (.tag // "") == "" then error("Shadowsocks isolation requires an inbound tag") else . end
-        | {inbound: .tag, action: "resolve"},
-          {inbound: .tag, ip_is_private: true, action: "reject"},
-          {inbound: .tag, network: "udp", action: "route-options", udp_connect: true}
+        .inbounds | to_entries[] | select(.value.type == "shadowsocks")
+        # sing-box uses the index in the merged inbound list for an empty tag.
+        | (if (.value.tag // "") == "" then (.key | tostring) else .value.tag end) as $tag
+        | {inbound: $tag, action: "resolve"},
+          {inbound: $tag, ip_is_private: true, action: "reject"},
+          {inbound: $tag, network: "udp", action: "route-options", udp_connect: true}
       ] as $guards
     | if $guards == [] then error("missing Shadowsocks inbound") else . end
     | .route.rules = $guards + ((.route.rules // []) - $guards)'
