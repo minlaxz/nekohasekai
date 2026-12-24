@@ -3,6 +3,7 @@
 # ///
 """Offline ShadowTLS and native API smoke test. Requires sing-box, jq, curl and openssl."""
 
+import base64
 import hashlib
 import http.client
 import json
@@ -123,6 +124,8 @@ def stall_and_rotate(admin, server, env):
         users = lost["user_connections"]
         assert users["availability"] in ("Stale", "Unavailable", "Connecting")
         assert users["counts"] == users["rates"] == {}
+        previous = stale["user_connections"]["last_activity"]
+        assert all(at <= previous.get(ref, "") for ref, at in users["last_activity"].items())
         rotate(env)
     finally:
         os.killpg(server.pid, signal.SIGCONT)
@@ -193,6 +196,30 @@ def probe_config(profile, socks, transfer, target):
     }
 
 
+def open_directory(stack, admin):
+    if os.getenv("PHASE2_BROWSER") != "1":
+        return None
+    from playwright.sync_api import sync_playwright
+
+    playwright = stack.enter_context(sync_playwright())
+    browser = playwright.chromium.launch(executable_path=shutil.which("chromium"))
+    stack.callback(browser.close)
+    authorization = base64.b64encode(b"admin:test").decode()
+    page = browser.new_page(extra_http_headers={"Authorization": f"Basic {authorization}"})
+    response = page.goto(str(admin.base_url.join("/ssm/server/v1/users")))
+    assert response is not None and response.ok
+    return page
+
+
+def check_directory_view(page, filter_name, names, sort="default"):
+    from playwright.sync_api import expect
+
+    page.get_by_label("Filter users").select_option(filter_name)
+    page.get_by_label("Sort users").select_option(sort)
+    page.get_by_role("button", name="Apply directory view").click()
+    expect(page.locator("details.user:visible .identity b")).to_have_text(names)
+
+
 def check_user_connections(root, admin, transfer, target, ssm):
     # Alice is SSM-only and already has a UDP flow. Bob has a stored record.
     users = f"http://{HOST}:{ssm}/server/v1/users"
@@ -235,6 +262,10 @@ def check_user_connections(root, admin, transfer, target, ssm):
             alice, alice_peer = connect(transfer)
             bob, bob_peer = connect(port)
             expect(2, 1, lambda sample: all(sample["rates"].values()))
+            page = open_directory(stack, admin)
+            if page is not None:
+                page.wait_for_function("[...document.querySelectorAll('[data-connections-for]')].every(e => +e.textContent > 0)")
+                check_directory_view(page, "open", ["alice", "bob"])
             payload = b"t" * (1 << 16)
             alice.sendall(payload)
             bob_peer.sendall(payload)
@@ -276,6 +307,10 @@ def check_user_connections(root, admin, transfer, target, ssm):
             alice_peer.close()
             surviving = expect(1, 1, lambda sample: sample["traffic_after_revocation"] == [refs["bob"]])
             assert surviving["last_activity"][refs["bob"]] > active["last_activity"][refs["bob"]]
+            if page is not None:
+                page.locator(f'[data-revocation-for="{refs["bob"]}"]').wait_for()
+                check_directory_view(page, "revoked", ["bob"])
+                check_directory_view(page, "all", ["bob", "alice"], sort="activity")
 
             admin.post("/ssm/renew", data={"username": "bob", "months": 1}).raise_for_status()
             admin.post("/ssm/enable", data={"username": "bob"}).raise_for_status()
@@ -294,6 +329,12 @@ def check_user_connections(root, admin, transfer, target, ssm):
                 live.post(users, json={"username": "bob", "uPSK": "b" * 24}).raise_for_status()
                 disputed = expect(1, None)
                 assert disputed["rates"][refs["bob"]] is None and refs["bob"] not in disputed["last_activity"]
+                if page is not None:
+                    assert page.reload().ok
+                    row = page.locator("details.user").filter(has=page.locator(".identity b", has_text="bob"))
+                    row.get_by_text("Identity mismatch").wait_for()
+                    assert row.locator("[data-upload-rate]").text_content() == "—"
+                    assert row.locator("[data-download-rate]").text_content() == "—"
                 live.delete(users + "/bob").raise_for_status()
 
             old_ref = refs["bob"]
@@ -537,7 +578,7 @@ def exercise(tmp, legacy, handshake_port):
                 for key in (secret, old_secret):
                     if key:
                         assert key.encode() not in profile + logs + log_contents(api_log) + snapshot + csv + stored
-                assert b"1.1.1.1" not in snapshot + csv + stored
+                assert b"1.1.1.1" not in snapshot + csv + stored + log_contents(api_log)
                 assert (b"warning: native API disabled" in logs) == bool(warning)
                 if scenario == scenarios[-1][0]:
                     # A reload must record the flushed checkpoint before the new server accepts requests.

@@ -43,8 +43,9 @@ def database_state(path):
         fields = [row[1] for row in db.execute("PRAGMA table_info(users)")]
         assert [field for field in fields if "activity" in field] in ([], ["last_activity"])
         saved_fields = [field for field in fields if field not in ("last_activity", "identity_ref")]
-        user = db.execute(f"SELECT {', '.join(saved_fields)} FROM users WHERE name='user0'").fetchone()
-        return user, db.execute("SELECT * FROM usage_baselines ORDER BY name").fetchall()
+        user = db.execute("SELECT * FROM users WHERE name='user0'").fetchone()
+        return ({field: value for field, value in zip(fields, user) if field in saved_fields},
+                db.execute("SELECT * FROM usage_baselines ORDER BY name").fetchall())
 
 
 async def wait_until(read, predicate, label, timeout=20):
@@ -121,14 +122,14 @@ async def upgrade(root, gateway, order):
 
     with ExitStack() as stack:
         slots = [stack.enter_context(ExitStack()) for _ in PHASE1]
-        images = list(PHASE1)
-        peers = [slots[i].enter_context(container(image, root, gateway, i == SERVER))[0]
-                 for i, image in enumerate(images)]
+        peers = [slots[i].enter_context(container(image, root, gateway, i == SERVER, check_runtime=i == SERVER))[0]
+                 for i, image in enumerate(PHASE1)]
 
         def replace(index, image):
             slots[index].close()
-            peers[index], _ = slots[index].enter_context(container(image, root, gateway, index == SERVER, activity=True))
-            images[index] = image
+            peers[index], _ = slots[index].enter_context(container(
+                image, root, gateway, index == SERVER, activity=True, check_runtime=index == SERVER,
+            ))
 
         def admin_client():
             return httpx.AsyncClient(base_url=f"http://{peers[API]}:8000", auth=ADMIN, trust_env=False)
@@ -140,7 +141,19 @@ async def upgrade(root, gateway, order):
             replace(index, NEW[index])
             async with admin_client() as admin:
                 await verify_users(admin, peers[SERVER])
+                if index == API and order[0] == API:
+                    mixed = await wait_until(
+                        lambda: status(admin),
+                        lambda snapshot: (snapshot["availability"] == "Live"
+                                          and snapshot["user_connections"]["availability"] == "Misconfigured"),
+                        "instance status with the Phase 1 proxy",
+                    )
+                    assert mixed["user_connections"]["counts"] == mixed["user_connections"]["rates"] == {}
             assert database_state(db) == original
+
+        async with admin_client() as admin:
+            await wait_until(lambda: status(admin), lambda snapshot: counted(snapshot, 0),
+                             "per-user activity after both upgrades", timeout=75)
 
         if order[0] == SERVER:
             # Restart only FastAPI for a clean background baseline with no dashboard polls.
@@ -168,7 +181,7 @@ async def upgrade(root, gateway, order):
     shutil.rmtree(root / "data")
     (root / "data").mkdir()
     shutil.copy2(backup / "users.db", db)
-    with (container(PHASE1[SERVER], root, gateway, True) as (server, _),
+    with (container(PHASE1[SERVER], root, gateway, True, check_runtime=True) as (server, _),
           container(PHASE1[API], root, gateway, False) as (api, _)):
         async with httpx.AsyncClient(base_url=f"http://{api}:8000", auth=ADMIN, trust_env=False) as admin:
             await verify_users(admin, server)
@@ -192,16 +205,18 @@ def counted(snapshot, total):
 async def overload(admin, groups, flows, online, tabs, server):
     _, writer = await connect(0, online)
     try:
-        def shed(snapshot):
+        def no_user_detail(snapshot):
             users = snapshot["user_connections"]
             return (snapshot["availability"] == "Live" and snapshot["open_connections"] == len(flows) + 1
-                    and users["availability"] == "Unavailable" and not users["complete"]
+                    and users["availability"] in ("Unavailable", "Connecting") and not users["complete"]
                     and users["counts"] == users["rates"] == {})
 
-        await wait_until(lambda: status(admin), shed, "load shedding")
-        await sample("overload", groups, admin, flows, online, tabs, 10)
-        await wait_until(lambda: status(admin), shed, "continued load shedding")
+        await wait_until(lambda: status(admin), no_user_detail, "load shedding")
+        await sample("overload", groups, admin, flows, online, tabs, 10, check=no_user_detail)
         user = {"j": "user1", "k": key(1)}
+        row = (await directory(admin))["user1"]
+        assert row["uplinkBytes"] + row["downlinkBytes"] > 20_000
+        assert row["identity"] == "Matched" and not row["disabled"] and not row["expired"]
         assert (await admin.get("/c", params=user)).status_code == 400
         (await admin.post("/ssm/reset-usage", data={"username": "user1"})).raise_for_status()
         for action, expected in (("disable", 404), ("enable", 200)):
@@ -214,7 +229,8 @@ async def overload(admin, groups, flows, online, tabs, server):
     start = time.monotonic()
     await wait_until(lambda: status(admin), lambda snapshot: counted(snapshot, len(flows)), "overload recovery", timeout=40)
     print(f"complete user snapshot recovered in {time.monotonic() - start:.2f} seconds")
-    await sample("recovery", groups, admin, flows, online, tabs, 18)
+    await sample("recovery", groups, admin, flows, online, tabs, 18,
+                 check=lambda snapshot: counted(snapshot, len(flows)))
 
 
 async def measure(root, gateway, *, enabled, stress):

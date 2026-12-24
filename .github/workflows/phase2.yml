@@ -27,7 +27,14 @@ jobs:
           docker rm "$id"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
           python -m pip install -q -r api/requirements.txt
+      - name: Install Chromium for the running dashboard check
+        if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          python -m pip install -q playwright
+          python -m playwright install --with-deps chromium
       - name: Exercise attribution, revocation and recovery through the pinned proxy
+        env:
+          PHASE2_BROWSER: ${{ matrix.runner == 'ubuntu-24.04' && '1' || '0' }}
         run: python -u scaffolds/isolation.test.py
       - name: Back up, migrate and measure the Phase 1 stack with per-user activity
         run: |
