@@ -6,6 +6,7 @@ import logging
 import os
 import secrets
 from collections import defaultdict, deque
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import batched
@@ -17,6 +18,8 @@ from app.status import STALE_SECONDS
 
 if TYPE_CHECKING:
     from app.connections import ConnectionWindow, LiveConnections
+
+Decision = lifecycle.Revocation | lifecycle.Deletion
 
 MAX_CLOSES = 8
 MAX_PENDING_RETRIES = 200  # At most one sleeping retry per revocation, bounded even under user churn.
@@ -52,7 +55,7 @@ class Result:
 
 @dataclass
 class AutomaticAttempt:
-    decision: lifecycle.Revocation
+    decision: Decision
     started: int | None = None
 
     def retryable(self, boot: int) -> bool:
@@ -69,10 +72,12 @@ def audit(name: str | None, reason: str, result: Result, error: str | None = Non
     )
 
 
-def skipped(decision: lifecycle.Revocation, control_enabled: bool) -> Result | None:
+def skipped(decision: Decision, control_enabled: bool) -> Result | None:
     error: str
     if decision.authentication != "removed":
         result, error = Result("not_attempted"), decision.authentication
+    elif isinstance(decision, lifecycle.Deletion) and not decision.attributable:
+        result, error = Result("stale"), "ambiguous"
     elif not control_enabled:
         result, error = Result("unavailable"), "disabled"
     else:
@@ -159,7 +164,7 @@ class ConnectionControl:
         if eligible:
             self._track(asyncio.create_task(self.terminate(eligible)))
 
-    async def terminate(self, decisions: list[lifecycle.Revocation]) -> list[Result]:
+    async def terminate(self, decisions: Sequence[Decision]) -> list[Result]:
         work = [AutomaticAttempt(d, self.stream.started if self.stream else None) for d in decisions]
         results = await self._automatic(work)
         boot = usage.confirmed_boot()
@@ -215,7 +220,7 @@ class ConnectionControl:
                     while True:
                         self.published.clear()
                         sample = self.feed.view(viewer=False)
-                        if sample.availability != "Connecting":
+                        if sample.availability not in ("Connecting", "Stale"):
                             break
                         await self.published.wait()
                 stream = self.stream
@@ -240,7 +245,7 @@ class ConnectionControl:
         work.started = stream.started
         ref = work.decision.ref
         if self._current(stream):
-            if offer := self.offers[-1].get(ref):
+            if offer := self._observation(ref, work.decision):
                 return await self._attempt(offer, stream, work.decision)
             if self.feed.view(viewer=False).counts.get(ref) is None:
                 return Result("stale"), "ambiguous"
@@ -248,21 +253,33 @@ class ConnectionControl:
             return Result("busy"), "busy"
         return Result("unavailable"), "unavailable"
 
+    def _observation(self, ref: str, decision: Decision | None) -> Confirmation | None:
+        if not isinstance(decision, lifecycle.Deletion):
+            return self.offers[-1].get(ref)
+        # No directory row or browser offer survives deletion. Only an active
+        # decision can attribute these flows, until the first reuse of the name.
+        if self.window is None or decision.cancelled.is_set():
+            return None
+        ids = frozenset(key for key, flow in self.window.flows.items() if flow.name == decision.name)
+        return Confirmation(decision.name, ref, ids, monotonic())
+
     def _current(self, stream: native.ConnectionStream) -> bool:
         sample = self.feed.view(viewer=False)
         return (self.stream is stream and self.window is not None and not self.window.incomplete
                 and self.window.boot == usage.confirmed_boot() and sample.availability == "Live" and sample.complete)
 
     async def _recheck(self, offer: Confirmation, stream: native.ConnectionStream,
-                       decision: lifecycle.Revocation | None) -> None:
+                       decision: Decision | None) -> None:
         revision = await lifecycle.check_disconnect(offer.name, offer.ref, decision)
         await stream.verify_instance()
         lifecycle.confirm_disconnect(offer.name, offer.ref, revision, decision)
-        if not self._current(stream) or offer.ref not in self.offers[-1]:
+        if not self._current(stream):
+            raise lifecycle.StaleIdentity()
+        if not isinstance(decision, lifecycle.Deletion) and offer.ref not in self.offers[-1]:
             raise lifecycle.StaleIdentity()
 
     async def _attempt(self, offer: Confirmation, stream: native.ConnectionStream,
-                       decision: lifecycle.Revocation | None = None) -> tuple[Result, str | None]:
+                       decision: Decision | None = None) -> tuple[Result, str | None]:
         count = len(offer.ids)
         errors: list[str] = []
         started = False
@@ -295,7 +312,7 @@ class ConnectionControl:
                         replies = await asyncio.gather(*(stream.close_connection(key)
                                                          for key in ids[index:index + MAX_CLOSES]))
                         errors.extend(error for error in replies if error)
-                verified = await self._verify(offer, stream)
+                verified = await self._verify(offer, stream, decision)
                 if (verified.remaining == count and len(errors) == count and
                         all(error in {"unavailable", "unimplemented", "unauthenticated", "permission_denied"}
                             for error in errors)):
@@ -314,14 +331,14 @@ class ConnectionControl:
             category = "unavailable"
         return (Result("unverified", count) if started else Result(category)), category
 
-    async def _verify(self, offer: Confirmation, stream: native.ConnectionStream) -> Result:
+    async def _verify(self, offer: Confirmation, stream: native.ConnectionStream, decision: Decision | None) -> Result:
         # A publication includes a fresh instance probe and identity check. A quiet
         # stream is healthy, but a publication already underway cannot verify a close.
         after = monotonic()
         async with asyncio.timeout(5):
             while self._current(stream):
                 if self.began > after:
-                    observed = self.offers[-1].get(offer.ref)
+                    observed = self._observation(offer.ref, decision)
                     if observed is None:
                         break
                     remaining = len(offer.ids & observed.ids)

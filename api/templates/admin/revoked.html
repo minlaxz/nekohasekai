@@ -1,19 +1,30 @@
 {% extends "admin/base.html" %}
-{% block title %}{{ "Expiry" if decision.reason == "expiry" else "Disable user" }}{% endblock %}
+{% block title %}{{ "Delete user" if deleting else "Expiry" if decision.reason == "expiry" else "Disable user" }}{% endblock %}
 {% block content %}
 <header class="page-head"><div>
   <a class="eyebrow" href="/ssm/server/v1/users">Workspace / Overview</a>
+  {% if deleting %}
+  <h1>{{ "Deleted" if report.deleted else "Could not delete" }} {{ deleting }}</h1>
+  {% else %}
   <h1>{{ "Expiry for" if decision.reason == "expiry" else "Disable" }} {{ decision.name }}</h1>
+  {% endif %}
 </div></header>
 <section class="panel form result">
+  {% if deleting %}
+  <p><b>Deletion</b> &middot;
+    {% if not report.deleted %}No User record was deleted.
+    {% elif decision.stored %}The User record and PSK were deleted.
+    {% else %}This SSM-only user had no User record.{% endif %}</p>
+  {% else %}
   <p><b>Stored access</b> &middot;
     {% if decision.disabled and decision.expired %}Disabled and Expired{% elif decision.disabled %}Disabled{% else %}Expired{% endif %}.
     {% if decision.reason == "expiry" %}Expiry was set to <time>{{ decision.expires_at }}</time>.{% endif %}
     The User record and PSK were kept.</p>
+  {% endif %}
   <p><b>Shadowsocks authentication</b> &middot;
-    {% if decision.authentication == "removed" %}Removal verified in SSM.
-    {% elif decision.authentication == "pending" %}Removal pending. Cached profiles can still authenticate.
-    {% elif decision.authentication == "uncertain" %}Could not verify removal. Cached profiles may still work.
+    {% if report.authentication == "removed" %}Removal verified in SSM.
+    {% elif report.authentication == "pending" %}Removal pending. Cached profiles can still authenticate.
+    {% elif report.authentication == "uncertain" %}Could not verify removal. Cached profiles may still work.
     {% else %}Identity mismatch. Verify the live credentials before retrying.{% endif %}
   </p>
   <p><b>Termination</b> &middot;
@@ -32,7 +43,7 @@
   {% if report.superseded %}<p>A later access change superseded this result. Check the directory.</p>{% endif %}
   <p class="muted">Revoking Shadowsocks access leaves Mesh enrollment intact. Revoke devices separately in Headscale.</p>
   <div class="toolbar">
-    {% if report.retry %}
+    {% if not deleting and report.retry %}
       <form method="post" action="/ssm/{{ decision.reason }}">
         <input type="hidden" name="username" value="{{ decision.name }}">
         <input type="hidden" name="identity_ref" value="{{ decision.ref }}">

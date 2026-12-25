@@ -420,6 +420,50 @@ def check_user_connections(root, admin, transfer, target, ssm, api_started):
             restored.close()
             restored_peer.close()
             expect(1, 1)
+            # Deletion must interrupt the original transfer and allow immediate
+            # reuse, while Bob's existing socket continues to carry traffic.
+            def create_client():
+                user = admin.post("/ssm/create", data={"username": "carol"}).raise_for_status().json()
+                params = {"j": "carol", "k": user["uPSK"]}
+                config = admin.get("/c", params=params).raise_for_status().json()
+                socks, proxy = ports(2)
+                path = root / f"carol-{proxy}.json"
+                path.write_text(json.dumps(probe_config(config, socks, proxy, target)))
+                stack.enter_context(running(["sing-box", "run", "-c", path], socks))
+                return proxy
+
+            original_port = create_client()
+            original, original_peer = connect(original_port)
+            original.sendall(payload)
+            assert original_peer.makefile("rb").read(len(payload)) == payload
+            rows = admin.get("/ssm/server/v1/users").raise_for_status().json()["users"]
+            carol = next(row["identity_ref"] for row in rows if row["username"] == "carol")
+            deadline = time.monotonic() + 7
+            while True:
+                sample = admin.get("/ssm/status").raise_for_status().json()["user_connections"]
+                if sample["counts"].get(carol) == 1:
+                    break
+                assert time.monotonic() < deadline
+                time.sleep(0.1)
+            form = {"username": "carol", "identity_ref": carol}
+            deleted = admin.post("/ssm/delete", timeout=16, data=form).raise_for_status().json()
+            assert deleted["deleted"] == "carol" and deleted["authentication"] == "removed"
+            assert deleted["termination"] == {"result": "gone", "targets": 1, "remaining": 0, "new": 0}
+            expect_closed(original)
+            replacement, replacement_peer = connect(create_client())
+            with socket.create_connection((HOST, original_port), 4) as denied:
+                denied.sendall(b"deleted credential")
+                ready, _, _ = select.select([listener, denied], [], [], 4)
+                assert ready == [denied]
+                expect_closed(denied)
+            for sender, receiver in ((replacement, replacement_peer), (bob, bob_peer)):
+                sender.sendall(payload)
+                assert receiver.makefile("rb").read(len(payload)) == payload
+            replacement.close()
+            replacement_peer.close()
+            ambiguous = admin.post("/ssm/delete", data={"username": "carol"}).raise_for_status().json()
+            assert ambiguous["termination"]["result"] == "stale"
+
             # A conflicting live key must suppress even the surviving transfer.
             with httpx.Client(trust_env=False) as live:
                 live.delete(users + "/bob").raise_for_status()

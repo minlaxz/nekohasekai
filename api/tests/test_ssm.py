@@ -143,7 +143,10 @@ def test_create_with_ssm_api_down_is_502(client, monkeypatch):
 def test_delete(client):
     r = client.post("/ssm/delete", data={"username": "alice"}, headers=JSON)
     assert r.status_code == 200
-    assert r.json() == {"deleted": "alice"}
+    assert r.json() == {
+        "deleted": "alice", "authentication": "removed",
+        "termination": {"result": "unavailable", "targets": 0, "remaining": None, "new": None},
+    }
     assert "alice" not in client.ssm.users and _store_names(client) == []
 
 
@@ -795,9 +798,32 @@ def test_disable_html_reports_saved_policy_and_rejects_retry_after_enable(client
     assert not activity_row(client)["disabled"] and "alice" in client.ssm.users
 
 
-@pytest.mark.parametrize("path", ["/ssm/enable", "/ssm/delete"])
-def test_enable_delete_html_redirects_to_stats(client, frozen, path):
-    r = client.post(path, data={"username": "alice"}, headers=HTML, follow_redirects=False)
+def test_delete_html_keeps_the_outcome_after_the_row_disappears(client):
+    reply = client.post("/ssm/delete", data={"username": "alice"}, headers=HTML).raise_for_status()
+    assert reply.headers["cache-control"] == "no-store"
+    assert "Deleted alice" in reply.text and "Removal verified in SSM" in reply.text
+    assert "Connection control unavailable" in reply.text and "Retry enforcement" not in reply.text
+    assert "alice" not in _store_names(client)
+
+
+@pytest.mark.parametrize("outcome", ["error", "still_present"])
+def test_delete_requires_verified_removal_and_sanitizes_failure(client, monkeypatch, caplog, outcome):
+    async def unsuccessful(name):
+        if outcome == "error":
+            raise ssm_api.SsmUnavailable("private-ssm-error")
+
+    monkeypatch.setattr(client.ssm, "remove_user", unsuccessful)
+    reply = client.post("/ssm/delete", data={"username": "alice"}, headers=JSON)
+    assert reply.status_code == 502 and reply.headers["cache-control"] == "no-store"
+    assert reply.json()["deleted"] is None
+    assert reply.json()["authentication"] == ("pending" if outcome == "still_present" else "uncertain")
+    assert reply.json()["termination"]["result"] == "not_attempted"
+    assert "private-ssm-error" not in reply.text + caplog.text
+    assert "alice" in _store_names(client) and "alice" in client.ssm.users
+
+
+def test_enable_html_redirects_to_stats(client, frozen):
+    r = client.post("/ssm/enable", data={"username": "alice"}, headers=HTML, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/ssm/server/v1/users"
 
 

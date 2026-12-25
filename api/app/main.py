@@ -37,7 +37,7 @@ logging.basicConfig(
 )
 # Use only aggregate audit logs for connection control. Uvicorn includes
 # the client address and query string, and HTTPX logs upstream SSM URLs.
-CONTROL_PATHS = ("/ssm/disconnect", "/ssm/disable", "/ssm/expiry")
+CONTROL_PATHS = ("/ssm/disconnect", "/ssm/disable", "/ssm/expiry", "/ssm/delete")
 logging.getLogger("uvicorn.access").addFilter(lambda record: not any(p in record.getMessage() for p in CONTROL_PATHS))
 logging.getLogger("httpx").setLevel(logging.WARNING)
 

@@ -39,6 +39,10 @@ class UserNotFound(Exception):
         super().__init__(f"User '{username}' not found")
 
 
+class RemovalPending(Exception):
+    """SSM still lists the user after accepting removal."""
+
+
 class IdentityMismatch(Exception):
     def __init__(self):
         super().__init__("Identity mismatch")
@@ -150,6 +154,7 @@ async def _exists(username: str) -> bool:
         return True
     boot = usage.confirmed_boot()
     if username in await _ssm_usernames():
+        identity.cancel_deletion(username)
         return True
     if identity.observe(username, None, boot) or identity.uncertain_owner(boot):
         store.reconcile_ambiguity({username}, boot)
@@ -232,8 +237,14 @@ async def profile_record(username: str, psk: str, quota: int, delivery: ProfileD
         return entry or {}
 
 
-async def check_disconnect(username: str, ref: str, decision: "Revocation | None" = None) -> tuple[int, int]:
+async def check_disconnect(username: str, ref: str, decision: "Revocation | Deletion | None" = None) -> tuple[int, int]:
     async with _target(username, ref) as entry:
+        if isinstance(decision, Deletion):
+            confirm_revoked(decision)
+            if await ssm_api.client.get_user(username) is not None:
+                decision.cancelled.set()
+                raise StaleIdentity()
+            return identity.membership_revision()
         if entry and entry["admin"] and not decision:
             raise AdminEntry(username)
         live = await _checked_live(username, entry, ref)
@@ -247,14 +258,15 @@ async def check_disconnect(username: str, ref: str, decision: "Revocation | None
 
 
 def confirm_disconnect(username: str, ref: str, revision: tuple[int, int],
-                       decision: "Revocation | None" = None) -> None:
+                       decision: "Revocation | Deletion | None" = None) -> None:
     """Reject changes during the native instance probe without waiting on another writer."""
     if usage.counter_lock.locked() or revision != identity.membership_revision():
         raise MembershipChanged()
-    entry = store.get(username)
     if decision:
         confirm_revoked(decision)
-    elif entry and entry["admin"]:
+        return
+    entry = store.get(username)
+    if entry and entry["admin"]:
         raise AdminEntry(username)
     if (entry["identity_ref"] if entry else identity.transient_ref(username)) != ref:
         raise StaleIdentity()
@@ -307,6 +319,7 @@ async def create(username: str, months: int) -> Dict[str, Any]:
         expires_at = (add_months(now(), months) + timedelta(days=TRIAL_DAYS)).isoformat()
         # Record first: a failure in between must not leave an ssm-api user with no Expiry.
         store.add(name=username, password=psk, expires_at=expires_at)
+        identity.cancel_deletion(username)
         try:
             await _add_live(username, ssm_key(psk))
         except ssm_api.SsmUnavailable:
@@ -315,20 +328,46 @@ async def create(username: str, months: int) -> Dict[str, Any]:
         return _get(username)  # UserNotFound when deleted meanwhile
 
 
-async def delete(username: str, ref: str | None = None) -> None:
+@dataclass(frozen=True)
+class Deletion:
+    name: str
+    ref: str
+    boot: int
+    stored: bool
+    attributable: bool
+    cancelled: asyncio.Event = field(default_factory=asyncio.Event)
+    reason = "delete"
+    authentication = "removed"
+
+
+async def delete(username: str, ref: str | None = None) -> Deletion:
     """Also deletes a user who is in ssm-api but has no User record. ssm-api first: when it fails, the record is kept."""
     async with _target(username, ref) as entry:
         if entry is not None and entry.get("admin"):
             raise AdminEntry(username)
+        boot = usage.confirmed_boot()
         live = await _checked_live(username, entry, ref)
+        if not live and not entry:
+            raise UserNotFound(username)
+        original = entry["identity_ref"] if entry else identity.transient_ref(username)
+        assert original is not None
+        # Check ownership before retiring the name. Its ambiguity marker protects
+        # future owners, but does not by itself authorize any close.
+        trusted = bool(live and live.get("uPSK")) or bool(entry and is_out(entry, now()))
+        attributable = trusted and username not in store.reconcile_ambiguity(set(), boot)
         if live:
             await _remove_live(username)
-        elif not entry:
-            raise UserNotFound(username)
+            if await ssm_api.client.get_user(username) is not None:
+                raise RemovalPending()
+        # A boot during removal can leave flows from the newer instance too.
+        # Mark that boot ambiguous but keep the attempt pinned to the original.
         store.delete(username, boot_offset=usage.confirmed_boot())
         identity.forget(username)
         _revoked_since.pop(username, None)
         _cancel_revocation(username)
+        decision = Deletion(username, original, boot, entry is not None, attributable)
+        identity.watch_reuse(username, decision.cancelled)
+        return decision
 
 
 # --- Renewal, Expiry, disable and enable -----------------------------------------
@@ -452,9 +491,14 @@ def _cancel_revocation(name: str) -> None:
         previous.cancelled.set()
 
 
-def confirm_revoked(decision: Revocation) -> None:
+def confirm_revoked(decision: Revocation | Deletion) -> None:
     entry = store.get(decision.name)
-    if not entry or not decision.applies_to(entry, now()) or usage.confirmed_boot() != decision.boot:
+    if usage.confirmed_boot() != decision.boot:
+        raise StaleIdentity()
+    if isinstance(decision, Deletion):
+        if entry or identity.transient_ref(decision.name) or decision.cancelled.is_set():
+            raise StaleIdentity()
+    elif not entry or not decision.applies_to(entry, now()):
         raise StaleIdentity()
 
 
@@ -678,7 +722,10 @@ async def import_csv(text: str) -> List[str]:
         if errors:
             raise ImportRejected(errors)
         store.add_many(rows)
-        await _reconcile(imported={r["name"] for r in rows})
+        imported = {r["name"] for r in rows}
+        for name in imported:
+            identity.cancel_deletion(name)
+        await _reconcile(imported=imported)
     return [r["name"] for r in rows]
 
 

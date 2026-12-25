@@ -211,7 +211,15 @@ curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
   -d 'username=alice' https://$APP_HOST/ssm/delete
 ```
 
-`200 {"deleted": "alice"}`. Removes the user from ssm-api and deletes the User record; the PSK is gone, so a re-create issues a new one. A browser form submit is answered with `303` to `/ssm/server/v1/users`. `404` if the name is unknown, `403` for an admin entry.
+Include the directory's `identity_ref` to reject a stale request. Browser requests must come from the dashboard origin. The browser shows a report even after the row disappears. A successful request returns 200 with the deleted name, the SSM outcome and a separate [termination result](#disconnect-user).
+
+```json
+{"deleted":"alice","authentication":"removed","termination":{"result":"gone","targets":1,"remaining":0,"new":0}}
+```
+
+Deletion works for stored and SSM-only users. FastAPI verifies removal from SSM before discarding the User record, Usage baseline and Last activity. A new account can immediately reuse the name. If SSM still lists the user (`pending`) or removal cannot be verified (`uncertain`), the response is 502 with `deleted: null` and `termination.result: "not_attempted"`. The User record is kept. Check the current directory before submitting another deletion. The Admin flag blocks deletion with 403, unknown users return 404 and stale references or disputed credentials return 409.
+
+With [connection control enabled](upgrade.md#test-manual-disconnect), FastAPI tries to end surviving connections for the original identity. A successful deletion stands even if termination is unavailable or unverified. Ambiguous ownership yields `stale`. The same bounded automatic retries as disable apply until the name is reused or sing-box changes instance. If reuse interrupts the request, the report includes `superseded: true`. Restarting FastAPI discards pending deletion retries. An unknown name never triggers a close.
 
 ### User export
 

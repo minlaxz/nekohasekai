@@ -38,6 +38,12 @@ class LastActivity:
         stored = entry.get("last_activity")
         return latest if latest and (not stored or latest > stored) else stored
 
+    def forget(self, ref: str) -> None:
+        self._pending.pop(ref, None)
+        self._latest.pop(ref, None)
+        self._visible.discard(ref)
+        self._counters = {key: value for key, value in self._counters.items() if key[0] != ref}
+
     def reconcile(self, records: dict[str, dict], users: dict[str, dict]) -> None:
         managed = {entry["identity_ref"] for entry in records.values()}
         known = {info["identity_ref"] for info in users.values()}

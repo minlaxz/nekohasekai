@@ -1,11 +1,13 @@
 """Bind exact Shadowsocks usernames to their authenticated identity."""
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import re
 import secrets
 from collections.abc import Iterable
+from weakref import WeakValueDictionary
 
 from app import store
 
@@ -56,6 +58,21 @@ _gap_boot: int | None = None
 # A User record keeps its identity through disable and enable. Its SSM counters do not.
 _counter_generations: dict[str, object] = {}
 counter_revision = 0
+
+
+# Only live deletion attempts hold the event strongly. No history or restart
+# recovery by name, even for a replacement that disappears before the retry.
+_deletions: WeakValueDictionary[str, asyncio.Event] = WeakValueDictionary()
+
+
+def watch_reuse(name: str, cancelled: asyncio.Event) -> None:
+    cancel_deletion(name)
+    _deletions[name] = cancelled
+
+
+def cancel_deletion(name: str) -> None:
+    if pending := _deletions.pop(name, None):
+        pending.set()
 
 
 def membership_revision() -> tuple[int, int]:
@@ -110,6 +127,7 @@ def observe(name: str, live: dict | None, boot: int) -> bool:
     if not live:
         forget(name)
         return previous is not None or _may_survive(name, boot)
+    cancel_deletion(name)
     fingerprint = hmac.digest(_secret, (live.get("uPSK") or "").encode(), "sha256")
     if previous and previous[0] == fingerprint:
         return False

@@ -6,6 +6,7 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 from app import connections, disconnect, identity, lifecycle, store, usage
 from app.activity import LastActivity
 from app.auth import check_browser_request, require_admin, same_origin
+from app.ssm_api import SsmUnavailable
 from app.status import Snapshot
 from app.utils import MeshValidationError, mesh_defaults, profile_url
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
@@ -69,7 +70,10 @@ class ExpirySet(BaseModel):
 
 
 class DeletedUser(BaseModel):
-    deleted: str
+    deleted: str | None
+    superseded: bool = False
+    authentication: lifecycle.Authentication
+    termination: disconnect.Result
 
 
 class DisabledSet(BaseModel):
@@ -536,12 +540,17 @@ async def disable_user(request: Request, response: Response, username: Username,
     return await _revocation_report(request, response, decision)
 
 
+async def _terminate(request: Request, decision: disconnect.Decision, control_enabled: bool) -> disconnect.Result:
+    if result := disconnect.skipped(decision, control_enabled):
+        return result
+    termination, = await request.app.state.connections.control.terminate([decision])
+    return termination
+
+
 async def _revocation_report(request: Request, response: Response, decision: lifecycle.Revocation):
     username = decision.name
     control_enabled = disconnect.enabled() and connections.enabled()
-    termination = disconnect.skipped(decision, control_enabled)
-    if termination is None:
-        termination, = await request.app.state.connections.control.terminate([decision])
+    termination = await _terminate(request, decision, control_enabled)
     report = RevocationReport(username=username, disabled=decision.disabled,
                               authentication=decision.authentication, termination=termination)
     if decision.reason == "expiry":
@@ -579,15 +588,37 @@ async def enable_user(request: Request, username: Username, identity_ref: Identi
 @router.post(
     "/delete",
     response_model=DeletedUser,
+    response_model_exclude_unset=True,
     summary="Delete a Managed user",
-    description=(
-        "Form-encoded `username`. Removes the user from ssm-api and deletes the User record; the PSK is gone. "
-        "Browser form submits are redirected to the stats page. 404 if the user is unknown, 403 for an admin entry."
-    ),
-    responses={403: {"description": "Admin entry"}, 404: {"description": "Unknown username"}},
+    description="Verify removal from SSM before deleting a User record. Report connection termination separately.",
+    responses={403: {"description": "Admin entry"}, 404: {"description": "Unknown username"},
+               409: {"description": "Identity changed or disputed"}, 502: {"model": DeletedUser}},
 )
-async def delete_user(request: Request, username: Username, identity_ref: IdentityRef = None):
-    await lifecycle.delete(username, identity_ref)
+async def delete_user(request: Request, response: Response, username: Username, identity_ref: IdentityRef = None):
+    require_same_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    decision = None
+    try:
+        decision = await lifecycle.delete(username, identity_ref)
+    except (SsmUnavailable, lifecycle.IdentityMismatch, lifecycle.RemovalPending) as exc:
+        mismatch = isinstance(exc, lifecycle.IdentityMismatch)
+        response.status_code = 409 if mismatch else 502
+        pending = isinstance(exc, lifecycle.RemovalPending)
+        report = DeletedUser(deleted=None, authentication="pending" if pending else "mismatch" if mismatch else "uncertain",
+                             termination=disconnect.Result("not_attempted"))
+        disconnect.audit(username if pending else None, "delete", report.termination, report.authentication)
+    else:
+        if activity := getattr(request.app.state, "activity", None):
+            activity.forget(decision.ref)
+        termination = await _terminate(request, decision, disconnect.enabled() and connections.enabled())
+        report = DeletedUser(deleted=username, authentication="removed", termination=termination)
+        if decision.cancelled.is_set():
+            report.superseded = True
+        response.status_code = 200
     if wants_html(request):
-        return RedirectResponse("/ssm/server/v1/users", status_code=303)
-    return {"deleted": username}
+        return templates.TemplateResponse(
+            request, "admin/revoked.html",
+            {"deleting": username, "decision": decision, "termination": report.termination, "report": report},
+            status_code=response.status_code, headers={"Cache-Control": "no-store"},
+        )
+    return report

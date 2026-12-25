@@ -981,6 +981,7 @@ def test_disconnect_rechecks_the_confirmed_identity_and_instance(
         fake_ssm.users["bob"]["uPSK"] = "c" * 24
     elif fault == "replaced":
         browser.post("/ssm/delete", auth=ADMIN, data={"username": "bob"}).raise_for_status()
+        assert control.closes.get(timeout=1) == "target"  # deletion, before the stale manual action
         browser.post("/ssm/create", auth=ADMIN, data={"username": "bob"}).raise_for_status()
     elif fault == "restart":
         control.started += 1
@@ -1206,7 +1207,11 @@ def test_disable_retry_cannot_cross_policy_identity_or_instance_change(
     if change == "enable":
         browser.post("/ssm/enable", data=form, auth=ADMIN).raise_for_status()
     elif change == "replace":
-        browser.post("/ssm/delete", data=form, auth=ADMIN).raise_for_status()
+        control.batches.put(pb.ConnectionEvents(reset=True))
+        deleted = browser.post("/ssm/delete", data=form, auth=ADMIN).raise_for_status()
+        assert deleted.json()["termination"]["result"] == "no_targets"
+        assert control.connections_closed.wait(1)
+        control.connections_closed.clear()
         browser.post("/ssm/create", data={**form, "months": 1}, auth=ADMIN).raise_for_status()
     else:
         control.started += 1
@@ -1216,7 +1221,7 @@ def test_disable_retry_cannot_cross_policy_identity_or_instance_change(
     else:
         assert "bob" in fake_ssm.users
         assert not control.connections_closed.wait(0.8)
-        assert control.connection_subscriptions == 1
+        assert control.connection_subscriptions == (2 if change == "replace" else 1)
     assert control.closes.empty()
 
 
@@ -1431,3 +1436,132 @@ def test_expiry_rechecks_after_unrelated_membership_change(control, browser, fro
         pending.result(timeout=3).raise_for_status()
     assert control.closes.get(timeout=1) == "target"
     assert control.closes.empty()
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_delete_verifies_only_original_connections_without_a_viewer(
+    control, browser, fake_ssm, user_store, caplog, stored,
+):
+    caplog.set_level(logging.INFO)
+    if stored:
+        user_store.add(name="bob", password="b" * 20 + "==")
+    form = {"username": "bob", "identity_ref": directory(browser)["bob"]}
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[
+        opened("private-target", "bob"), opened("untouched"), opened("private-other", "bob", "other"),
+    ]))
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(browser.post, "/ssm/delete", data=form, auth=ADMIN)
+        assert control.closes.get(timeout=2) == "private-target"
+        assert "bob" not in fake_ssm.users and "bob" not in directory(browser)
+        control.batches.put(pb.ConnectionEvents(events=[
+            pb.ConnectionEvent(type=pb.CONNECTION_EVENT_CLOSED, id="private-target", connection=pb.Connection()),
+        ]))
+        reply = pending.result(timeout=4).raise_for_status()
+    assert reply.headers["cache-control"] == "no-store"
+    assert reply.json() == {
+        "deleted": "bob", "authentication": "removed",
+        "termination": {"result": "gone", "targets": 1, "remaining": 0, "new": 0},
+    }
+    assert control.connections_closed.wait(1) and control.closes.empty()
+    assert "reason=delete targets=1 result=gone" in caplog.text
+    for value in ("private-target", "private-other", "b" * 24, form["identity_ref"]):
+        assert value not in reply.text + caplog.text
+
+
+@pytest.mark.parametrize("reuse", ["create", "import", "ssm", "restart"])
+def test_delete_retry_cannot_cross_name_reuse_or_restart(control, browser, fake_ssm, monkeypatch, reuse):
+    monkeypatch.setattr("app.disconnect.RETRY_SECONDS", (0.5,))
+    monkeypatch.setattr("app.native.CONNECTION_INTERVAL", 1)
+    form = {"username": "bob"}
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("original", "bob")]))
+    reply = browser.post("/ssm/delete", data=form, auth=ADMIN).raise_for_status()
+    assert reply.json()["termination"]["result"] == "failed"
+    assert control.closes.get(timeout=1) == "original"
+    assert control.connections_closed.wait(1)
+    control.connections_closed.clear()
+    if reuse == "create":
+        browser.post("/ssm/create", auth=ADMIN, data=form).raise_for_status()
+    elif reuse == "import":
+        csv = f"name,password,admin,expires_at,disabled,warp_key,warp_ipv6\nbob,{'b' * 20}==,true,,false,,\n"
+        browser.post("/ssm/import", auth=ADMIN, files={"file": ("users.csv", csv)}).raise_for_status()
+    elif reuse == "ssm":
+        fake_ssm.users["bob"] = {"username": "bob", "uPSK": "x" * 24}
+        assert "bob" in directory(browser)
+        del fake_ssm.users["bob"]
+        assert "bob" not in directory(browser)
+    else:
+        control.started += 1
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("replacement", "bob")]))
+    if reuse == "restart":
+        assert control.connections_closed.wait(2)
+    else:
+        assert not control.connections_closed.wait(0.8)
+        assert control.connection_subscriptions == 1
+    assert control.closes.empty()
+
+
+def test_delete_retries_survivors_on_a_shared_subscription(control, browser, monkeypatch):
+    monkeypatch.setattr("app.disconnect.RETRY_SECONDS", (1.3,))
+    monkeypatch.setattr("app.native.CONNECTION_INTERVAL", 1)
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("original", "bob"), opened("other")]))
+    ref = directory(browser)["bob"]
+    assert wait_for_users(browser)["counts"][ref] == 1
+    reply = browser.post("/ssm/delete", auth=ADMIN, data={"username": "bob"}).raise_for_status()
+    assert reply.json()["termination"] == {"result": "failed", "targets": 1, "remaining": 1, "new": 0}
+    assert control.closes.get(timeout=1) == "original"
+    assert ref not in wait_for_users(browser)["disconnect_tokens"]
+    assert control.closes.get(timeout=4) == "original"
+    assert control.closes.empty() and control.connection_subscriptions == 1
+
+
+def test_import_during_delete_stops_later_batches_and_protects_the_new_admin(
+    control, browser, monkeypatch, fake_ssm,
+):
+    monkeypatch.setattr("app.disconnect.RETRY_SECONDS", (0.1,))
+    monkeypatch.setattr("app.native.CONNECTION_INTERVAL", 1)
+    form = {"username": "bob", "identity_ref": directory(browser)["bob"]}
+    flows = [opened(str(i), "bob") for i in range(9)]
+    control.batches.put(pb.ConnectionEvents(reset=True, events=flows))
+    assert wait_for_users(browser)["counts"][form["identity_ref"]] == 9
+    control.close_gate.clear()
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(browser.post, "/ssm/delete", auth=ADMIN, data=form)
+        try:
+            first = {control.closes.get(timeout=2) for _ in range(8)}
+            assert first <= {str(i) for i in range(9)}
+            csv = f"name,password,admin,expires_at,disabled,warp_key,warp_ipv6\nbob,{'b' * 20}==,false,,false,,\n"
+            browser.post("/ssm/import", auth=ADMIN, files={"file": ("users.csv", csv)}).raise_for_status()
+            browser.post("/ssm/admin", auth=ADMIN, data={"username": "bob", "admin": "true"}).raise_for_status()
+            control.batches.put(pb.ConnectionEvents(events=[opened("replacement", "bob")]))
+        finally:
+            control.close_gate.set()
+        report = pending.result(timeout=3).raise_for_status().json()
+    assert report["superseded"] and report["termination"]["result"] == "unverified"
+    assert browser.post("/ssm/delete", auth=ADMIN, data=form).status_code == 409
+    assert browser.post("/ssm/delete", auth=ADMIN, data={"username": "bob"}).status_code == 403
+    assert fake_ssm.users["bob"]["uPSK"] == "b" * 24
+    ref = directory(browser)["bob"]
+    sample = wait_for_users(browser, after=wait_for_users(browser)["observed_at"])
+    assert sample["counts"][ref] is None and ref not in sample["last_activity"]
+    assert control.closes.empty()
+
+
+def test_delete_preserves_success_during_native_outage_and_never_recovers_by_name(
+    control, user_store, monkeypatch, caplog,
+):
+    monkeypatch.setenv("APP_ADMIN_PASSWORD", "secret")
+    monkeypatch.setattr("app.native.CONNECTION_INTERVAL", 1)
+    user_store.add(name="bob", password="b" * 20 + "==")
+    control.error = "private-native-outage"
+    with TestClient(app, base_url=ORIGIN) as client:
+        reply = client.post("/ssm/delete", auth=ADMIN, data={"username": "bob"}).raise_for_status()
+        assert reply.json()["deleted"] == "bob" and reply.json()["authentication"] == "removed"
+        assert reply.json()["termination"]["result"] == "unavailable"
+        assert "private-native-outage" not in reply.text + caplog.text
+
+    control.error = None
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("survivor", "bob")]))
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert "bob" not in directory(client)
+        assert wait_for_users(client)["counts"] == {}
+        assert control.closes.empty()
