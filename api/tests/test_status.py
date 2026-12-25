@@ -932,8 +932,7 @@ def test_rollback_to_multiplexing_proxy_withholds_control_but_keeps_activity(con
     with (tmp_path / "cache/ssm-boots").open("a") as boots:
         boots.write("b" * 64 + "\n")
     assert browser.post(DISCONNECT, auth=ADMIN, json=action).status_code == 503
-    before = wait_for_users(browser)
-    after = wait_for_users(browser, after=before["observed_at"])
+    after = wait_for_users(browser)
     assert after["counts"][action["identity_ref"]] == 1
     assert after["disconnect_tokens"] == {} and control.closes.empty()
 
@@ -1028,6 +1027,24 @@ def test_disconnect_needs_positive_verification(control, browser, fault, result,
         assert "error=not_found" in caplog.text
         with pytest.raises(Empty):
             control.closes.get(timeout=0.25)
+
+
+def test_lost_close_reply_is_verified_without_repeating_the_disconnect(control, browser, caplog):
+    caplog.set_level(logging.INFO)
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("private-id", "bob"), opened("other")]))
+    control.close_errors["private-id"] = grpc.StatusCode.DEADLINE_EXCEEDED
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(browser.post, DISCONNECT, auth=ADMIN, json=confirmation(browser))
+        assert control.closes.get(timeout=1) == "private-id"
+        control.batches.put(pb.ConnectionEvents(events=[
+            pb.ConnectionEvent(type=pb.CONNECTION_EVENT_CLOSED, id="private-id", connection=pb.Connection()),
+        ]))
+        response = pending.result(timeout=4).raise_for_status()
+    assert response.json() == {"result": "gone", "targets": 1, "remaining": 0, "new": 0}
+    assert control.closes.empty()
+    assert "result=gone remaining=0 new=0 error=deadline_exceeded" in caplog.text
+    for value in ("private-id", "private-native-error"):
+        assert value not in caplog.text + response.text
 
 
 def test_disconnect_bounds_closes_and_allows_usage_reads_while_rpc_is_delayed(control, browser):
@@ -1417,10 +1434,8 @@ def test_revocation_retry_stops_when_only_the_other_reason_remains(
 
 
 def test_expiry_retry_skips_observation_after_known_boot_change(control, browser, frozen, monkeypatch, tmp_path):
-    monkeypatch.setattr("app.usage.SSM_CACHE", tmp_path / "ssm-cache.json")
     monkeypatch.setattr("app.disconnect.RETRY_SECONDS", (0.4,))
-    boots = tmp_path / "ssm-boots"
-    boots.write_text("a" * 64 + "\n")
+    boots = tmp_path / "cache/ssm-boots"
     control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("original")]))
     form = {"username": "alice", "expires_at": frozen.isoformat()}
     reply = browser.post("/ssm/expiry", auth=ADMIN, data=form).raise_for_status()

@@ -27,7 +27,17 @@ RETRY_SECONDS = (5, 15, 60)
 
 
 def enabled() -> bool:
-    return os.getenv("SING_BOX_CONTROL_ENABLED") == "true" and native.control_ready()
+    if os.getenv("SING_BOX_CONTROL_ENABLED") != "true":
+        return False
+    # Only a restricted proxy publishes this boot's offset. Older peers advance past it.
+    boot = usage.confirmed_boot()
+    if boot < 0:
+        return False
+    try:
+        with usage.SSM_CACHE.with_name("ssm-control-boot").open("rb") as marker:
+            return marker.read(32) == f"{boot}\n".encode()
+    except OSError:
+        return False
 
 
 @dataclass(frozen=True)

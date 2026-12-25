@@ -242,6 +242,12 @@ if ! publish_inbound; then
     echo "entrypoint: warning: cannot identify managed inbound for user activity" >&2
 fi
 
+publish_control_boot() (
+    file=$(mktemp cache/ssm-control-boot.XXXXXX) || exit 1
+    trap 'rm -f "$file"' EXIT
+    stat -c %s cache/ssm-boots > "$file" && mv -fT "$file" cache/ssm-control-boot
+)
+
 # Record the checkpoint this boot restores so FastAPI can recover pending Usage resets
 # and start a new Last activity baseline.
 record_boot() {
@@ -255,9 +261,7 @@ record_boot() {
     # A Phase 2 image appends a checkpoint but leaves this offset behind.
     # Missing or stale evidence keeps the API read-only, including after rollback.
     if [ "${SING_BOX_DISABLE_MULTIPLEX:-false}" = true ]; then
-        stat -c %s cache/ssm-boots > cache/ssm-control-boot.tmp &&
-            mv -fT cache/ssm-control-boot.tmp cache/ssm-control-boot ||
-            echo "entrypoint: warning: cannot publish connection control readiness" >&2
+        publish_control_boot || echo "entrypoint: warning: cannot publish connection control readiness" >&2
     fi
 }
 

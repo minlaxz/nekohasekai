@@ -1,7 +1,6 @@
 """Qualify connection control on a disposable Linux Docker host. See docs/phase3.md."""
 
 import asyncio
-import shutil
 import sqlite3
 import sys
 import tempfile
@@ -13,7 +12,6 @@ import httpx
 from phase1 import (
     API,
     NEW,
-    REPO,
     SERVER,
     connect,
     container,
@@ -33,14 +31,15 @@ from phase2 import (
     database_state,
     directory,
     measure,
+    restore_backup,
+    save_backup,
     status,
     verify_users,
     wait_until,
 )
 
 # Phase 2 release, 5e5192d. Both releases use schema 0008.
-PHASE2 = (REPO + "b06f416504bfbc72ecf7b351c94ddb94e5fde1a8a0027220861edf8d82b05c6b",
-          REPO + "8898dec24c845ce254d453a4691f4f100e983da6e06ccff4575d9e0b898105b5")
+PHASE2 = Path(__file__).with_name("phase2-images.txt").read_text().splitlines()
 
 
 async def intervention(groups, admin, flows, online, tabs, control):
@@ -69,7 +68,10 @@ async def intervention(groups, admin, flows, online, tabs, control):
             flows[i][1].close()
         for i, flow in zip(indices, await asyncio.gather(*(connect(i, online) for i in indices))):
             flows[i] = flow
-        await wait_until(lambda: status(admin), lambda s: counted(s, len(flows)), "authorized reconnect")
+        after = (await status(admin))["user_connections"]["observed_at"]
+        await wait_until(lambda: status(admin),
+                         lambda s: counted(s, len(flows)) and s["user_connections"]["observed_at"] != after
+                         and s["user_connections"]["counts"].get(ref) == len(indices), "authorized reconnect")
         print("verified", len(indices), "target sockets replaced with", len(flows) - len(indices), "others open")
 
     await asyncio.gather(sample("control", groups, admin, flows, online - 1, tabs), replace())
@@ -117,12 +119,16 @@ async def upgrade(root, gateway, order):
     with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("UPDATE users SET last_fetch='2026-01-01T12:00:00+00:00' WHERE name='user0'")
         assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0008",)
+    # Back up a gracefully stopped, initialized deployment, including the native credential.
+    secret = root / "volume/sing-box-api.secret"
+    with (container(PHASE2[SERVER], root, gateway, True, check_runtime=True) as (server, _),
+          container(PHASE2[API], root, gateway, False, activity=None) as (api, _)):
+        async with httpx.AsyncClient(base_url=f"http://{api}:8000", auth=ADMIN, trust_env=False) as admin:
+            await verify_users(admin, server)
+            await wait_until(lambda: status(admin), lambda s: counted(s, 0), "Phase 2 native observations")
+    credential = secret.read_bytes()
     original = database_state(db)
-    backup = root / "backup"
-    shutil.copytree(root / "volume", backup / "volume")
-    with closing(sqlite3.connect(db)) as conn, closing(sqlite3.connect(backup / "users.db")) as copy:
-        conn.backup(copy)
-    assert database_state(backup / "users.db") == original
+    save_backup(root, db)
 
     with ExitStack() as stack:
         slots = [stack.enter_context(ExitStack()) for _ in PHASE2]
@@ -149,7 +155,7 @@ async def upgrade(root, gateway, order):
                 if index == API and order[0] == API:
                     mixed = await wait_until(lambda: status(admin), lambda s: counted(s, 0), "Phase 2 proxy")
                     assert not mixed["user_connections"]["disconnect_tokens"]
-            assert database_state(db) == original
+            assert database_state(db) == original and secret.read_bytes() == credential
 
         async with client() as admin:
             if order[0] == SERVER:
@@ -168,16 +174,13 @@ async def upgrade(root, gateway, order):
             await verify_users(admin, peers[SERVER])
         assert database_state(db) == original
 
-    for name in ("volume", "data"):
-        shutil.rmtree(root / name)
-    shutil.copytree(backup / "volume", root / "volume")
-    db.parent.mkdir()
-    shutil.copy2(backup / "users.db", db)
+    restore_backup(root, db)
     with (container(PHASE2[SERVER], root, gateway, True, check_runtime=True) as (server, _),
           container(PHASE2[API], root, gateway, False, activity=None) as (api, _)):
         async with httpx.AsyncClient(base_url=f"http://{api}:8000", auth=ADMIN, trust_env=False) as admin:
             await verify_users(admin, server)
-    assert database_state(db) == original
+            await wait_until(lambda: status(admin), lambda s: counted(s, 0), "restored Phase 2 native observations")
+    assert database_state(db) == original and secret.read_bytes() == credential
     print("verified", "server-first" if order[0] == SERVER else "API-first", "upgrade, downgrade and backup restore")
 
 

@@ -17,7 +17,7 @@ Read all three outcomes before deciding whether to retry. An HTTP success alone 
 | Check | What to do |
 | --- | --- |
 | Stored policy | Disable and a past Expiry are saved before enforcement. A failed SSM removal during deletion keeps the User record. Reload the directory after a lost response or a superseded decision. |
-| Shadowsocks authentication | `removed` means absence from SSM was verified. For `pending` or `uncertain`, check SSM and allow reconciliation. A cached profile may still authenticate. For `mismatch`, compare the identity privately before taking further action. |
+| Shadowsocks authentication | `removed` means absence from SSM was verified. For `pending` or `uncertain` after disable or Expiry, check SSM and allow reconciliation. A cached profile may still authenticate. For `mismatch`, compare the identity privately before taking further action. |
 | Original connections | `no_targets` means none were observed. `gone` means all original targets disappeared from a fresh observation on the same instance. Check `new` separately. A reconnect can already be carrying traffic. |
 | Survivors | `partial` or `failed` means some or all targets remained. Check **Traffic after revocation** and the latest counts. A missing observation cannot establish inactivity. |
 | Unknown outcome | `unverified` means a close was attempted without conclusive verification. `unavailable` can indicate opt-out, overload, a mixed pair or a native outage. `not_attempted` means authentication enforcement was unconfirmed. Check the two health indicators and the application logs. |
@@ -25,7 +25,7 @@ Read all three outcomes before deciding whether to retry. An HTTP success alone 
 
 **Manual Disconnect** targets one snapshot once. It preserves credentials, settings, Access and Usage. Confirm a fresh observation before another attempt, especially after a timeout. A new attempt can interrupt a reconnect. Never replay an old confirmation.
 
-**Automatic termination** follows verified authentication removal. The startup and 60-second reconciliation checks work without a viewer. Outages can delay enforcement. Use **Retry enforcement** on the original disable or Expiry report when offered. A fresh disable could undo a restoration. Bounded retries after about 5, 15 and 60 seconds stop on restoration, identity change or instance replacement. At most 200 users can wait for retries. FastAPI startup checks stored Disabled and Expired users again. Deletion retries require original observed targets and are lost at restart. Never retry deletion blindly by name.
+**Automatic termination** follows verified authentication removal. The startup and 60-second reconciliation checks work without a viewer. Outages can delay enforcement. Use **Retry enforcement** on the original disable or Expiry report when offered. A fresh disable could undo a restoration. Bounded retries after about 5, 15 and 60 seconds stop on restoration, identity change or instance replacement. At most 200 users can wait for retries. FastAPI startup checks stored Disabled and Expired users again. Deletion retries require original observed targets and are lost at restart. A failed deletion saves no pending delete. Reconciliation can re-add an active stored user and leaves SSM-only accounts alone. Reload the directory and verify the original identity reference before explicitly retrying deletion. If access must stop while troubleshooting, disable the verified stored account first.
 
 Revocation can leave an established transfer alive. Even with multiplexing off, a vanished tracked connection cannot prove all underlying traffic stopped. Revoke enrolled Mesh devices separately in Headscale. Renewal, enable, Usage resets, Admin or Mesh edits and exceeding quota do not trigger a close.
 
@@ -42,6 +42,8 @@ Run [Qualify connection control](../.github/workflows/phase3.yml) on a candidate
 - The resource job compares the same candidate with both control and the multiplex restriction off and on. Per-user activity stays on. The [Phase 2 workloads](phase2.md#run-the-checks) add a 20-second window replacing one user's sockets during concurrent transfers and polling. The baseline closes those sockets from the client. With control on, the API must report every target gone, each original socket must close and authorized replacements must restore the count. Stress adds a 2,001st flow to check shedding, withheld controls and recovery.
 
 ### Retained Phase 2 images
+
+When dispatched on this repository's `dev` branch, the retention job verifies both platforms and applies the [cleanup exclusions](rollback.md#capture-and-protect-the-deployed-pair) using `rollback-<digest>` tags. It leaves the channel tags unchanged.
 
 | Service | Multi-platform image |
 | --- | --- |

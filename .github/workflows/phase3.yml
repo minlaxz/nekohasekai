@@ -38,3 +38,26 @@ jobs:
           sing-box version
           sudo systemctl set-property --runtime phase1.slice MemoryMax=2G MemorySwapMax=2G
           sudo env PATH="$PATH" prlimit --nofile=16384:16384 "$(which python)" -u scripts/phase3.py "${{ matrix.drill }}"
+
+  retain:
+    name: Protect the Phase 2 rollback indexes
+    if: github.repository == 'minlaxz/nekohasekai' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: go install github.com/google/go-containerregistry/cmd/crane@v0.20.7
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Verify both platforms and protect the exact digests from cleanup
+        run: |
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          mapfile -t pair < scripts/phase2-images.txt
+          sh scripts/image-pair.sh --retain "${pair[@]}"

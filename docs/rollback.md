@@ -36,7 +36,7 @@ backup=$(mktemp -d "$HOME/neko-backup.XXXXXXXX")
 sh scripts/image-pair.sh --retain "$server" "$api" > "$backup/pair.yaml"
 ```
 
-The script checks both platform manifests for each index, adds a `rollback-<digest hex>` tag to each and checks it resolves to the supplied digest. Shared images keep the same protection across releases. The scheduled GHCR cleanup on `master` must include the `rollback-*` exclusion before relying on it. It protects these indexes and their children independently of the four-version limit. Normal build tags can age out. Keep the protected tags while any deployment needs them. Docker Hub has separate retention rules.
+The script checks both platform manifests for each index, adds a `rollback-<digest hex>` tag to each and checks it resolves to the supplied digest. Shared images keep the same protection across releases. The scheduled GHCR cleanup on the default branch must include the `rollback-*` exclusion before relying on it. It protects these indexes and their children independently of the four-version limit. Normal build tags can age out. Keep the protected tags while any deployment needs them. Docker Hub has separate retention rules.
 
 Store the generated Compose override on the deployment host with the backup. No registry write credentials are needed there. After the convenient tags advance and again after cleanup, set `server` and `api` from the saved file, then verify on a machine with registry read access.
 

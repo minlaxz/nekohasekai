@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from app import identity, ssm_api, store
 
 # Serialize live counter snapshots with resets and changes to sing-box membership.
 counter_lock = asyncio.Lock()
-SSM_CACHE = Path("/sing-box/cache/ssm-cache.json")
+SSM_CACHE = Path(os.getenv("APP_INTERNAL_SSM_CACHE_PATH", "/sing-box/cache/ssm-cache.json"))
 
 
 def boot_log_size() -> int:

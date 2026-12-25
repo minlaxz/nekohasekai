@@ -80,8 +80,8 @@ def user_store(monkeypatch, tmp_path):
 
 @pytest.fixture
 def restricted_proxy(tmp_path, monkeypatch):
-    monkeypatch.setenv("APP_INTERNAL_SING_BOX_SECRET_FILE", str(tmp_path / "sing-box-api.secret"))
     cache = tmp_path / "cache"
+    monkeypatch.setattr("app.usage.SSM_CACHE", cache / "ssm-cache.json")
     cache.mkdir()
     (cache / "ssm-boots").write_text("a" * 64 + "\n")
     (cache / "ssm-control-boot").write_text("65\n")

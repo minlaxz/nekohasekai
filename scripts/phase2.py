@@ -102,9 +102,26 @@ async def observe_without_viewer(root, peer, admin, db):
     csv_reply = (await admin.get("/ssm/export")).raise_for_status()
     assert "last_activity" not in (csv.DictReader(csv_reply.text.splitlines()).fieldnames or [])
     assert at not in csv_reply.text
-    assert (await admin.post("/ssm/disconnect", data={"username": "user1"})).status_code == 404
+    assert not (await status(admin))["user_connections"]["disconnect_tokens"]
     print("verified background observation, one stored timestamp, private CSV and gated control")
     return at
+
+
+def save_backup(root, db):
+    backup = root / "backup"
+    shutil.copytree(root / "volume", backup / "volume")
+    with closing(sqlite3.connect(db)) as conn, closing(sqlite3.connect(backup / "users.db")) as copy:
+        conn.backup(copy)
+    assert database_state(backup / "users.db") == database_state(db)
+
+
+def restore_backup(root, db):
+    backup = root / "backup"
+    shutil.rmtree(root / "volume")
+    shutil.copytree(backup / "volume", root / "volume")
+    shutil.rmtree(root / "data")
+    (root / "data").mkdir()
+    shutil.copy2(backup / "users.db", db)
 
 
 async def upgrade(root, gateway, order):
@@ -114,11 +131,7 @@ async def upgrade(root, gateway, order):
         conn.execute("UPDATE users SET last_fetch='2026-01-01T12:00:00+00:00' WHERE name='user0'")
         assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0006",)
     original = database_state(db)
-    backup = root / "backup"
-    shutil.copytree(root / "volume", backup / "volume")
-    with closing(sqlite3.connect(db)) as conn, closing(sqlite3.connect(backup / "users.db")) as copy:
-        conn.backup(copy)
-    assert database_state(backup / "users.db") == original
+    save_backup(root, db)
 
     with ExitStack() as stack:
         slots = [stack.enter_context(ExitStack()) for _ in PHASE1]
@@ -176,11 +189,7 @@ async def upgrade(root, gateway, order):
             await verify_users(admin, peers[SERVER])
     assert database_state(db) == original
 
-    shutil.rmtree(root / "volume")
-    shutil.copytree(backup / "volume", root / "volume")
-    shutil.rmtree(root / "data")
-    (root / "data").mkdir()
-    shutil.copy2(backup / "users.db", db)
+    restore_backup(root, db)
     with (container(PHASE1[SERVER], root, gateway, True, check_runtime=True) as (server, _),
           container(PHASE1[API], root, gateway, False) as (api, _)):
         async with httpx.AsyncClient(base_url=f"http://{api}:8000", auth=ADMIN, trust_env=False) as admin:
