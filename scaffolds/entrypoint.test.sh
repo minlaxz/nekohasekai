@@ -149,6 +149,12 @@ is "$gated/ran.json" '.inbounds[0].multiplex.padding' true
 cmp "$tmp/gated-inbounds" "$gated/server/inbounds.json"
 SING_BOX_API_ENABLED=false SING_BOX_DISABLE_MULTIPLEX=false run "$gated" 1111
 is "$gated/ran.json" '.inbounds | map(select(.type == "shadowsocks") | .multiplex.enabled)' '[true,true]'
+jq '.services += [.services[0] | .tag = "ssm-secondary" | .listen_port = 8889 | .cache_path = "cache/secondary.json"]' \
+    "$here/server/services.json" > "$gated/server/services.json"
+SING_BOX_API_ENABLED=true SING_BOX_DISABLE_MULTIPLEX=true run "$gated" 1111 2>"$tmp/err"
+grep -q 'native API disabled (cannot verify proxy isolation)' "$tmp/err"
+is "$gated/ran.json" '.services | map(.type)' '[ssm-api,ssm-api]'
+is "$gated/ran.json" '.inbounds | map(select(.type == "shadowsocks") | .multiplex.enabled)' '[false,true]'
 
 # Rotation publishes a new inode without running Init or changing the active configuration.
 cp -R "$root/cache" "$tmp/before-rotation"

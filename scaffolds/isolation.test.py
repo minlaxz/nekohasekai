@@ -205,7 +205,7 @@ def exchange_tcp(client, listener, payload):
         assert reply.read(len(payload)) == payload[::-1]
 
 
-def check_multiplex(root, profile, target, *, enabled):
+def check_multiplex(root, profile, target, *, expect_acceptance):
     socks, transfer = ports(2)
     config = probe_config(profile, socks, transfer, target)
     # sing-box forbids combining outbound multiplexing and UDP-over-TCP.
@@ -219,7 +219,7 @@ def check_multiplex(root, profile, target, *, enabled):
           socket.create_server((HOST, target)) as listener,
           socket.create_connection((HOST, transfer), 3) as first):
         listener.settimeout(3)
-        if enabled:
+        if expect_acceptance:
             exchange_tcp(first, listener, b"first multiplexed stream")
             with socket.create_connection((HOST, transfer), 3) as second:
                 exchange_tcp(second, listener, b"second multiplexed stream")
@@ -603,7 +603,7 @@ def exercise(tmp, legacy, handshake_port):
                 profile = subprocess.check_output([*curl, f"http://{HOST}:{fastapi}/c?j=alice&k={PSK}"])
                 check_proxy(root, socks, ssm, json.loads(profile), target, native_port=native if live else None,
                             admin=admin if scenario == "enabled" else None)
-                check_multiplex(root, json.loads(profile), target, enabled=not restricted)
+                check_multiplex(root, json.loads(profile), target, expect_acceptance=not restricted)
                 saved = json.loads(subprocess.check_output([*curl, users + "/alice"]))
                 assert saved["uplinkBytes"] > 0
                 if scenario == "enabled":

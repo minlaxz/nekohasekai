@@ -142,9 +142,8 @@ ss_inbounds=$(jq -c '[.inbounds | to_entries[] | select(.value.type == "shadowso
     "$runtime/server.json")
 ss_tags=$(printf '%s\n' "$ss_inbounds" | jq -c 'map(.tag)')
 managed_inbound=$(jq -ec --argjson ss "$ss_inbounds" '
-    [.services[]? | select(.type == "ssm-api") | .servers["/"] | select(. != null)] as $mapped
-    | select(($mapped | length) == 1)
-    | [$ss[] | select(.tag == $mapped[0])]
+    [.services[]? | select(.type == "ssm-api") | .servers["/"]] as $mapped
+    | [$ss[] | select(.tag as $tag | $mapped | index($tag) != null)]
     | select(length == 1) | .[0]' "$runtime/server.json") || managed_inbound=
 
 # Apply the control-release restriction to the protected proxy before adding the optional listener.
