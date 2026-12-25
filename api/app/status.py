@@ -22,6 +22,10 @@ MAX_RATE_INTERVAL = 3  # Allow one second of jitter on a two-second sample.
 Availability = Literal["Disabled", "Connecting", "Live", "Stale", "Unavailable", "Incompatible", "Misconfigured"]
 
 
+def enabled() -> bool:
+    return (os.getenv("SING_BOX_API_ENABLED") or "true") == "true"
+
+
 @dataclass(frozen=True)
 class Observation:
     availability: Availability
@@ -79,7 +83,7 @@ class LiveFeed(ABC, Generic[Sample]):
         self._received = received
 
     def view(self, *, viewer: bool = True) -> Sample:
-        if (os.getenv("SING_BOX_API_ENABLED") or "true") != "true":
+        if not enabled():
             return self._sample("Disabled")
         loop = asyncio.get_running_loop()
         if self._task is None or self._task.done():

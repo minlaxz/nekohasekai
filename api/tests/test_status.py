@@ -937,6 +937,17 @@ def test_rollback_to_multiplexing_proxy_withholds_control_but_keeps_activity(con
     assert after["disconnect_tokens"] == {} and control.closes.empty()
 
 
+@pytest.mark.parametrize("setting", ["SING_BOX_API_ENABLED", "SING_BOX_USER_ACTIVITY_ENABLED", "SING_BOX_CONTROL_ENABLED"])
+def test_monitoring_opt_out_withholds_control(control, browser, monkeypatch, setting):
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("target", "bob")]))
+    action = confirmation(browser)
+    monkeypatch.setenv(setting, "false")
+    assert "Disconnect user" not in browser.get(auth.OVERVIEW, auth=ADMIN, headers={"Accept": "text/html"}).text
+    assert not browser.get(STATUS, auth=ADMIN).json()["user_connections"]["disconnect_tokens"]
+    assert browser.post(DISCONNECT, auth=ADMIN, json=action).status_code == 503
+    assert control.closes.empty()
+
+
 def test_disconnect_requires_admin_and_current_confirmation_even_without_targets(control, browser, monkeypatch):
     control.batches.put(pb.ConnectionEvents(reset=True))
     action = confirmation(browser)

@@ -1,7 +1,6 @@
 """Aggregate open flows and byte changes without retaining native connection details."""
 
 import asyncio
-import os
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -9,16 +8,13 @@ from time import monotonic
 
 from app import disconnect, identity, lifecycle, native, ssm_api, store, usage
 from app.activity import LastActivity
+from app.activity import enabled as activity_enabled
 from app.native import started_service_pb2 as pb
 from app.status import MAX_RATE_INTERVAL, LiveFeed, UserConnections, UserRate
 
 MAX_OPEN = 2_000
 MAX_RESET = MAX_OPEN + 1_000  # API v4 also sends its recently closed history as NEW.
 MAX_EVENTS = 4_096  # Between publications, including duplicates and replacement resets.
-
-
-def enabled() -> bool:
-    return os.getenv("SING_BOX_USER_ACTIVITY_ENABLED", "true") == "true"
 
 
 @dataclass
@@ -185,7 +181,7 @@ class LiveConnections(LiveFeed[UserConnections]):
         await super().close()
 
     def view(self, *, viewer: bool = True) -> UserConnections:
-        if not enabled():
+        if not activity_enabled():
             return UserConnections("Disabled")
         sample = super().view(viewer=viewer)
         if sample.availability == "Live" and self._revision != store.ambiguity_revision:

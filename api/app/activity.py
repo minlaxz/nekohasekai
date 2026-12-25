@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
@@ -13,6 +14,10 @@ INTERVAL = 60
 # Allow scheduling jitter while excluding a missed minute.
 MAX_GAP = timedelta(seconds=INTERVAL * 1.5)
 logger = logging.getLogger(__name__)
+
+
+def enabled() -> bool:
+    return os.getenv("SING_BOX_USER_ACTIVITY_ENABLED", "true") == "true"
 
 
 class LastActivity:

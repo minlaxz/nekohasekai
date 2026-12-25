@@ -3,8 +3,9 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
-from app import connections, disconnect, identity, lifecycle, store, usage
+from app import disconnect, identity, lifecycle, store, usage
 from app.activity import LastActivity
+from app.activity import enabled as activity_enabled
 from app.auth import check_browser_request, require_admin, same_origin
 from app.ssm_api import SsmUnavailable
 from app.status import Snapshot
@@ -196,8 +197,8 @@ async def proxy_server_users(request: Request, response: Response):
         return templates.TemplateResponse(
             request, "users.html",
             {"users": stats, "entries": by_name, "counter_names": seen, "overview": overview(stats),
-             "as_of": now, "directory_ref": identity.directory_ref(stats), "show_connections": connections.enabled(),
-             "show_activity": show_activity, "show_disconnect": connections.enabled() and disconnect.enabled()},
+             "as_of": now, "directory_ref": identity.directory_ref(stats), "show_connections": activity_enabled(),
+             "show_activity": show_activity, "show_disconnect": disconnect.enabled()},
             headers={"Cache-Control": "no-store"},
         )
     return {"users": stats}
@@ -551,7 +552,7 @@ async def _terminate(request: Request, decision: disconnect.Decision, control_en
 
 async def _revocation_report(request: Request, response: Response, decision: lifecycle.Revocation):
     username = decision.name
-    control_enabled = disconnect.enabled() and connections.enabled()
+    control_enabled = disconnect.enabled()
     termination = await _terminate(request, decision, control_enabled)
     report = RevocationReport(username=username, disabled=decision.disabled,
                               authentication=decision.authentication, termination=termination)
@@ -612,7 +613,7 @@ async def delete_user(request: Request, response: Response, username: Username, 
     else:
         if activity := getattr(request.app.state, "activity", None):
             activity.forget(decision.ref)
-        termination = await _terminate(request, decision, disconnect.enabled() and connections.enabled())
+        termination = await _terminate(request, decision, disconnect.enabled())
         report = DeletedUser(deleted=username, authentication="removed", termination=termination)
         if decision.cancelled.is_set():
             report.superseded = True

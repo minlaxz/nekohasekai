@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse, Response, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import activity, auth, connections, disconnect, lifecycle, utils
+from . import activity, auth, disconnect, lifecycle, utils
 from .connections import LiveConnections
 from .routes.ssm import router as ssm_router
 from .ssm_api import SsmUnavailable
@@ -130,7 +130,7 @@ async def lifespan(app: FastAPI):
     # Run once at startup
     if not os.getenv("APP_ADMIN_PASSWORD"):
         logging.critical("APP_ADMIN_PASSWORD is not set: every /ssm request will be refused")
-    observer = activity.LastActivity(lifecycle.now) if connections.enabled() else None
+    observer = activity.LastActivity(lifecycle.now) if activity.enabled() else None
     app.state.activity = observer
     app.state.status = LiveStatus()
     live = app.state.connections = LiveConnections(observer)
@@ -138,7 +138,7 @@ async def lifespan(app: FastAPI):
     async def sweep(*, startup: bool = False) -> None:
         try:
             decisions = await lifecycle.reconcile(startup=startup)
-            live.control.recover(decisions, control_enabled=connections.enabled() and disconnect.enabled())
+            live.control.recover(decisions, control_enabled=disconnect.enabled())
         except Exception:
             logging.getLogger(__name__).warning("Reconciliation incomplete: could not check stored access")
 
