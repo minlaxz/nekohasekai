@@ -196,6 +196,44 @@ def probe_config(profile, socks, transfer, target):
     }
 
 
+def exchange_tcp(client, listener, payload):
+    client.sendall(payload)
+    with listener.accept()[0] as peer, peer.makefile("rb") as incoming, client.makefile("rb") as reply:
+        peer.settimeout(3)
+        assert incoming.read(len(payload)) == payload
+        peer.sendall(payload[::-1])
+        assert reply.read(len(payload)) == payload[::-1]
+
+
+def check_multiplex(root, profile, target, *, enabled):
+    socks, transfer = ports(2)
+    config = probe_config(profile, socks, transfer, target)
+    # sing-box forbids combining outbound multiplexing and UDP-over-TCP.
+    outbound = config["outbounds"][0].copy()
+    del outbound["udp_over_tcp"]
+    outbound["multiplex"] = {"enabled": True, "protocol": "smux", "max_connections": 1, "min_streams": 8}
+    config["outbounds"][0] = outbound
+    probe = root / "multiplex-probe.json"
+    probe.write_text(json.dumps(config))
+    with (running(["sing-box", "run", "-c", probe], socks),
+          socket.create_server((HOST, target)) as listener,
+          socket.create_connection((HOST, transfer), 3) as first):
+        listener.settimeout(3)
+        if enabled:
+            exchange_tcp(first, listener, b"first multiplexed stream")
+            with socket.create_connection((HOST, transfer), 3) as second:
+                exchange_tcp(second, listener, b"second multiplexed stream")
+        else:
+            first.sendall(b"unexpected multiplexed stream")
+            # The destination must never see a stream from this client.
+            ready, _, _ = select.select([listener, first], [], [], 3)
+            assert ready == [first], "multiplexed stream reached the destination or was not rejected"
+            try:
+                assert not first.recv(1), "multiplexed client received a response"
+            except ConnectionResetError:
+                pass
+
+
 def open_directory(stack, admin):
     if os.getenv("PHASE2_BROWSER") != "1":
         return None
@@ -409,6 +447,9 @@ def check_proxy(root, socks, ssm, profile, target, *, native_port, admin):
             assert control.get("/configs").raise_for_status().json()["mode"] == "Partial"
         assert (root / "client/cache.db").is_file()
         check_udp(public_port, private_port, ssm)
+        with socket.create_server((HOST, target)) as listener, socket.create_connection((HOST, transfer), 3) as tcp:
+            listener.settimeout(3)
+            exchange_tcp(tcp, listener, b"independent Shadowsocks TCP transfer")
         if admin:
             check_status(admin, transfer, target)
             check_user_connections(root, admin, transfer, target, ssm)
@@ -519,6 +560,8 @@ def exercise(tmp, legacy, handshake_port):
             if scenario == "missing":
                 secret_file.unlink()
             env["SING_BOX_API_ENABLED"] = "true" if enabled else "false"
+            restricted = scenario != "before-upgrade"
+            env["SING_BOX_DISABLE_MULTIPLEX"] = "true" if restricted else "false"
             live = enabled and not warning
             with ExitStack() as stack:
                 env["SING_BOX_API_PORT"] = str(native)
@@ -560,6 +603,7 @@ def exercise(tmp, legacy, handshake_port):
                 profile = subprocess.check_output([*curl, f"http://{HOST}:{fastapi}/c?j=alice&k={PSK}"])
                 check_proxy(root, socks, ssm, json.loads(profile), target, native_port=native if live else None,
                             admin=admin if scenario == "enabled" else None)
+                check_multiplex(root, json.loads(profile), target, enabled=not restricted)
                 saved = json.loads(subprocess.check_output([*curl, users + "/alice"]))
                 assert saved["uplinkBytes"] > 0
                 if scenario == "enabled":

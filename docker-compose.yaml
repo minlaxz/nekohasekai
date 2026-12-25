@@ -57,6 +57,7 @@ services:
       - SING_BOX_LOG_LEVEL
       - SING_BOX_API_ENABLED=${SING_BOX_API_ENABLED:-true}
       - SING_BOX_API_PORT=${SING_BOX_API_PORT:-9091}
+      - SING_BOX_DISABLE_MULTIPLEX=${SING_BOX_DISABLE_MULTIPLEX:-false}
     volumes:
       - sing-box-configs:/sing-box
     # Loggings and others

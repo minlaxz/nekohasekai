@@ -137,8 +137,23 @@ jqi "$runtime/server.json" '
 sing-box check -C "$runtime"
 
 # sing-box uses the index in the merged inbound list for an empty tag.
-ss_tags=$(jq -c '[.inbounds | to_entries[] | select(.value.type == "shadowsocks")
-    | if (.value.tag // "") == "" then (.key | tostring) else .value.tag end]' "$runtime/server.json")
+ss_inbounds=$(jq -c '[.inbounds | to_entries[] | select(.value.type == "shadowsocks")
+    | {index: .key, tag: (if (.value.tag // "") == "" then (.key | tostring) else .value.tag end)}]' \
+    "$runtime/server.json")
+ss_tags=$(printf '%s\n' "$ss_inbounds" | jq -c 'map(.tag)')
+managed_inbound=$(jq -ec --argjson ss "$ss_inbounds" '
+    [.services[]? | select(.type == "ssm-api") | .servers["/"] | select(. != null)] as $mapped
+    | select(($mapped | length) == 1)
+    | [$ss[] | select(.tag == $mapped[0])]
+    | select(length == 1) | .[0]' "$runtime/server.json") || managed_inbound=
+
+# Apply the control-release restriction to the protected proxy before adding the optional listener.
+if [ "${SING_BOX_DISABLE_MULTIPLEX:-false}" = true ]; then
+    [ -n "$managed_inbound" ] || die "cannot identify managed Shadowsocks inbound to disable multiplexing"
+    jqi "$runtime/server.json" --argjson inbound "$managed_inbound" \
+        '.inbounds[$inbound.index].multiplex.enabled = false'
+fi
+
 # Resolve before testing IPs, ahead of any operator route. Pin UDP flows to
 # the checked destination. Move an existing identical rule instead of adding it twice.
 jqi "$runtime/server.json" --arg level "${SING_BOX_LOG_LEVEL:-warn}" --argjson ss "$ss_tags" '
@@ -217,11 +232,10 @@ fi
 # Export only the effective SSM mapping. Legacy volumes can use an implicit numeric tag.
 # Failure to publish the tag must leave proxy service and instance monitoring available.
 publish_inbound() (
+    [ -n "$managed_inbound" ] || exit 1
     file=$(mktemp sing-box-api.inbound.XXXXXX) || exit 1
     trap 'rm -f "$file"' EXIT
-    jq -ec --argjson ss "$ss_tags" '
-        .services[] | select(.type == "ssm-api") | .servers["/"] as $tag
-        | select($ss | index($tag) != null) | $tag' "$runtime/server.json" > "$file" &&
+    printf '%s\n' "$managed_inbound" | jq -ec '.tag' > "$file" &&
         mv -fT "$file" sing-box-api.inbound
 )
 if ! publish_inbound; then

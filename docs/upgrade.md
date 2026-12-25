@@ -71,6 +71,14 @@ FastAPI stays running. The next connection reads the replacement file and refres
 
 To verify the procedure offline, run `SING_BOX=/path/to/sing-box uv run scaffolds/isolation.test.py` from the repository root with the pinned Linux binary. The test uses disposable volumes and local listeners. It pauses the proxy to check stale and unavailable readings, verifies rejection of the old credential after restart and waits for the same FastAPI process to recover. It also checks authentication, an unsupported gRPC peer, packet flows, separate 1 MiB transfers, SSM users and counters, profile delivery, ShadowTLS traffic and fallback after a collision or credential loss.
 
+## Shadowsocks multiplexing for the control release
+
+`SING_BOX_DISABLE_MULTIPLEX` defaults to `false` while connection control is gated. To qualify the transport change, set it to `true` in `.env` and run `docker compose up -d --no-deps sing-box`. Recreation briefly interrupts proxy connections. Init disables multiplexing on the managed Shadowsocks inbound in the staged Server config on both fresh and existing volumes. It applies the restriction with `SING_BOX_API_ENABLED=false` and when the optional native listener falls back. The persistent Server config and client Clash controller retain their settings.
+
+The shipped Profile config uses Shadowsocks over ShadowTLS for TCP and UDP-over-TCP v2. In the [transport test](../scaffolds/isolation.test.py), both transfers completed independently in both directions before and after the restriction with sing-box 1.14.2. A separate sing-box client using smux carried TCP before the change. With the restriction active, its stream closed or reset before reaching the destination, including during monitoring opt-out and listener fallback. Custom clients that enable multiplexing on this outbound must disable it and verify their TCP and UDP paths before upgrading. Use the shipped profile for UDP-over-TCP.
+
+Run the test above against the pinned binary before rollout. Keep the gate off if either shipped transfer fails. To opt out before the control release, unset `SING_BOX_DISABLE_MULTIPLEX` or set it to `false` and recreate the server. The next start uses the saved multiplex setting. Keep connection control gated when opting out or [rolling back to an older server image](rollback.md#verify-before-reopening-traffic). Connection termination remains best effort even with multiplexing disabled. Existing authenticated connections can survive access revocation.
+
 ## CSV compatibility and backups
 
 Upgrading an existing SQLite store keeps Mesh settings. No CSV import is needed. To preserve complete User records, including Mesh keys, routing defaults and IPv4 host aliases, back up `./data/users.db` with SQLite's backup command or stop `sing-box-api` before copying `./data/`. Protect the backup like `.env`.

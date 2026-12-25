@@ -122,6 +122,7 @@ Keep using the selected override for future Compose commands until intentionally
   ```
 
 - The merged persistent files show what a legacy image can restore. Check the running configuration too if Init stages a copy. Look for Clash on 7777, SSM on 8888, the native API on 9091 and any custom listeners. Only ShadowTLS should be published on the host. Check Caddy and proxy-client isolation separately. Older builds may lack the private-address protections, restore Clash or enable Shadowsocks multiplexing. Keep traffic blocked until management access is isolated. Recheck multiplexing with the intended clients before relying on disconnect behavior.
+- An older server can ignore `SING_BOX_DISABLE_MULTIPLEX`. For an image that stages a config, read the managed inbound's `multiplex.enabled` from `/dev/shm/sing-box.*/server.json` without printing credentials. For older images that run the persistent config, use the merged settings above. Verify that a real multiplexing client is rejected before enabling connection control. [Transport test and gate](upgrade.md#shadowsocks-multiplexing-for-the-control-release)
 - Compare authenticated admin Usage against raw SSM counters and reset baselines. Confirm SSM-only users, disabled users, PSKs, Mesh routing and WARP settings. Fetch a profile with an existing credential and test TCP and UDP-over-TCP. Keep secrets out of logs and release notes.
 
 ## Disposable drill

@@ -11,7 +11,7 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 real=$(command -v "${SING_BOX:-sing-box}" || true)
 if [ -n "${SING_BOX:-}" ] && [ -z "$real" ]; then echo "Missing $SING_BOX" >&2; exit 1; fi
 if [ -n "$real" ]; then real=$(realpath "$real"); fi
-unset SING_BOX_LOG_LEVEL SING_BOX_API_ENABLED SING_BOX_API_PORT
+unset SING_BOX_LOG_LEVEL SING_BOX_API_ENABLED SING_BOX_API_PORT SING_BOX_DISABLE_MULTIPLEX
 
 sspw=AAAAAAAAAAAAAAAAAAAAAA==  # 16 zero bytes: a well-formed SS-2022 server PSK
 mkdir -p "$tmp/bin" "$tmp/defaults"
@@ -88,6 +88,7 @@ is "$root/ran.json" '.log | [.level, .timestamp]' '[warn,true]'
 is "$root/ran.json" '.inbounds | map(.listen_port)' '[1111,2222]'
 is "$root/ran.json" '.services | map(select(.type == "ssm-api").cache_path)' '[cache/ssm-cache.json]'
 is "$root/ran.json" '.services | map(.type)' '[ssm-api,api]'
+is "$root/ran.json" '.inbounds[0].multiplex.enabled' true
 is "$root/ran.json" '.experimental.cache_file.path' cache.db
 digest=$(sha256sum < "$root/cache/ssm-cache.json")
 [ "$(cat "$root/cache/ssm-boots")" = "${digest%% *}" ]
@@ -131,6 +132,23 @@ is "$root/ran.json" '.services[1] | [.type, .listen, .listen_port, .dashboard]' 
 jq -e --rawfile key "$secret" '.services[1].secret == $key' "$root/ran.json" >/dev/null
 if grep -rFq -f "$secret" "$root/client" "$root/server"; then echo "secret leaked" >&2; exit 1; fi
 [ -f "$root/server/.configured" ]
+
+# Control-release opt-in applies to the staged SSM inbound only.
+gated="$tmp/gated"
+SING_BOX_DISABLE_MULTIPLEX=true run "$gated" 1111
+is "$gated/ran.json" '.inbounds[0].multiplex.enabled' false
+is "$gated/server/inbounds.json" '.inbounds[0].multiplex.enabled' true
+cmp "$gated/client/experimental.json" "$here/client/experimental.json"
+jq '.inbounds[0].multiplex.padding = true
+    | .inbounds += [.inbounds[0] | .tag = "custom-ss" | .listen_port = 3333 | .managed = false]' \
+    "$gated/server/inbounds.json" > "$tmp/gated-inbounds"
+cp "$tmp/gated-inbounds" "$gated/server/inbounds.json"
+SING_BOX_API_ENABLED=false SING_BOX_DISABLE_MULTIPLEX=true run "$gated" 1111
+is "$gated/ran.json" '.inbounds | map(select(.type == "shadowsocks") | .multiplex.enabled)' '[false,true]'
+is "$gated/ran.json" '.inbounds[0].multiplex.padding' true
+cmp "$tmp/gated-inbounds" "$gated/server/inbounds.json"
+SING_BOX_API_ENABLED=false SING_BOX_DISABLE_MULTIPLEX=false run "$gated" 1111
+is "$gated/ran.json" '.inbounds | map(select(.type == "shadowsocks") | .multiplex.enabled)' '[true,true]'
 
 # Rotation publishes a new inode without running Init or changing the active configuration.
 cp -R "$root/cache" "$tmp/before-rotation"
