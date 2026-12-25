@@ -121,6 +121,7 @@ def _managed_inbound() -> str:
 
 @dataclass(frozen=True)
 class ConnectionStream:
+    started: int
     inbound: str
     frames: AsyncIterator[ConnectionEvents]
     verify_instance: Callable[[], Awaitable[None]]
@@ -147,6 +148,6 @@ async def connection_stream() -> AsyncIterator[ConnectionStream]:
         request = SubscribeConnectionsRequest(interval=CONNECTION_INTERVAL * 1_000_000_000)
         stream = client.SubscribeConnections(request, metadata=metadata)
         try:
-            yield ConnectionStream(inbound, aiter(stream), verify_instance, close_connection)
+            yield ConnectionStream(started, inbound, aiter(stream), verify_instance, close_connection)
         finally:
             stream.cancel()

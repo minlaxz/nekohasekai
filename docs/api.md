@@ -173,7 +173,17 @@ curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
   -d 'username=alice' https://$APP_HOST/ssm/disable
 ```
 
-`200 {"username": "alice", "disabled": true}` (or `false` for enable). Disable removes the user from ssm-api before the response returns and keeps them out until enabled; the User record, PSK and Expiry are kept, and Renewal does not enable. Enable puts them back with the same PSK, unless they are Expired. Repeat calls are no-ops. A browser form submit is answered with `303` to `/ssm/server/v1/users`. `404` if the name has no User record, `403` to disable an admin entry.
+Disable saves the decision before reconciling SSM. The User record, PSK and Expiry are kept. Renewal leaves the user disabled. A browser form shows each outcome separately. A JSON client receives a report like this one.
+
+```json
+{"username":"alice","disabled":true,"authentication":"removed","termination":{"result":"gone","targets":2,"remaining":0,"new":0}}
+```
+
+- `removed` (200) means the API verified that SSM no longer lists this user. With [connection control enabled](upgrade.md#test-manual-disconnect), it then checks for surviving connections even without a dashboard viewer. See [Disconnect results](#disconnect-user) for the termination counts. The HTTP status describes authentication enforcement. Termination can still be `unavailable` or `unverified`.
+- `pending` (502) means SSM still lists the user. `uncertain` (502) means the API could not verify removal. `mismatch` (409) means the live credentials disagree. In all three cases the saved decision stands and termination is `not_attempted`. A cached profile may still authenticate. Check disputed credentials before retrying.
+- A repeated disable checks enforcement again. Include the directory's `identity_ref` to reject a replaced account. The browser's **Retry enforcement** form also binds to that specific disable decision. A superseded retry returns 409. Unknown users return 404 and the Admin flag blocks disable with 403.
+
+Enable returns `200 {"username":"alice","disabled":false}` or redirects the browser to the overview. It restores the same PSK unless the user is Expired.
 
 ### Delete a Managed user
 

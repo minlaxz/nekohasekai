@@ -42,6 +42,8 @@ Disabling a user blocks both requests regardless of Expiry. Renewal leaves a dis
 
 A cached profile can still authenticate to Shadowsocks until ssm-api removes the user. The API attempts removal on disable and checks for expired users at startup and every minute. Outages can delay removal, and existing connections may continue. Revoking Shadowsocks access leaves Mesh enrollment intact. Revoke enrolled devices separately in Headscale.
 
+After **Disable user**, check stored access, Shadowsocks authentication and connection termination separately. **Retry enforcement** checks that the original account is still disabled. With [Phase 3 control enabled](upgrade.md#test-manual-disconnect), FastAPI attempts to close attributable connections after verifying SSM removal. It can retry after about 5, 15 and 60 seconds while the same decision, user and sing-box instance still apply. Manual Disconnect remains a single attempt. Even a verified result describes only the connections observed at that time.
+
 Use the eye icon inside a Mesh or WARP key field to reveal or hide just that key.
 
 ## Mesh key

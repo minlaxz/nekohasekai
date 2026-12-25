@@ -257,11 +257,13 @@ def test_set_expiry_does_not_enable(ssm, frozen):
 
 def test_disable_takes_the_user_out_and_keeps_the_record(ssm, frozen):
     store.update("alice", expires_at="2026-12-01T00:00:00+00:00")
-    entry = asyncio.run(lifecycle.disable("alice"))
-    assert entry["disabled"] is True and store.get("alice") == entry
+    assert asyncio.run(lifecycle.disable("alice")).authentication == "removed"
+    entry = store.get("alice")
+    assert entry and entry["disabled"] is True
     assert (entry["password"], entry["expires_at"]) == ("a" * 20 + "==", "2026-12-01T00:00:00+00:00")
     assert "alice" not in ssm.users
-    assert asyncio.run(lifecycle.disable("alice")) == entry  # repeat: no-op
+    assert asyncio.run(lifecycle.disable("alice")).authentication == "removed"
+    assert store.get("alice") == entry
 
 
 def test_disable_admin_entry_raises_admin_entry(ssm):
@@ -620,7 +622,9 @@ def test_conflicting_disabled_import_never_removes_or_rotates_live_key(ssm, froz
     assert _import(HEADER, BOB.replace(",,false", ",,true")) == ["bob"]
     assert ssm.users["bob"] == live
     asyncio.run(lifecycle.reconcile())
-    for change in (lifecycle.enable, lifecycle.disable, lifecycle.delete, lambda name: lifecycle.renew(name, 1)):
+    assert asyncio.run(lifecycle.disable("bob")).authentication == "mismatch"
+    assert ssm.users["bob"] == live
+    for change in (lifecycle.enable, lifecycle.delete, lambda name: lifecycle.renew(name, 1)):
         with pytest.raises(lifecycle.IdentityMismatch):
             asyncio.run(change("bob"))
         assert ssm.users["bob"] == live

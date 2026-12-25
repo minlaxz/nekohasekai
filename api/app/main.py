@@ -143,6 +143,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         scheduler.shutdown()  # type: ignore
+        await app.state.connections.control.shutdown()
         await app.state.connections.close()
         await app.state.status.close()
         if observer:

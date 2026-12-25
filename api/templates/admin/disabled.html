@@ -1,0 +1,43 @@
+{% extends "admin/base.html" %}
+{% block title %}Disable user{% endblock %}
+{% block content %}
+<header class="page-head"><div>
+  <a class="eyebrow" href="/ssm/server/v1/users">Workspace / Overview</a>
+  <h1>Disable {{ decision.name }}</h1>
+</div></header>
+<section class="panel form result">
+  <p><b>Stored access</b> &middot; Disabled. The User record and PSK were kept.</p>
+  <p><b>Shadowsocks authentication</b> &middot;
+    {% if decision.authentication == "removed" %}Removal verified in SSM.
+    {% elif decision.authentication == "pending" %}Removal pending. Cached profiles can still authenticate.
+    {% elif decision.authentication == "uncertain" %}Could not verify removal. Cached profiles may still work.
+    {% else %}Identity mismatch. Verify the live credentials before retrying.{% endif %}
+  </p>
+  <p><b>Termination</b> &middot;
+    {% if termination.result == "not_attempted" %}No attempt until SSM removal is verified.
+    {% elif termination.result == "unavailable" %}Connection control unavailable.
+    {% elif termination.result == "busy" %}Another connection operation is in progress.
+    {% elif termination.result == "no_targets" %}No attributable open connections observed.
+    {% elif termination.result == "gone" %}All targeted connections were gone at verification.
+    {% elif termination.result in ("partial", "failed") %}Some targeted connections remain open.
+    {% elif termination.result == "unverified" %}Could not verify the close attempts.
+    {% else %}Could not safely identify targets. Check the directory before retrying.{% endif %}
+    {% if termination.targets %}Targeted {{ termination.targets }}.
+      {% if termination.remaining is not none %}Remaining {{ termination.remaining }}. New {{ termination.new }}.{% endif %}
+    {% endif %}
+  </p>
+  {% if decision.cancelled.is_set() %}<p>A later access change superseded this result. Check the directory.</p>{% endif %}
+  <p class="muted">Revoking Shadowsocks access leaves Mesh enrollment intact. Revoke devices separately in Headscale.</p>
+  <div class="toolbar">
+    {% if retryable and not decision.cancelled.is_set() %}
+      <form method="post" action="/ssm/disable">
+        <input type="hidden" name="username" value="{{ decision.name }}">
+        <input type="hidden" name="identity_ref" value="{{ decision.ref }}">
+        <input type="hidden" name="retry" value="{{ decision.token }}">
+        <button class="primary">Retry enforcement</button>
+      </form>
+    {% endif %}
+    <a class="button" href="/ssm/server/v1/users">Back to overview</a>
+  </div>
+</section>
+{% endblock %}

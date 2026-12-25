@@ -81,9 +81,9 @@ Run the test above against the pinned binary before rollout. Keep the gate off i
 
 ## Test manual Disconnect
 
-Manual [Disconnect user](api.md#disconnect-user) defaults to off pending Phase 3 qualification. After checking the multiplex restriction with the updated server, set `SING_BOX_CONTROL_ENABLED=true` in `.env` and recreate FastAPI with `docker compose up -d --no-deps sing-box-api`. Leave native monitoring and per-user activity enabled. Expand a non-admin row and check the name and count before confirming. The offline test above uses two real profiles, interrupts Bob’s TCP transfer, reopens it with the same credentials and verifies that Alice’s original socket still transfers data.
+Manual [Disconnect user](api.md#disconnect-user) and termination on disable default to off pending Phase 3 qualification. After checking the multiplex restriction with the updated server, set `SING_BOX_CONTROL_ENABLED=true` in `.env` and recreate FastAPI with `docker compose up -d --no-deps sing-box-api`. Leave native monitoring and per-user activity enabled. Expand a non-admin row and check the name and count before confirming. The offline test above uses two real profiles, interrupts Bob’s TCP transfer, reopens it with the same credentials and verifies that Alice’s original socket still transfers data.
 
-To withdraw the action, unset `SING_BOX_CONTROL_ENABLED` and recreate FastAPI. Do this before rolling back the proxy or restoring multiplexing. The existing Compose log rotation covers manual attempts. The application records UTC time, confirmed username, manual reason, aggregate counts, outcome and error category. Unconfirmed names are omitted from the audit data. The shared Admin credential cannot identify an individual operator.
+To turn off both actions, unset `SING_BOX_CONTROL_ENABLED` and recreate FastAPI. Do this before rolling back the proxy or restoring multiplexing. The existing Compose log rotation covers manual and automatic attempts. The application records UTC time, confirmed username, reason (`manual` or `disable`), aggregate counts, outcome and error category. Unconfirmed names are omitted from the audit data. The shared Admin credential cannot identify an individual operator.
 
 ## CSV compatibility and backups
 

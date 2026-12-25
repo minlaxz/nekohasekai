@@ -174,13 +174,13 @@ class LiveConnections(LiveFeed[UserConnections]):
     def __init__(self, activity: LastActivity | None) -> None:
         super().__init__(UserConnections, "connections")
         self._activity = activity
-        self.control = disconnect.ManualDisconnect(self)
+        self.control = disconnect.ConnectionControl(self)
         self._revision = store.ambiguity_revision
 
-    def view(self) -> UserConnections:
+    def view(self, *, viewer: bool = True) -> UserConnections:
         if not enabled():
             return UserConnections("Disabled")
-        sample = super().view()
+        sample = super().view(viewer=viewer)
         if sample.availability == "Live" and self._revision != store.ambiguity_revision:
             return UserConnections("Stale", sample.observed_at)
         return sample
@@ -194,6 +194,7 @@ class LiveConnections(LiveFeed[UserConnections]):
     async def _observe_connections(self) -> None:
         boot = usage.confirmed_boot()
         async with native.connection_stream() as stream:
+            self.control.connected(stream)
             window = ConnectionWindow(stream.inbound, boot)
             self._connecting()
             try:

@@ -996,7 +996,8 @@ def test_disconnect_rechecks_the_confirmed_identity_and_instance(
 
 @pytest.mark.parametrize("fault, result", [("success", "failed"), ("missing", "failed"),
                                            ("unavailable", "unavailable"), ("lost", "unverified")])
-def test_disconnect_needs_positive_verification(control, browser, fault, result, caplog):
+def test_disconnect_needs_positive_verification(control, browser, fault, result, caplog, monkeypatch):
+    monkeypatch.setattr("app.disconnect.RETRY_SECONDS", (0.05,))
     caplog.set_level(logging.INFO)
     control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("target", "bob")]))
     if fault in ("missing", "unavailable"):
@@ -1012,6 +1013,8 @@ def test_disconnect_needs_positive_verification(control, browser, fault, result,
     assert "private-native-error" not in caplog.text + response.text
     if fault == "missing":
         assert "error=not_found" in caplog.text
+        with pytest.raises(Empty):
+            control.closes.get(timeout=0.25)
 
 
 def test_disconnect_bounds_closes_and_allows_usage_reads_while_rpc_is_delayed(control, browser):
@@ -1118,3 +1121,114 @@ def test_disconnect_honors_admin_protection_added_during_native_probe(control, b
             control.probe_gate.set()
         assert pending.result(timeout=1).status_code == 403
     assert control.closes.empty()
+
+
+def test_disable_without_viewers_verifies_removal_despite_partial_sweep(
+    control, browser, fake_ssm, user_store, monkeypatch, caplog,
+):
+    caplog.set_level(logging.INFO)
+    user_store.add(name="bob", password="b" * 20 + "==")
+    user_store.add(name="carol", password="c" * 20 + "==")
+
+    async def fail_add(name, key):
+        from app.ssm_api import SsmUnavailable
+        raise SsmUnavailable("private-ssm-error")
+
+    monkeypatch.setattr(fake_ssm, "add_user", fail_add)
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[
+        opened("private-target", "bob"), opened("untouched"), opened("private-other", "bob", "other"),
+    ]))
+    form = {"username": "bob", "identity_ref": directory(browser)["bob"]}
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(browser.post, "/ssm/disable", data=form, auth=ADMIN)
+        assert control.closes.get(timeout=2) == "private-target"
+        assert "bob" not in fake_ssm.users
+        control.batches.put(pb.ConnectionEvents(events=[
+            pb.ConnectionEvent(type=pb.CONNECTION_EVENT_CLOSED, id="private-target", connection=pb.Connection()),
+        ]))
+        reply = pending.result(timeout=4).raise_for_status()
+    assert reply.json() == {
+        "username": "bob", "disabled": True, "authentication": "removed",
+        "termination": {"result": "gone", "targets": 1, "remaining": 0, "new": 0},
+    }
+    assert control.connections_closed.wait(1) and control.closes.empty()
+    assert "reason=disable targets=1 result=gone" in caplog.text
+    for value in ("private-target", "private-other", "private-ssm-error", "b" * 24):
+        assert value not in reply.text + caplog.text
+    control.batches.put(pb.ConnectionEvents(reset=True))
+    again = browser.post("/ssm/disable", data=form, auth=ADMIN).raise_for_status().json()
+    assert again["termination"]["result"] == "no_targets"
+    assert control.closes.empty()
+
+
+def test_disable_reuses_live_feed_and_retries_only_survivors_without_blocking_access(
+    control, browser, fake_ssm, user_store, monkeypatch, caplog,
+):
+    monkeypatch.setattr("app.disconnect.RETRY_SECONDS", (0.15,), raising=False)
+    user_store.add(name="bob", password="b" * 20 + "==")
+    fake_ssm.stats_rows = [{"username": "alice", "uplinkBytes": 100}]
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("survivor", "bob"), opened("unrelated")]))
+    wait_for_users(browser)
+    control.close_gate.clear()
+    control.close_errors["survivor"] = grpc.StatusCode.UNAVAILABLE
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(browser.post, "/ssm/disable", auth=ADMIN, data={"username": "bob"})
+        assert control.closes.get(timeout=1) == "survivor"
+        try:
+            assert "alice" in pool.submit(directory, browser).result(timeout=1)
+            profile = pool.submit(browser.get, "/help", params={"j": "alice", "k": "a" * 20 + "=="})
+            assert profile.result(timeout=1).status_code == 200
+            reset = pool.submit(browser.post, "/ssm/reset-usage", auth=ADMIN, data={"username": "alice"})
+            assert reset.result(timeout=1).status_code == 200
+        finally:
+            control.close_gate.set()
+        reply = pending.result(timeout=4).raise_for_status()
+    assert reply.json()["termination"] == {"result": "unavailable", "targets": 1, "remaining": 1, "new": 0}
+    assert "private-native-error" not in reply.text + caplog.text
+    assert control.closes.get(timeout=1) == "survivor"
+    assert control.connection_subscriptions == 1 and not control.connections_closed.is_set()
+    assert "bob" not in fake_ssm.users
+
+
+@pytest.mark.parametrize("change", ["enable", "replace", "restart"])
+def test_disable_retry_cannot_cross_policy_identity_or_instance_change(
+    control, browser, user_store, fake_ssm, monkeypatch, change,
+):
+    monkeypatch.setattr("app.disconnect.RETRY_SECONDS", (0.5,))
+    user_store.add(name="bob", password="b" * 20 + "==")
+    form = {"username": "bob"}
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("original", "bob")]))
+    reply = browser.post("/ssm/disable", data=form, auth=ADMIN).raise_for_status()
+    assert reply.json()["termination"]["result"] == "failed"
+    assert control.closes.get(timeout=1) == "original"
+    assert control.connections_closed.wait(1)
+    control.connections_closed.clear()
+    if change == "enable":
+        browser.post("/ssm/enable", data=form, auth=ADMIN).raise_for_status()
+    elif change == "replace":
+        browser.post("/ssm/delete", data=form, auth=ADMIN).raise_for_status()
+        browser.post("/ssm/create", data={**form, "months": 1}, auth=ADMIN).raise_for_status()
+    else:
+        control.started += 1
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("replacement", "bob")]))
+    if change == "restart":
+        assert control.connections_closed.wait(2)
+    else:
+        assert "bob" in fake_ssm.users
+        assert not control.connections_closed.wait(0.8)
+        assert control.connection_subscriptions == 1
+    assert control.closes.empty()
+
+
+def test_disable_refuses_admin_cross_origin_and_disputed_control(control, browser, user_store, fake_ssm):
+    user_store.add(name="bob", password="b" * 20 + "==")
+    form = {"username": "bob"}
+    assert browser.post("/ssm/disable", auth=ADMIN, data={"username": "alice"}).status_code == 403
+    assert browser.post("/ssm/disable", auth=ADMIN, data=form, headers={"Origin": "https://other.test"}).status_code == 403
+    assert "alice" in fake_ssm.users and "bob" in fake_ssm.users
+    fake_ssm.users["bob"]["uPSK"] = "x" * 24
+    reply = browser.post("/ssm/disable", auth=ADMIN, data=form)
+    assert reply.status_code == 409 and reply.json()["authentication"] == "mismatch"
+    assert reply.json()["termination"]["result"] == "not_attempted"
+    assert fake_ssm.users["bob"]["uPSK"] == "x" * 24
+    assert control.connection_subscriptions == 0 and control.closes.empty()

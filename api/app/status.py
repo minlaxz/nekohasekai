@@ -77,19 +77,26 @@ class LiveFeed(ABC, Generic[Sample]):
             self._live_since = received
         self._received = received
 
-    def view(self) -> Sample:
+    def view(self, *, viewer: bool = True) -> Sample:
         if (os.getenv("SING_BOX_API_ENABLED") or "true") != "true":
             return self._sample("Disabled")
         loop = asyncio.get_running_loop()
         if self._task is None or self._task.done():
             self._connecting()
             self._task = loop.create_task(self._observe())
-        if self._idle:
-            self._idle.cancel()
-        self._idle = loop.call_later(IDLE_SECONDS, self._task.cancel)
+            self._idle = None
+        if viewer or self._idle:
+            if self._idle:
+                self._idle.cancel()
+            self._idle = loop.call_later(IDLE_SECONDS, self._task.cancel)
         if self._snapshot.availability in ("Connecting", "Live") and monotonic() - self._received >= STALE_SECONDS:
             return self._sample("Stale", self._snapshot.observed_at)
         return self._snapshot
+
+    async def release(self) -> None:
+        """Stop temporary work unless a viewer has claimed the same subscription."""
+        if self._idle is None:
+            await self.close()
 
     async def _observe(self) -> None:
         backoff = 1

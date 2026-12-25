@@ -77,6 +77,11 @@ class DisabledSet(BaseModel):
     disabled: bool
 
 
+class DisableReport(DisabledSet):
+    authentication: lifecycle.Authentication
+    termination: disconnect.Result
+
+
 class Stats(BaseModel):
     users: List[Dict[str, Any]]
 
@@ -510,18 +515,37 @@ def _disabled_set(request: Request, entry: Dict[str, Any]):
 
 @router.post(
     "/disable",
-    response_model=DisabledSet,
+    response_model=DisableReport,
     summary="Disable a Managed user",
-    description=(
-        "Form-encoded `username`. Removes the user from ssm-api and keeps them out until enabled; "
-        "the User record, PSK and Expiry are kept. Renewal does not enable. Repeat calls are no-ops. "
-        "Browser form submits are redirected to the stats page. 404 if the user has no User record, "
-        "403 for an admin entry."
-    ),
-    responses={403: {"description": "Admin entry"}, 404: {"description": "Unknown username"}},
+    description="Save disabled access, check Shadowsocks authentication and report surviving connections separately.",
+    responses={403: {"description": "Admin entry"}, 404: {"description": "Unknown username"},
+               409: {"description": "Identity or policy changed"}, 502: {"model": DisableReport}},
 )
-async def disable_user(request: Request, username: Username, identity_ref: IdentityRef = None):
-    return _disabled_set(request, await lifecycle.disable(username, identity_ref))
+async def disable_user(request: Request, response: Response, username: Username, identity_ref: IdentityRef = None,
+                       retry: Annotated[str | None, Form()] = None):
+    require_same_origin(request)
+    decision = await lifecycle.disable(username, identity_ref, retry)
+    if decision.authentication != "removed":
+        termination = disconnect.Result("not_attempted")
+        disconnect.audit(username, "disable", termination, decision.authentication)
+    elif disconnect.enabled() and connections.enabled():
+        termination = await request.app.state.connections.control.terminate(decision)
+    else:
+        termination = disconnect.Result("unavailable")
+        disconnect.audit(username, "disable", termination, "disabled")
+    report = DisableReport(username=username, disabled=True, authentication=decision.authentication,
+                           termination=termination)
+    response.headers["Cache-Control"] = "no-store"
+    response.status_code = {"removed": 200, "mismatch": 409}.get(decision.authentication, 502)
+    if wants_html(request):
+        retryable = (decision.authentication in ("pending", "uncertain") or
+                     (termination.needs_retry() and disconnect.enabled() and connections.enabled()))
+        return templates.TemplateResponse(
+            request, "admin/disabled.html",
+            {"decision": decision, "termination": termination, "retryable": retryable},
+            status_code=response.status_code, headers={"Cache-Control": "no-store"},
+        )
+    return report
 
 
 @router.post(

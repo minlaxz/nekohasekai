@@ -757,7 +757,14 @@ def test_admin_flag_requires_an_enabled_record_and_explicit_state(client):
 def test_disable_enable_json(client, frozen, path, disabled):
     r = client.post(path, data={"username": "alice"}, headers=JSON)
     assert r.status_code == 200, r.text
-    assert r.json() == {"username": "alice", "disabled": disabled}
+    if disabled:
+        assert r.headers["cache-control"] == "no-store"
+        assert r.json() == {
+            "username": "alice", "disabled": True, "authentication": "removed",
+            "termination": {"result": "unavailable", "targets": 0, "remaining": None, "new": None},
+        }
+    else:
+        assert r.json() == {"username": "alice", "disabled": False}
 
 
 @pytest.mark.parametrize("path", ["/ssm/disable", "/ssm/delete"])
@@ -768,8 +775,24 @@ def test_admin_entry_is_403(client, path):
     assert "root" in client.ssm.users and "root" in _store_names(client)
 
 
-@pytest.mark.parametrize("path", ["/ssm/disable", "/ssm/enable", "/ssm/delete"])
-def test_disable_enable_delete_html_redirects_to_stats(client, frozen, path):
+def test_disable_html_reports_saved_policy_and_rejects_retry_after_enable(client, frozen):
+    form = {"username": "alice"}
+    client.ssm.down = True
+    reply = client.post("/ssm/disable", data=form, headers=HTML)
+    assert reply.status_code == 502 and reply.headers["cache-control"] == "no-store"
+    assert "Disabled" in reply.text and "Could not verify" in reply.text
+    assert "Termination" in reply.text and "No attempt" in reply.text
+    assert "Mesh enrollment" in reply.text
+    assert "Retry enforcement" in reply.text
+    retry = reply.text.split('name="retry" value="')[1].split('"')[0]
+    client.ssm.down = False
+    client.post("/ssm/enable", data=form, headers=JSON).raise_for_status()
+    assert client.post("/ssm/disable", data={**form, "retry": retry}, headers=JSON).status_code == 409
+    assert not activity_row(client)["disabled"] and "alice" in client.ssm.users
+
+
+@pytest.mark.parametrize("path", ["/ssm/enable", "/ssm/delete"])
+def test_enable_delete_html_redirects_to_stats(client, frozen, path):
     r = client.post(path, data={"username": "alice"}, headers=HTML, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/ssm/server/v1/users"
 
@@ -1729,7 +1752,10 @@ def test_failed_ssm_removal_and_renewal_leave_disabled_profile_blocked(mesh_clie
 
     with monkeypatch.context() as patch:
         patch.setattr(client.ssm, "remove_user", fail_removal)
-        assert client.post("/ssm/disable", data=form, headers=JSON).status_code == 502
+        reply = client.post("/ssm/disable", data=form, headers=JSON)
+        assert reply.status_code == 502
+        assert reply.json()["disabled"] and reply.json()["authentication"] == "pending"
+        assert reply.json()["termination"]["result"] == "not_attempted"
         _assert_profile_denied(client, ALICE_PROFILE)
         row = activity_row(client)
         assert row["identity"] == "Matched" and row["disabled"] and row["last_fetch"] is None
@@ -1902,7 +1928,10 @@ def test_bulk_reset_from_an_old_dashboard_does_not_reset_a_replacement(client):
 def test_failed_ssm_check_does_not_lose_disable_policy(mesh_client):
     mesh_client.ssm.down = True
     form = {"username": "alice"}
-    assert mesh_client.post("/ssm/disable", headers=JSON, data=form).status_code == 502
+    reply = mesh_client.post("/ssm/disable", headers=JSON, data=form)
+    assert reply.status_code == 502
+    assert reply.json()["disabled"] and reply.json()["authentication"] == "uncertain"
+    assert reply.json()["termination"]["result"] == "not_attempted"
     mesh_client.ssm.down = False
     assert mesh_client.get("/c", params=ALICE_PROFILE).status_code == 400
     assert mesh_client.get("/help", params=ALICE_PROFILE).status_code == 404

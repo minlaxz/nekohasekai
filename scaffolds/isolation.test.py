@@ -350,10 +350,28 @@ def check_user_connections(root, admin, transfer, target, ssm):
             rapid.close()
             assert rapid_peer.makefile("rb").read(len(payload)) == payload
             rapid_peer.close()
-            after_rapid = expect(2, 1, lambda sample: sample["observed_at"] != after_close["observed_at"])
+            expect(2, 1, lambda sample: sample["observed_at"] != after_close["observed_at"])
 
-            admin.post("/ssm/disable", data={"username": "bob"}).raise_for_status()
-            after_removal = expect(2, 1, lambda sample: sample["observed_at"] != after_rapid["observed_at"])
+            disabled = admin.post("/ssm/disable", timeout=16, data={
+                "username": "bob", "identity_ref": refs["bob"],
+            }).raise_for_status().json()
+            assert disabled["disabled"] and disabled["authentication"] == "removed"
+            assert disabled["termination"] == {"result": "gone", "targets": 1, "remaining": 0, "new": 0}
+            try:
+                assert not bob.recv(1)
+            except ConnectionResetError:
+                pass
+            alice.sendall(payload)
+            assert alice_peer.makefile("rb").read(len(payload)) == payload
+            expect(2, 0)
+            assert admin.get("/help", params={"j": "bob", "k": created["uPSK"]}).status_code == 404
+            admin.post("/ssm/enable", data={"username": "bob"}).raise_for_status()
+            bob, bob_peer = connect(port)
+            reconnected = expect(2, 1)
+
+            # Keep exercising Phase 2 attribution after a policy-only revocation.
+            admin.post("/ssm/expiry", data={"username": "bob", "expires_at": "2020-01-01"}).raise_for_status()
+            after_removal = expect(2, 1, lambda sample: sample["observed_at"] != reconnected["observed_at"])
             idle = expect(2, 1, lambda sample: sample["observed_at"] != after_removal["observed_at"]
                           and rate(sample, "bob", "upload") == 0)
             assert not idle["traffic_after_revocation"]
@@ -627,6 +645,7 @@ def exercise(tmp, legacy, handshake_port):
                 if scenario == "enabled":
                     audit = log_contents(api_log)
                     assert b'reason=manual targets=1 result=gone' in audit
+                    assert b'reason=disable targets=1 result=gone' in audit
                     assert b"/ssm/disconnect" not in audit and b"private-test-id" not in audit
                     assert f"http://{HOST}:{ssm}/server/v1/users/bob".encode() not in audit
                     old_secret = secret

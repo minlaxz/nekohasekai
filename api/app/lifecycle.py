@@ -1,6 +1,7 @@
 """Managed user lifecycle: the rules for changing User records and keeping ssm-api in line with them.
 Knows nothing about HTTP; main.py maps the domain errors below to responses."""
 
+import asyncio
 import base64
 import calendar
 import csv
@@ -11,9 +12,9 @@ import re
 import secrets
 import string
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -227,11 +228,15 @@ async def profile_record(username: str, psk: str, quota: int, delivery: ProfileD
         return entry or {}
 
 
-async def check_disconnect(username: str, ref: str) -> tuple[int, int]:
+async def check_disconnect(username: str, ref: str, decision: "DisableDecision | None" = None) -> tuple[int, int]:
     async with _target(username, ref) as entry:
         if entry and entry["admin"]:
             raise AdminEntry(username)
         live = await _checked_live(username, entry, ref)
+        if decision:
+            confirm_disabled(decision)
+            if live:
+                raise StaleIdentity()
         if not live and not (entry and is_out(entry, now())):
             raise StaleIdentity()
         return identity.membership_revision()
@@ -316,6 +321,7 @@ async def delete(username: str, ref: str | None = None) -> None:
         store.delete(username, boot_offset=usage.confirmed_boot())
         identity.forget(username)
         _revoked_since.pop(username, None)
+        _cancel_disable(username)
 
 
 # --- Renewal, Expiry, disable and enable -----------------------------------------
@@ -370,6 +376,8 @@ async def _set_access(previous: Dict[str, Any], at: datetime, **fields: Any) -> 
 def _save_access(previous: dict, fields: dict) -> dict:
     name = previous["name"]
     entry = _update(name, **fields)
+    if not entry["disabled"]:
+        _cancel_disable(name)
     at = now()
     if is_out(entry, at):
         _revoked_since[name] = (entry["identity_ref"], revocation_started(previous, at) or at)
@@ -393,13 +401,60 @@ async def set_admin(username: str, admin: bool, ref: str | None = None) -> Dict[
         return _update(username, admin=admin)
 
 
-async def disable(username: str, ref: str | None = None) -> Dict[str, Any]:
-    """Out of ssm-api until enabled; the User record, PSK and Expiry are kept."""
+Authentication = Literal["removed", "pending", "uncertain", "mismatch"]
+_disables: dict[str, "DisableDecision"] = {}
+
+
+@dataclass(frozen=True)
+class DisableDecision:
+    name: str
+    ref: str
+    token: str
+    boot: int
+    authentication: Authentication
+    cancelled: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+def _cancel_disable(name: str) -> None:
+    previous = _disables.pop(name, None)
+    if previous:
+        previous.cancelled.set()
+
+
+def confirm_disabled(decision: DisableDecision) -> None:
+    entry = store.get(decision.name)
+    if (not entry or not entry["disabled"] or entry["admin"] or entry["identity_ref"] != decision.ref
+            or decision.cancelled.is_set() or usage.confirmed_boot() != decision.boot):
+        raise StaleIdentity()
+
+
+async def disable(username: str, ref: str | None = None, retry: str | None = None) -> DisableDecision:
+    """Commit policy first. A sweep error alone says nothing about this user's removal."""
     async with _target(username, ref):
         previous = _get(username)
         if previous["admin"]:
             raise AdminEntry(username)
-        return await _set_access(previous, now(), disabled=True)
+        current = _disables.get(username)
+        if retry is not None and (not previous["disabled"] or not current or current.token != retry):
+            raise StaleIdentity()
+        entry = _save_access(previous, {"disabled": True})
+        _cancel_disable(username)
+        boot = usage.confirmed_boot()
+        try:
+            await _reconcile()
+        except ssm_api.SsmUnavailable:
+            pass  # The failed operation may even have succeeded upstream.
+        authentication: Authentication
+        try:
+            live = await _checked_live(username, entry)
+            authentication = "pending" if live else "removed"
+        except ssm_api.SsmUnavailable:
+            authentication = "uncertain"
+        except IdentityMismatch:
+            authentication = "mismatch"
+        decision = DisableDecision(username, entry["identity_ref"], secrets.token_hex(16), boot, authentication)
+        _disables[username] = decision
+        return decision
 
 
 async def enable(username: str, ref: str | None = None) -> Dict[str, Any]:
