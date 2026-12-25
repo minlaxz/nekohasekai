@@ -1,0 +1,40 @@
+name: Qualify connection control
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        drill: [upgrade, resources]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build candidate images and extract sing-box
+        run: |
+          docker build -q -t candidate-server scaffolds
+          docker build -q -t candidate-api api
+          id=$(docker create candidate-server)
+          docker cp "$id:/usr/local/bin/sing-box" "$RUNNER_TEMP/sing-box"
+          docker rm "$id"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          python -m pip install -q -r api/requirements.txt
+      - name: Test fresh and legacy volumes, TCP, UDP-over-TCP and smux
+        if: matrix.drill == 'upgrade'
+        run: |
+          sh scaffolds/entrypoint.test.sh
+          python -u scaffolds/isolation.test.py
+      - name: Check recovery or measure concurrent control
+        run: |
+          sing-box version
+          sudo systemctl set-property --runtime phase1.slice MemoryMax=2G MemorySwapMax=2G
+          sudo env PATH="$PATH" prlimit --nofile=16384:16384 "$(which python)" -u scripts/phase3.py "${{ matrix.drill }}"

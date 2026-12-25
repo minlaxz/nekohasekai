@@ -252,6 +252,13 @@ record_boot() {
         digest=$(printf '' | sha256sum)
     fi
     printf '%s\n' "${digest%% *}" >> cache/ssm-boots
+    # A Phase 2 image appends a checkpoint but leaves this offset behind.
+    # Missing or stale evidence keeps the API read-only, including after rollback.
+    if [ "${SING_BOX_DISABLE_MULTIPLEX:-false}" = true ]; then
+        stat -c %s cache/ssm-boots > cache/ssm-control-boot.tmp &&
+            mv -fT cache/ssm-control-boot.tmp cache/ssm-control-boot ||
+            echo "entrypoint: warning: cannot publish connection control readiness" >&2
+    fi
 }
 
 # sing-box check doesn't bind. On 1.14.2 a failed API bind is reported by the

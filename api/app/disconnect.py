@@ -27,7 +27,7 @@ RETRY_SECONDS = (5, 15, 60)
 
 
 def enabled() -> bool:
-    return os.getenv("SING_BOX_CONTROL_ENABLED") == "true"
+    return os.getenv("SING_BOX_CONTROL_ENABLED") == "true" and native.control_ready()
 
 
 @dataclass(frozen=True)
@@ -271,7 +271,7 @@ class ConnectionControl:
 
     def _current(self, stream: native.ConnectionStream) -> bool:
         sample = self.feed.view(viewer=False)
-        return (self.stream is stream and self.window is not None and not self.window.incomplete
+        return (enabled() and self.stream is stream and self.window is not None and not self.window.incomplete
                 and self.window.boot == usage.confirmed_boot() and sample.availability == "Live" and sample.complete)
 
     async def _recheck(self, offer: Confirmation, stream: native.ConnectionStream,

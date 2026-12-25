@@ -136,6 +136,7 @@ if grep -rFq -f "$secret" "$root/client" "$root/server"; then echo "secret leake
 # Control-release opt-in applies to the staged SSM inbound only.
 gated="$tmp/gated"
 SING_BOX_DISABLE_MULTIPLEX=true run "$gated" 1111
+[ "$(cat "$gated/cache/ssm-control-boot")" = 65 ]
 is "$gated/ran.json" '.inbounds[0].multiplex.enabled' false
 is "$gated/server/inbounds.json" '.inbounds[0].multiplex.enabled' true
 cmp "$gated/client/experimental.json" "$here/client/experimental.json"

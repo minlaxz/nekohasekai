@@ -209,7 +209,7 @@ async def overload(admin, groups, flows, online, tabs, server):
             users = snapshot["user_connections"]
             return (snapshot["availability"] == "Live" and snapshot["open_connections"] == len(flows) + 1
                     and users["availability"] in ("Unavailable", "Connecting") and not users["complete"]
-                    and users["counts"] == users["rates"] == {})
+                    and users["counts"] == users["rates"] == users["disconnect_tokens"] == {})
 
         await wait_until(lambda: status(admin), no_user_detail, "load shedding")
         await sample("overload", groups, admin, flows, online, tabs, 10, check=no_user_detail)
@@ -233,15 +233,15 @@ async def overload(admin, groups, flows, online, tabs, server):
                  check=lambda snapshot: counted(snapshot, len(flows)))
 
 
-async def measure(root, gateway, *, enabled, stress):
+async def measure(root, gateway, *, enabled, stress, control=False, intervention=None):
     count, online, total, tabs = (200, 50, 2000, 5) if stress else (50, 15, 500, 1)
     seed(root, count, gateway, api_image=PHASE1[API])
     print(f"activity={'on' if enabled else 'off'} users={count} online={online} flows={total} tabs={tabs}")
-    with (container(NEW[SERVER], root, gateway, True) as (server, server_group),
-          container(NEW[API], root, gateway, False, activity=None if enabled else False,
+    with (container(NEW[SERVER], root, gateway, True, control=control) as (server, server_group),
+          container(NEW[API], root, gateway, False, activity=None if enabled else False, control=control,
                     quota=20_000 if stress else 30_000_000_000)
           as (api, api_group)):
-        async with httpx.AsyncClient(base_url=f"http://{api}:8000", auth=ADMIN, trust_env=False) as admin:
+        async with httpx.AsyncClient(base_url=f"http://{api}:8000", auth=ADMIN, trust_env=False, timeout=20) as admin:
             groups = [server_group, api_group]
             with proxy_client(root, server, await profiles_for(admin, online)):
                 flows: list[tuple[asyncio.StreamReader, asyncio.StreamWriter]] = []
@@ -260,6 +260,8 @@ async def measure(root, gateway, *, enabled, stress):
                         await wait_until(lambda: status(admin), lambda snapshot: counted(snapshot, total), "per-user counts")
                     else:
                         assert (await status(admin))["user_connections"]["availability"] == "Disabled"
+                    if intervention:
+                        await intervention(groups, admin, flows, online, tabs, control)
                     if stress:
                         await overload(admin, groups, flows, online, tabs, server)
                     else:

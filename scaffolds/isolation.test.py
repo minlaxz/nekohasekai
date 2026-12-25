@@ -206,6 +206,80 @@ def exchange_tcp(client, listener, payload):
         assert reply.read(len(payload)) == payload[::-1]
 
 
+def check_udp_control(root, admin, target):
+    """Exercise independent UDP-over-TCP associations before opening the TCP probes."""
+    names = ("dan", "eve")
+    with ExitStack() as stack:
+        peer = stack.enter_context(socket.socket(type=socket.SOCK_DGRAM))
+        peer.bind((HOST, target))
+        peer.settimeout(4)
+        clients = []
+        for name, port in zip(names, ports(2, socket.SOCK_DGRAM)):
+            user = admin.post("/ssm/create", data={"username": name}).raise_for_status().json()
+            profile = admin.get("/c", params={"j": name, "k": user["uPSK"]}).raise_for_status().json()
+            socks, = ports(1)
+            config = probe_config(profile, socks, port, target)
+            assert config["outbounds"][0]["udp_over_tcp"] == {"enabled": True, "version": 2}
+            config["inbounds"][1]["network"] = "udp"
+            path = root / f"{name}.json"
+            path.write_text(json.dumps(config))
+            stack.enter_context(running(["sing-box", "run", "-c", path], socks))
+            client = stack.enter_context(socket.socket(type=socket.SOCK_DGRAM))
+            client.settimeout(4)
+            client.connect((HOST, port))
+            clients.append(client)
+
+        def exchange(sock, payload):
+            sock.send(payload)
+            data, address = peer.recvfrom(2048)
+            assert data == payload
+            peer.sendto(data[::-1], address)
+            assert sock.recv(2048) == data[::-1]
+            return address
+
+        dan, eve = clients
+        sources = [exchange(sock, b"start") for sock in clients]
+        assert sources[0] != sources[1]
+        rows = admin.get("/ssm/server/v1/users").raise_for_status().json()["users"]
+        refs = {row["username"]: row["identity_ref"] for row in rows}
+        next_status(admin)
+        for tick in range(60):
+            for index, sock in enumerate(clients):
+                assert exchange(sock, f"{index}-{tick}".encode() * 256) == sources[index]
+            time.sleep(0.1)
+        sample = admin.get("/ssm/status").raise_for_status().json()["user_connections"]
+        assert sample["complete"] and all(sample["counts"][refs[name]] == 1 for name in names)
+        ref = refs["dan"]
+        result = admin.post("/ssm/disconnect", timeout=12, json={
+            "username": "dan", "identity_ref": ref, "token": sample["disconnect_tokens"][ref],
+        }).raise_for_status().json()
+        assert result == {"result": "gone", "targets": 1, "remaining": 0, "new": 0}, result
+        # Probe the original return paths. Sending from Dan first could open a new tunnel.
+        peer.sendto(b"old tunnel", sources[0])
+        assert exchange(eve, b"uninterrupted") == sources[1]
+        assert not select.select([dan], [], [], 1)[0]
+        with socket.socket(type=socket.SOCK_DGRAM) as fresh:
+            fresh.connect(dan.getpeername())
+            fresh.settimeout(4)
+            exchange(fresh, b"authorized reconnect")
+            deadline = time.monotonic() + 7
+            while True:
+                sample = admin.get("/ssm/status").raise_for_status().json()["user_connections"]
+                if sample["counts"].get(ref) == 1 and ref in sample["disconnect_tokens"]:
+                    break
+                assert time.monotonic() < deadline
+                time.sleep(0.1)
+            disabled = admin.post("/ssm/disable", data={"username": "dan"}, timeout=16).raise_for_status().json()
+        assert disabled["authentication"] == "removed" and disabled["termination"]["result"] == "gone"
+        with socket.socket(type=socket.SOCK_DGRAM) as denied:
+            denied.sendto(b"cached profile", dan.getpeername())
+            assert not select.select([peer], [], [], 1)[0]
+        assert exchange(eve, b"still open") == sources[1]
+    for name in names:
+        admin.post("/ssm/delete", data={"username": name}, timeout=16).raise_for_status()
+    print("UDP-over-TCP isolation, reconnect, disable and cached-profile denial passed")
+
+
 def check_multiplex(root, profile, target, *, expect_acceptance):
     socks, transfer = ports(2)
     config = probe_config(profile, socks, transfer, target)
@@ -322,6 +396,22 @@ def check_user_connections(root, admin, transfer, target, ssm, api_started):
             assert not active["traffic_after_revocation"]
             assert all(ref in active["last_activity"] for ref in refs.values())
             assert all(marker not in json.dumps(active) for marker in (PSK, created["uPSK"], "1.1.1.1"))
+
+            # Changing settings, renewing and resetting Usage must preserve both sockets.
+            for path, fields in (("renew", {"months": 1}), ("reset-usage", {}),
+                                 ("mesh", {"ts_auth_key": "test-key"}), ("mesh", {"ts_auth_key": ""}),
+                                 ("admin", {"admin": "true"})):
+                admin.post("/ssm/" + path, data={"username": "bob", **fields}).raise_for_status()
+            for path in ("disable", "delete"):
+                assert admin.post("/ssm/" + path, data={"username": "bob"}).status_code == 403
+            assert admin.post("/ssm/disconnect", json={
+                "username": "bob", "identity_ref": refs["bob"], "token": active["disconnect_tokens"][refs["bob"]],
+            }).status_code in (403, 409)
+            admin.post("/ssm/admin", data={"username": "bob", "admin": "false"}).raise_for_status()
+            bob.sendall(payload)
+            assert bob_peer.makefile("rb").read(len(payload)) == payload
+            active = expect(2, 1, lambda sample: sample["observed_at"] != active["observed_at"]
+                            and refs["bob"] in sample["disconnect_tokens"])
 
             # A manual close interrupts Bob's TCP transfer once. Alice's original
             # socket must still carry data and Bob must be able to reconnect.
@@ -705,6 +795,8 @@ def exercise(tmp, legacy, handshake_port):
                     assert len(boots) == boot + 1 and boots[-1] == digest
                     assert json.loads(subprocess.check_output([*curl, users + "/alice"])) == saved
                 profile = subprocess.check_output([*curl, f"http://{HOST}:{fastapi}/c?j=alice&k={PSK}"])
+                if scenario == "enabled" and not legacy:
+                    check_udp_control(root, admin, target)
                 check_proxy(root, socks, ssm, json.loads(profile), target, native_port=native if live else None,
                             admin=admin if scenario == "enabled" else None, api_started=api_started)
                 check_multiplex(root, json.loads(profile), target, expect_acceptance=not restricted)

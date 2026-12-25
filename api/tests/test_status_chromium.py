@@ -12,7 +12,7 @@ playwright = pytest.importorskip("playwright.sync_api")
 
 
 @pytest.fixture
-def dashboard(user_store, fake_ssm, monkeypatch, request):
+def dashboard(user_store, fake_ssm, monkeypatch, request, restricted_proxy):
     chromium = shutil.which("chromium")
     if not chromium:
         pytest.skip("requires chromium")

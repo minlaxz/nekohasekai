@@ -914,7 +914,7 @@ DISCONNECT = "/ssm/disconnect"
 
 
 @pytest.fixture
-def control(connections, monkeypatch, fake_ssm):
+def control(connections, monkeypatch, fake_ssm, restricted_proxy):
     monkeypatch.setenv("SING_BOX_CONTROL_ENABLED", "true")
     fake_ssm.users["bob"] = {"username": "bob", "uPSK": "b" * 24}
     return connections
@@ -924,6 +924,18 @@ def confirmation(browser, name="bob"):
     ref = directory(browser)[name]
     sample = wait_for_users(browser)
     return {"username": name, "identity_ref": ref, "token": sample["disconnect_tokens"][ref]}
+
+
+def test_rollback_to_multiplexing_proxy_withholds_control_but_keeps_activity(control, browser, tmp_path):
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("original", "bob")]))
+    action = confirmation(browser)
+    with (tmp_path / "cache/ssm-boots").open("a") as boots:
+        boots.write("b" * 64 + "\n")
+    assert browser.post(DISCONNECT, auth=ADMIN, json=action).status_code == 503
+    before = wait_for_users(browser)
+    after = wait_for_users(browser, after=before["observed_at"])
+    assert after["counts"][action["identity_ref"]] == 1
+    assert after["disconnect_tokens"] == {} and control.closes.empty()
 
 
 def test_disconnect_requires_admin_and_current_confirmation_even_without_targets(control, browser, monkeypatch):

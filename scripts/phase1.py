@@ -88,13 +88,14 @@ def listening(ip, port):
 
 @contextmanager
 def container(image, root, gateway, server, *, mode="default", activity=False, quota=30_000_000_000,
-              check_runtime=False):
+              check_runtime=False, control=False):
     memory = 512 if server else 256
     env = {"SHADOWSOCKS_PORT": "8895", "SHADOWTLS_PORT": "8896", "SHADOWTLS_SNI": gateway,
            "SHADOWSOCKS_PASSWORD": "AAAAAAAAAAAAAAAAAAAAAA==", "SHADOWTLS_PASSWORD": "test",
            "PUBLIC_IP": "127.0.0.1"} if server else {
                "APP_ADMIN_PASSWORD": "test", "APP_DEFAULT_DNS_PATH": "/",
                "APP_INTERNAL_SSM_UPSTREAM": "http://sing-box:8888"}
+    env["SING_BOX_DISABLE_MULTIPLEX" if server else "SING_BOX_CONTROL_ENABLED"] = str(control).lower()
     if mode == "disabled":
         env["SING_BOX_API_ENABLED"] = "false"
     if mode == "conflict":
@@ -137,7 +138,7 @@ def container(image, root, gateway, server, *, mode="default", activity=False, q
                 jq -cs '[.[].inbounds[] | select(.type == "shadowsocks") | .multiplex.enabled]' \
                     /dev/shm/sing-box.*/server.json
             """)
-            assert json.loads(multiplex) == [True]
+            assert json.loads(multiplex) == [not control]
         yield ip, Path("/sys/fs/cgroup" + path)
     finally:
         docker("stop", "-t", "30", cid)
@@ -247,7 +248,7 @@ async def sample(name, groups, admin, flows, online, tabs, seconds=20, *, check=
         status = (await admin.get("/ssm/status")).raise_for_status().json()
         latency.append(1000 * (time.monotonic() - sent))
         if name in ("active", "stress") and sent - start >= 6:
-            assert status["availability"] == "Live" and status["open_connections"] == len(flows), status
+            assert status["availability"] == "Live" and status["open_connections"] == len(flows), name
         if check is not None:
             assert check(status), f"Unexpected status during {name}"
 

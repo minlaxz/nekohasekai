@@ -54,6 +54,16 @@ def _secret_path() -> Path:
     return Path(os.getenv("APP_INTERNAL_SING_BOX_SECRET_FILE", "/sing-box/sing-box-api.secret"))
 
 
+def control_ready() -> bool:
+    """Only the restricted proxy publishes the current boot offset. Older peers advance past it."""
+    cache = _secret_path().parent / "cache"
+    try:
+        size = (cache / "ssm-boots").stat().st_size
+        return size > 0 and size % 65 == 0 and (cache / "ssm-control-boot").read_bytes() == f"{size}\n".encode()
+    except OSError:
+        return False
+
+
 def _credential() -> str:
     path = _secret_path()
     info = path.lstat()
