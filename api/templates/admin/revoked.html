@@ -1,12 +1,15 @@
 {% extends "admin/base.html" %}
-{% block title %}Disable user{% endblock %}
+{% block title %}{{ "Expiry" if decision.reason == "expiry" else "Disable user" }}{% endblock %}
 {% block content %}
 <header class="page-head"><div>
   <a class="eyebrow" href="/ssm/server/v1/users">Workspace / Overview</a>
-  <h1>Disable {{ decision.name }}</h1>
+  <h1>{{ "Expiry for" if decision.reason == "expiry" else "Disable" }} {{ decision.name }}</h1>
 </div></header>
 <section class="panel form result">
-  <p><b>Stored access</b> &middot; Disabled{% if decision.expired %} and Expired{% endif %}. The User record and PSK were kept.</p>
+  <p><b>Stored access</b> &middot;
+    {% if decision.disabled and decision.expired %}Disabled and Expired{% elif decision.disabled %}Disabled{% else %}Expired{% endif %}.
+    {% if decision.reason == "expiry" %}Expiry was set to {{ decision.expires_at }}.{% endif %}
+    The User record and PSK were kept.</p>
   <p><b>Shadowsocks authentication</b> &middot;
     {% if decision.authentication == "removed" %}Removal verified in SSM.
     {% elif decision.authentication == "pending" %}Removal pending. Cached profiles can still authenticate.
@@ -30,7 +33,7 @@
   <p class="muted">Revoking Shadowsocks access leaves Mesh enrollment intact. Revoke devices separately in Headscale.</p>
   <div class="toolbar">
     {% if report.retry %}
-      <form method="post" action="/ssm/disable">
+      <form method="post" action="/ssm/{{ decision.reason }}">
         <input type="hidden" name="username" value="{{ decision.name }}">
         <input type="hidden" name="identity_ref" value="{{ decision.ref }}">
         <input type="hidden" name="retry" value="{{ report.retry }}">

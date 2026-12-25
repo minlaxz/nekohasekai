@@ -257,7 +257,7 @@ class LiveConnections(LiveFeed[UserConnections]):
             counts: dict[str, int | None] = {}
             rates: dict[str, UserRate | None] = {}
             eligible: dict[str, str] = {}
-            trusted_refs: set[str] = set()
+            protected: set[str] = set()
             revoked_transfers: dict[str, datetime] = {}
             now = lifecycle.now()
             received = monotonic()
@@ -273,9 +273,9 @@ class LiveConnections(LiveFeed[UserConnections]):
                 rates[ref] = None
                 if not trusted:
                     continue
-                if not (entry and entry["admin"]):
-                    eligible[ref] = name
-                trusted_refs.add(ref)
+                eligible[ref] = name
+                if entry and entry["admin"]:
+                    protected.add(ref)
                 last_revoked_transfer = window.revoked_transfers.get(ref)
                 if elapsed is None or (regular_interval and ref in window.previous_refs):
                     transfer = window.transfers.get(name)
@@ -293,8 +293,8 @@ class LiveConnections(LiveFeed[UserConnections]):
             complete = not window.incomplete
             if not complete:
                 self.control.invalidate()
-            tokens = self.control.publish(window, stream, eligible, began, received) if complete else {}
-            window.advance(received, trusted_refs, revoked_transfers)
+            tokens = self.control.publish(window, stream, eligible, protected, began, received) if complete else {}
+            window.advance(received, set(eligible), revoked_transfers)
             self._revision = store.ambiguity_revision
             identity.connection_gap(None)
             self._snapshot = UserConnections("Live", datetime.now(UTC), counts, rates,

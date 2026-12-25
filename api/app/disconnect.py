@@ -8,6 +8,7 @@ import secrets
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import batched
 from time import monotonic
 from typing import TYPE_CHECKING, Literal
 
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
     from app.connections import ConnectionWindow, LiveConnections
 
 MAX_CLOSES = 8
-MAX_PENDING_RETRIES = 200  # At most one sleeping retry per disable, bounded even under user churn.
+MAX_PENDING_RETRIES = 200  # At most one sleeping retry per revocation, bounded even under user churn.
 RETRY_SECONDS = (5, 15, 60)
 
 
@@ -50,8 +51,8 @@ class Result:
 
 
 @dataclass
-class DisableAttempt:
-    decision: lifecycle.DisableDecision
+class AutomaticAttempt:
+    decision: lifecycle.Revocation
     started: int | None = None
 
 
@@ -63,6 +64,18 @@ def audit(name: str | None, reason: str, result: Result, error: str | None = Non
     )
 
 
+def skipped(decision: lifecycle.Revocation, control_enabled: bool) -> Result | None:
+    error: str
+    if decision.authentication != "removed":
+        result, error = Result("not_attempted"), decision.authentication
+    elif not control_enabled:
+        result, error = Result("unavailable"), "disabled"
+    else:
+        return None
+    audit(decision.name, decision.reason, result, error)
+    return result
+
+
 class ConnectionControl:
     def __init__(self, feed: "LiveConnections") -> None:
         self.feed = feed
@@ -72,13 +85,16 @@ class ConnectionControl:
         self.window: ConnectionWindow | None = None
         self.published = asyncio.Event()
         self.busy = False
-        self.retries: set[asyncio.Task] = set()
-        self.active: DisableAttempt | None = None
+        self.tasks: set[asyncio.Task] = set()
+        self.pending = 0
+        self.active: list[AutomaticAttempt] = []
+        self.dispatch = asyncio.Lock()
 
     def connected(self, stream: native.ConnectionStream) -> None:
         # Pin even a stream whose first reset never arrives.
-        if self.active and self.active.started is None:
-            self.active.started = stream.started
+        for attempt in self.active:
+            if attempt.started is None:
+                attempt.started = stream.started
 
     def invalidate(self) -> None:
         self.offers.clear()
@@ -86,7 +102,7 @@ class ConnectionControl:
         self.published.set()
 
     def publish(self, window: "ConnectionWindow", stream: native.ConnectionStream,
-                eligible: dict[str, str], began: float, received: float) -> dict[str, str]:
+                eligible: dict[str, str], protected: set[str], began: float, received: float) -> dict[str, str]:
         if not enabled():
             return {}
         self.stream = stream
@@ -99,11 +115,11 @@ class ConnectionControl:
         # Loss of eligibility invalidates every older confirmation, even if
         # the stored and live credentials agree again before the token expires.
         for batch in self.offers:
-            for ref in batch.keys() - offers.keys():
+            for ref in (batch.keys() - offers.keys()) | (batch.keys() & protected):
                 del batch[ref]
         self.offers.append(offers)
         self.published.set()
-        return {} if self.busy else {ref: offer.token for ref, offer in offers.items()}
+        return {} if self.busy else {ref: offer.token for ref, offer in offers.items() if ref not in protected}
 
     async def run(self, name: str, ref: str, token: str) -> Result:
         # One shared feed in the single worker. Reject contention without queuing operations.
@@ -128,45 +144,68 @@ class ConnectionControl:
         audit(confirmed, "manual", result, error)
         return result
 
-    async def terminate(self, decision: lifecycle.DisableDecision) -> Result:
-        work = DisableAttempt(decision, self.stream.started if self.stream else None)
-        result = await self._automatic(work)
-        # With neither a boot checkpoint nor a native start time, a later
-        # observation cannot establish that the original instance survived.
-        if (result.needs_retry() and (decision.boot >= 0 or work.started is not None)
-                and len(self.retries) < MAX_PENDING_RETRIES and not decision.cancelled.is_set()):
-            task = asyncio.create_task(self._retry(work))
-            self.retries.add(task)
-            task.add_done_callback(self.retries.discard)
-        return result
+    def recover(self, decisions: list[lifecycle.Revocation], *, control_enabled: bool) -> None:
+        """Start one temporary observation without holding up FastAPI startup or the next sweep."""
+        eligible = [d for d in decisions if skipped(d, control_enabled) is None]
+        if eligible:
+            task = asyncio.create_task(self.terminate(eligible))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
 
-    async def _retry(self, work: DisableAttempt) -> None:
+    async def terminate(self, decisions: list[lifecycle.Revocation]) -> list[Result]:
+        work = [AutomaticAttempt(d, self.stream.started if self.stream else None) for d in decisions]
+        results = await self._automatic(work)
+        # Without a boot checkpoint or native start time we cannot pin a later attempt.
+        pending = [w for w, result in zip(work, results) if result.needs_retry()
+                   and (w.decision.boot >= 0 or w.started is not None) and not w.decision.cancelled.is_set()]
+        pending = pending[:MAX_PENDING_RETRIES - self.pending]
+        if pending:
+            self.pending += len(pending)
+            task = asyncio.create_task(self._retry(pending))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+        return results
+
+    async def _retry(self, work: list[AutomaticAttempt]) -> None:
         start = monotonic()
-        for delay in RETRY_SECONDS:
-            try:
-                async with asyncio.timeout(start + delay - monotonic()):
-                    await work.decision.cancelled.wait()
+        reserved = len(work)
+        try:
+            for delay in RETRY_SECONDS:
+                remaining = start + delay - monotonic()
+                if len(work) == 1:
+                    try:
+                        async with asyncio.timeout(remaining):
+                            await work[0].decision.cancelled.wait()
+                            return
+                    except TimeoutError:
+                        pass
+                else:
+                    await asyncio.sleep(max(0, remaining))
+                work = [w for w in work if not w.decision.cancelled.is_set()]
+                if not enabled() or not work:
                     return
-            except TimeoutError:
-                pass
-            if not enabled() or not (await self._automatic(work)).needs_retry():
-                return
+                results = await self._automatic(work)
+                work = [w for w, result in zip(work, results) if result.needs_retry()]
+                self.pending -= reserved - len(work)
+                reserved = len(work)
+                if not work:
+                    return
+        finally:
+            self.pending -= reserved
 
     async def shutdown(self) -> None:
-        for task in self.retries:
+        for task in self.tasks:
             task.cancel()
-        await asyncio.gather(*self.retries, return_exceptions=True)
+        await asyncio.gather(*self.tasks, return_exceptions=True)
 
-    async def _automatic(self, work: DisableAttempt) -> Result:
-        decision = work.decision
-        error: str | None
+    async def _automatic(self, work: list[AutomaticAttempt]) -> list[Result]:
+        outcomes: list[tuple[Result, str | None]] = []
         if self.busy:
-            result, error = Result("busy"), "busy"
+            outcomes = [(Result("busy"), "busy")] * len(work)
         else:
             self.busy = True
             self.active = work
             try:
-                lifecycle.confirm_disabled(decision)
                 async with asyncio.timeout(5):
                     while True:
                         self.published.clear()
@@ -176,27 +215,33 @@ class ConnectionControl:
                         await self.published.wait()
                 stream = self.stream
                 if not stream or not self._current(stream):
-                    result, error = Result("unavailable"), "unavailable"
-                elif work.started is not None and stream.started != work.started:
-                    result, error = Result("stale"), "instance_changed"
-                elif offer := self.offers[-1].get(decision.ref):
-                    work.started = stream.started
-                    result, error = await self._attempt(offer, stream, decision)
-                elif sample.counts.get(decision.ref) is not None:
-                    # A just-consumed manual offer will be renewed at the next publication.
-                    result, error = Result("busy"), "busy"
+                    outcomes = [(Result("unavailable"), "unavailable")] * len(work)
                 else:
-                    result, error = Result("stale"), "ambiguous"
-            except lifecycle.StaleIdentity:
-                result, error = Result("stale"), "stale"
+                    for batch in batched(work, MAX_PENDING_RETRIES):
+                        outcomes.extend(await asyncio.gather(*(self._target(w, stream) for w in batch)))
             except TimeoutError:
-                result, error = Result("unavailable"), "timeout"
+                outcomes = [(Result("unavailable"), "timeout")] * len(work)
             finally:
-                self.active = None
-                self.busy = False
+                self.active = []
                 await self.feed.release()
-        audit(decision.name, "disable", result, error)
-        return result
+                self.busy = False
+        for attempt, (result, error) in zip(work, outcomes):
+            audit(attempt.decision.name, attempt.decision.reason, result, error)
+        return [result for result, _ in outcomes]
+
+    async def _target(self, work: AutomaticAttempt, stream: native.ConnectionStream) -> tuple[Result, str | None]:
+        if work.started is not None and stream.started != work.started:
+            return Result("stale"), "instance_changed"
+        work.started = stream.started
+        ref = work.decision.ref
+        if self._current(stream):
+            if offer := self.offers[-1].get(ref):
+                return await self._attempt(offer, stream, work.decision)
+            if self.feed.view(viewer=False).counts.get(ref) is None:
+                return Result("stale"), "ambiguous"
+            # A just-consumed manual offer will be renewed at the next publication.
+            return Result("busy"), "busy"
+        return Result("unavailable"), "unavailable"
 
     def _current(self, stream: native.ConnectionStream) -> bool:
         sample = self.feed.view(viewer=False)
@@ -204,45 +249,47 @@ class ConnectionControl:
                 and self.window.boot == usage.confirmed_boot() and sample.availability == "Live" and sample.complete)
 
     async def _recheck(self, offer: Confirmation, stream: native.ConnectionStream,
-                       decision: lifecycle.DisableDecision | None) -> None:
+                       decision: lifecycle.Revocation | None) -> None:
         revision = await lifecycle.check_disconnect(offer.name, offer.ref, decision)
         await stream.verify_instance()
-        lifecycle.confirm_disconnect(offer.name, offer.ref, revision)
-        if decision:
-            lifecycle.confirm_disabled(decision)
+        lifecycle.confirm_disconnect(offer.name, offer.ref, revision, decision)
         if not self._current(stream) or offer.ref not in self.offers[-1]:
             raise lifecycle.StaleIdentity()
 
     async def _attempt(self, offer: Confirmation, stream: native.ConnectionStream,
-                       decision: lifecycle.DisableDecision | None = None) -> tuple[Result, str | None]:
+                       decision: lifecycle.Revocation | None = None) -> tuple[Result, str | None]:
         count = len(offer.ids)
         errors: list[str] = []
         started = False
         try:
-            async with asyncio.timeout(10):
-                async with asyncio.timeout(5):
-                    await self._recheck(offer, stream, decision)
-                    if self.window is None:
-                        return Result("unavailable"), "unavailable"
-                    current = frozenset(k for k, flow in self.window.flows.items() if flow.name == offer.name)
-                    if decision:
-                        # Disable targets all current survivors, including changes during the probe.
-                        # Manual Disconnect must match exactly what the administrator confirmed.
-                        offer = Confirmation(offer.name, offer.ref, current, monotonic())
-                        count = len(current)
-                    elif (monotonic() - offer.received >= STALE_SECONDS or current != offer.ids
-                          or not any(batch.get(offer.ref) is offer for batch in self.offers)):
-                        return Result("stale"), "stale"
-                    if not count:
-                        return Result("no_targets", 0, 0, 0), None
-                ids = tuple(offer.ids)
-                for index in range(0, count, MAX_CLOSES):
-                    if index:
+            # Serialize dispatch (at most eight closes globally), then let all
+            # targets verify against the same fresh publication.
+            async with asyncio.timeout(None) as deadline:
+                async with self.dispatch:
+                    deadline.reschedule(asyncio.get_running_loop().time() + 10)
+                    async with asyncio.timeout(5):
                         await self._recheck(offer, stream, decision)
-                    started = True
-                    replies = await asyncio.gather(*(stream.close_connection(key)
-                                                     for key in ids[index:index + MAX_CLOSES]))
-                    errors.extend(error for error in replies if error)
+                        if self.window is None:
+                            return Result("unavailable"), "unavailable"
+                        current = frozenset(k for k, flow in self.window.flows.items() if flow.name == offer.name)
+                        if decision:
+                            # Revocation targets all current survivors, including changes during the probe.
+                            # Manual Disconnect must match exactly what the administrator confirmed.
+                            offer = Confirmation(offer.name, offer.ref, current, monotonic())
+                            count = len(current)
+                        elif (monotonic() - offer.received >= STALE_SECONDS or current != offer.ids
+                              or not any(batch.get(offer.ref) is offer for batch in self.offers)):
+                            return Result("stale"), "stale"
+                        if not count:
+                            return Result("no_targets", 0, 0, 0), None
+                    ids = tuple(offer.ids)
+                    for index in range(0, count, MAX_CLOSES):
+                        if index:
+                            await self._recheck(offer, stream, decision)
+                        started = True
+                        replies = await asyncio.gather(*(stream.close_connection(key)
+                                                         for key in ids[index:index + MAX_CLOSES]))
+                        errors.extend(error for error in replies if error)
                 verified = await self._verify(offer, stream)
                 if (verified.remaining == count and len(errors) == count and
                         all(error in {"unavailable", "unimplemented", "unauthenticated", "permission_denied"}

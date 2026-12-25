@@ -696,7 +696,11 @@ def test_store_refuses_duplicate_psk(client):
 def test_set_expiry_json(client, frozen):
     r = client.post("/ssm/expiry", data={"username": "alice", "expires_at": "2026-01-01T00:00"}, headers=JSON)
     assert r.status_code == 200, r.text
-    assert r.json() == {"username": "alice", "expires_at": "2026-01-01T00:00:00+00:00"}
+    assert r.json() == {
+        "username": "alice", "expires_at": "2026-01-01T00:00:00+00:00", "disabled": False,
+        "authentication": "removed",
+        "termination": {"result": "unavailable", "targets": 0, "remaining": None, "new": None},
+    }
 
 
 def test_set_expiry_html_redirects_to_stats(client, frozen):
@@ -2002,3 +2006,20 @@ def test_disable_needs_positive_ssm_absence_and_binds_json_retry(client, monkeyp
     assert client.post("/ssm/disable", headers=JSON, data=form).json()["authentication"] == "removed"
     stale = client.post("/ssm/disable", headers=JSON, data=form)
     assert stale.status_code == 409 and stale.headers["cache-control"] == "no-store"
+
+
+def test_expiry_report_preserves_policy_during_outage_and_rejects_cross_origin_retry(client, frozen):
+    form = {"username": "alice", "expires_at": "2020-01-01"}
+    client.ssm.down = True
+    reply = client.post("/ssm/expiry", data=form, headers=HTML)
+    assert reply.status_code == 502 and reply.headers["cache-control"] == "no-store"
+    assert "Expired" in reply.text and "Could not verify" in reply.text and "No attempt" in reply.text
+    assert 'action="/ssm/expiry"' in reply.text and "ssm-api is down" not in reply.text
+    retry = reply.text.split('name="retry" value="')[1].split('"')[0]
+    client.ssm.down = False
+    assert activity_row(client)["expired"]
+    data = {"username": "alice", "retry": retry}
+    assert client.post("/ssm/expiry", data=data, headers={**JSON, "Origin": "https://other.test"}).status_code == 403
+    result = client.post("/ssm/expiry", data=data, headers=JSON).raise_for_status().json()
+    assert result["authentication"] == "removed" and result["expires_at"] == "2020-01-01T00:00:00+00:00"
+    assert "alice" not in client.ssm.users

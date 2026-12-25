@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse, Response, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import activity, auth, connections, lifecycle, utils
+from . import activity, auth, connections, disconnect, lifecycle, utils
 from .connections import LiveConnections
 from .routes.ssm import router as ssm_router
 from .ssm_api import SsmUnavailable
@@ -37,7 +37,7 @@ logging.basicConfig(
 )
 # Use only aggregate audit logs for connection control. Uvicorn includes
 # the client address and query string, and HTTPX logs upstream SSM URLs.
-CONTROL_PATHS = ("/ssm/disconnect", "/ssm/disable")
+CONTROL_PATHS = ("/ssm/disconnect", "/ssm/disable", "/ssm/expiry")
 logging.getLogger("uvicorn.access").addFilter(lambda record: not any(p in record.getMessage() for p in CONTROL_PATHS))
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
@@ -122,26 +122,34 @@ exceptions: Dict[Union[int, Type[Exception]], Callable[[Request, Any], Any]] = {
 }
 
 
+SWEEP_SECONDS = 60
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Run once at startup
     if not os.getenv("APP_ADMIN_PASSWORD"):
         logging.critical("APP_ADMIN_PASSWORD is not set: every /ssm request will be refused")
-    try:
-        await lifecycle.reconcile()
-    except Exception as exc:  # ssm-api not up yet
-        logging.warning(f"reconcile skipped: {exc}")
     observer = activity.LastActivity(lifecycle.now) if connections.enabled() else None
     app.state.activity = observer
+    app.state.status = LiveStatus()
+    live = app.state.connections = LiveConnections(observer)
+
+    async def sweep(*, startup: bool = False) -> None:
+        try:
+            decisions = await lifecycle.reconcile(startup=startup)
+            live.control.recover(decisions, control_enabled=connections.enabled() and disconnect.enabled())
+        except Exception:
+            logging.warning("Reconciliation incomplete: could not check stored access")
+
+    await sweep(startup=True)
     # Expiry enforcement (ADR 0003): ssm-api mirrors the User records every minute.
     scheduler = AsyncIOScheduler()
     if observer:
         scheduler.add_job(observer.observe, "interval", seconds=activity.INTERVAL, next_run_time=datetime.now(UTC))  # type: ignore
-    scheduler.add_job(lifecycle.reconcile, "interval", seconds=60)  # type: ignore
+    scheduler.add_job(sweep, "interval", seconds=SWEEP_SECONDS)  # type: ignore
     scheduler.start()  # type: ignore
 
-    app.state.status = LiveStatus()
-    app.state.connections = LiveConnections(observer)
     try:
         yield
     finally:

@@ -1259,3 +1259,114 @@ def test_disable_uses_current_survivors_when_one_closes_during_probe(control, br
         assert reply["superseded"] and "retry" not in reply
     # The viewer expired during verification. Control must not renew the viewer's lease.
     assert control.connections_closed.wait(0.3)
+
+
+def test_expiry_at_boundary_interrupts_admin_without_viewer(control, browser, fake_ssm, frozen, caplog):
+    caplog.set_level(logging.INFO)
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("private-flow"), opened("other", "bob")]))
+    form = {"username": "alice", "expires_at": frozen.isoformat()}
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(browser.post, "/ssm/expiry", data=form, auth=ADMIN)
+        assert control.closes.get(timeout=2) == "private-flow"
+        assert "alice" not in fake_ssm.users
+        control.batches.put(pb.ConnectionEvents(events=[
+            pb.ConnectionEvent(type=pb.CONNECTION_EVENT_CLOSED, id="private-flow", connection=pb.Connection()),
+        ]))
+        reply = pending.result(timeout=4).raise_for_status()
+    assert reply.headers["cache-control"] == "no-store"
+    assert reply.json() == {
+        **form, "disabled": False, "authentication": "removed",
+        "termination": {"result": "gone", "targets": 1, "remaining": 0, "new": 0},
+    }
+    assert control.connections_closed.wait(1) and control.closes.empty()
+    assert "reason=expiry targets=1 result=gone" in caplog.text
+    assert "private-flow" not in caplog.text + reply.text
+
+
+def test_startup_rechecks_absent_users_and_partial_sweep_together(
+    control, user_store, fake_ssm, frozen, monkeypatch, caplog,
+):
+    from app.ssm_api import SsmUnavailable
+
+    caplog.set_level(logging.INFO)
+    monkeypatch.setenv("APP_ADMIN_PASSWORD", "secret")
+    monkeypatch.setattr("app.native.CONNECTION_INTERVAL", 1)
+    user_store.add(name="alice", password="a" * 20 + "==", admin=True, expires_at=frozen.isoformat())
+    user_store.add(name="bob", password="b" * 20 + "==", disabled=True)
+    user_store.add(name="carol", password="c" * 20 + "==", expires_at="2025-01-01")
+    fake_ssm.users["carol"] = {"username": "carol", "uPSK": "c" * 24}
+    fake_ssm.users["guest"] = {"username": "guest", "uPSK": "g" * 24}
+    remove = fake_ssm.remove_user
+
+    async def partial(name):
+        if name == "bob":
+            raise SsmUnavailable("private-ssm-error")
+        await remove(name)
+
+    monkeypatch.setattr(fake_ssm, "remove_user", partial)
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[
+        opened("absent"), opened("pending", "bob"), opened("removed", "carol"),
+        opened("unknown", "missing"), opened("unmanaged", "guest"),
+    ]))
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert {control.closes.get(timeout=2), control.closes.get(timeout=2)} == {"absent", "removed"}
+        assert control.connections_closed.wait(2)
+        assert control.connection_subscriptions == 1 and control.closes.empty()
+        assert set(fake_ssm.users) == {"bob", "guest"}
+        assert 'user="bob" reason=disable targets=0 result=not_attempted' in caplog.text
+        assert "private-ssm-error" not in caplog.text
+        assert "missing" not in directory(client)
+
+    # A new FastAPI worker has no pending job history. SSM no longer lists any of the three.
+    fake_ssm.users.pop("bob")
+    control.connections_closed.clear()
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("surviving", "bob")]))
+    with TestClient(app, base_url=ORIGIN):
+        assert control.closes.get(timeout=2) == "surviving"
+        assert control.connections_closed.wait(2)
+        assert control.connection_subscriptions == 2 and control.closes.empty()
+
+
+def test_scheduled_expiry_does_not_restart_exhausted_retries(
+    control, user_store, fake_ssm, frozen, monkeypatch,
+):
+    from datetime import timedelta
+
+    monkeypatch.setenv("APP_ADMIN_PASSWORD", "secret")
+    monkeypatch.setattr(main, "SWEEP_SECONDS", 0.2)
+    monkeypatch.setattr("app.native.CONNECTION_INTERVAL", 1)
+    monkeypatch.setattr("app.disconnect.RETRY_SECONDS", (0.1, 0.2, 0.3))
+    expiry = frozen + timedelta(seconds=1)
+    user_store.add(name="bob", password="b" * 20 + "==", expires_at=expiry.isoformat())
+    user_store.add(name="alice", password="a" * 20 + "==", expires_at=(expiry + timedelta(seconds=1)).isoformat())
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert not control.connections_closed.wait(0.3) and "bob" in fake_ssm.users
+        monkeypatch.setattr(main.lifecycle, "now", lambda: expiry)
+        for _ in range(4):
+            control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("survivor", "bob")]))
+            assert control.closes.get(timeout=2) == "survivor"
+            assert control.connections_closed.wait(2)
+            control.connections_closed.clear()
+        assert "bob" not in fake_ssm.users
+        # Prove a subsequent sweep ran by crossing a second account's boundary.
+        control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("survivor", "bob"), opened("second")]))
+        monkeypatch.setattr(main.lifecycle, "now", lambda: expiry + timedelta(seconds=1))
+        assert control.closes.get(timeout=2) == "second"
+        client.post("/ssm/renew", auth=ADMIN, data={"username": "alice", "months": 1}).raise_for_status()
+        assert control.connections_closed.wait(2)
+        assert "alice" in fake_ssm.users and control.closes.empty()
+        assert control.connection_subscriptions == 5
+
+
+def test_renewal_supersedes_expiry_retry_and_restores_same_user(control, browser, fake_ssm, frozen, monkeypatch):
+    monkeypatch.setattr("app.disconnect.RETRY_SECONDS", (0.4,))
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("survivor")]))
+    form = {"username": "alice", "expires_at": frozen.isoformat()}
+    response = browser.post("/ssm/expiry", auth=ADMIN, data=form).raise_for_status().json()
+    assert response["termination"]["result"] == "failed"
+    assert control.closes.get(timeout=1) == "survivor"
+    browser.post("/ssm/renew", auth=ADMIN, data={"username": "alice", "months": 1}).raise_for_status()
+    assert browser.post("/ssm/expiry", auth=ADMIN, data={**form, "retry": response["retry"]}).status_code == 409
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("renewed")]))
+    time.sleep(0.6)
+    assert control.connection_subscriptions == 1 and control.closes.empty() and "alice" in fake_ssm.users

@@ -17,6 +17,7 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import grpc
@@ -258,7 +259,7 @@ def check_directory_view(page, filter_name, names, sort="default"):
     expect(page.locator("details.user:visible .identity b")).to_have_text(names)
 
 
-def check_user_connections(root, admin, transfer, target, ssm):
+def check_user_connections(root, admin, transfer, target, ssm, api_started):
     # Alice is SSM-only and already has a UDP flow. Bob has a stored record.
     users = f"http://{HOST}:{ssm}/server/v1/users"
     created = admin.post("/ssm/create", data={"username": "bob"}).raise_for_status().json()
@@ -367,10 +368,32 @@ def check_user_connections(root, admin, transfer, target, ssm):
             assert admin.get("/help", params={"j": "bob", "k": created["uPSK"]}).status_code == 404
             admin.post("/ssm/enable", data={"username": "bob"}).raise_for_status()
             bob, bob_peer = connect(port)
+            expect(2, 1)
+            expired = admin.post("/ssm/expiry", timeout=16, data={
+                "username": "bob", "identity_ref": refs["bob"], "expires_at": "2020-01-01",
+            }).raise_for_status().json()
+            assert expired["authentication"] == "removed" and not expired["disabled"]
+            assert expired["termination"] == {"result": "gone", "targets": 1, "remaining": 0, "new": 0}
+            expect_closed(bob)
+            with socket.create_connection((HOST, port), 4) as denied:
+                denied.sendall(b"cached profile")
+                ready, _, _ = select.select([listener, denied], [], [], 4)
+                assert ready == [denied], "expired credential reached the destination or was not rejected"
+                expect_closed(denied)
+            alice.sendall(payload)
+            assert alice_peer.makefile("rb").read(len(payload)) == payload
+            admin.post("/ssm/renew", data={"username": "bob", "months": 1}).raise_for_status()
+            bob, bob_peer = connect(port)
             reconnected = expect(2, 1)
 
-            # Keep exercising Phase 2 attribution after a policy-only revocation.
-            admin.post("/ssm/expiry", data={"username": "bob", "expires_at": "2020-01-01"}).raise_for_status()
+            # Observe Phase 2 traffic between natural expiry and the next minute sweep.
+            # Leave time for several publications and the optional browser checks.
+            until_sweep = 60 - (time.monotonic() - api_started) % 60
+            if until_sweep < 20:
+                time.sleep(until_sweep + 1)
+            expiry = datetime.now(UTC) + timedelta(seconds=1)
+            admin.post("/ssm/expiry", data={"username": "bob", "expires_at": expiry.isoformat()}).raise_for_status()
+            time.sleep(1)
             after_removal = expect(2, 1, lambda sample: sample["observed_at"] != reconnected["observed_at"])
             idle = expect(2, 1, lambda sample: sample["observed_at"] != after_removal["observed_at"]
                           and rate(sample, "bob", "upload") == 0)
@@ -455,7 +478,7 @@ def profile_server(tmp, root, ssm, fastapi_port, native_port):
                    fastapi_port, cwd=api, env=env)
 
 
-def check_proxy(root, socks, ssm, profile, target, *, native_port, admin):
+def check_proxy(root, socks, ssm, profile, target, *, native_port, admin, api_started):
     def request(host, port=ssm):
         return subprocess.run(["curl", "-s", "--max-time", "4", "--noproxy", "",
                                "--socks5-hostname", f"{HOST}:{socks}",
@@ -488,7 +511,7 @@ def check_proxy(root, socks, ssm, profile, target, *, native_port, admin):
             exchange_tcp(tcp, listener, b"independent Shadowsocks TCP transfer")
         if admin:
             check_status(admin, transfer, target)
-            check_user_connections(root, admin, transfer, target, ssm)
+            check_user_connections(root, admin, transfer, target, ssm, api_started)
         for host in ("1.1.1.1", "public.test"):
             assert json.loads(request(host).stdout)["apiVersion"] == "v1"
         for host in (HOST, "0.0.0.0", "172.18.0.2", "10.1.2.3", "192.168.1.2",
@@ -579,6 +602,7 @@ def exercise(tmp, legacy, handshake_port):
     old_secret = None
     with (profile_server(tmp, root, ssm, fastapi, native) as (api_log, _),
           httpx.Client(base_url=f"http://{HOST}:{fastapi}", auth=("admin", "test"), trust_env=False) as admin):
+        api_started = time.monotonic()
         for boot, (scenario, enabled, warning) in enumerate(scenarios):
             if scenario == "enabled" and legacy:
                 # Poll with a valid credential while the proxy is still stopped.
@@ -638,7 +662,7 @@ def exercise(tmp, legacy, handshake_port):
                     assert json.loads(subprocess.check_output([*curl, users + "/alice"])) == saved
                 profile = subprocess.check_output([*curl, f"http://{HOST}:{fastapi}/c?j=alice&k={PSK}"])
                 check_proxy(root, socks, ssm, json.loads(profile), target, native_port=native if live else None,
-                            admin=admin if scenario == "enabled" else None)
+                            admin=admin if scenario == "enabled" else None, api_started=api_started)
                 check_multiplex(root, json.loads(profile), target, expect_acceptance=not restricted)
                 saved = json.loads(subprocess.check_output([*curl, users + "/alice"]))
                 assert saved["uplinkBytes"] > 0
@@ -646,6 +670,7 @@ def exercise(tmp, legacy, handshake_port):
                     audit = log_contents(api_log)
                     assert b'reason=manual targets=1 result=gone' in audit
                     assert b'reason=disable targets=1 result=gone' in audit
+                    assert b'reason=expiry targets=1 result=gone' in audit and b"/ssm/expiry" not in audit
                     assert b"/ssm/disconnect" not in audit and b"/ssm/disable" not in audit and b"private-test-id" not in audit
                     assert f"http://{HOST}:{ssm}/server/v1/users/bob".encode() not in audit
                     old_secret = secret

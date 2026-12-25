@@ -77,7 +77,8 @@ class DisabledSet(BaseModel):
     disabled: bool
 
 
-class DisableReport(DisabledSet):
+class RevocationReport(DisabledSet):
+    expires_at: str | None = None
     authentication: lifecycle.Authentication
     termination: disconnect.Result
     superseded: bool = False
@@ -382,17 +383,21 @@ async def renew_user(
 
 @router.post(
     "/expiry",
-    response_model=ExpirySet,
+    response_model=RevocationReport | ExpirySet,
+    response_model_exclude_unset=True,
     summary="Set a Managed user's Expiry",
-    description=(
-        "Form-encoded `username` and `expires_at`: an ISO 8601 instant (no zone = UTC), or empty to never expire. "
-        "Takes effect at once: a past instant removes the user from ssm-api, a future one or empty puts them back "
-        "with the same PSK. Browser form submits are redirected to the stats page. 404 if the user has no User record."
-    ),
-    responses={400: {"description": "Invalid username or expires_at"}, 404: {"description": "Unknown username"}},
+    description="Set an ISO 8601 instant (UTC by default) or clear it. Report enforcement when already expired.",
+    responses={400: {"description": "Invalid username or expires_at"}, 404: {"description": "Unknown username"},
+               409: {"description": "Identity or policy changed"}, 502: {"model": RevocationReport}},
 )
-async def set_expiry(request: Request, username: Username, expires_at: Annotated[str, Form()] = "", identity_ref: IdentityRef = None):
-    entry = await lifecycle.set_expiry(username, expires_at, identity_ref)
+async def set_expiry(request: Request, response: Response, username: Username,
+                     expires_at: Annotated[str, Form()] = "", identity_ref: IdentityRef = None,
+                     retry: Annotated[str | None, Form()] = None):
+    require_same_origin(request)
+    entry = await lifecycle.set_expiry(username, expires_at, identity_ref, retry)
+    if isinstance(entry, lifecycle.Revocation):
+        return await _revocation_report(request, response, entry)
+    response.headers["Cache-Control"] = "no-store"
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return ExpirySet(username=username, expires_at=entry["expires_at"])
@@ -517,28 +522,30 @@ def _disabled_set(request: Request, entry: Dict[str, Any]):
 
 @router.post(
     "/disable",
-    response_model=DisableReport,
+    response_model=RevocationReport,
     response_model_exclude_unset=True,
     summary="Disable a Managed user",
     description="Save disabled access, check Shadowsocks authentication and report surviving connections separately.",
     responses={403: {"description": "Admin entry"}, 404: {"description": "Unknown username"},
-               409: {"description": "Identity or policy changed"}, 502: {"model": DisableReport}},
+               409: {"description": "Identity or policy changed"}, 502: {"model": RevocationReport}},
 )
 async def disable_user(request: Request, response: Response, username: Username, identity_ref: IdentityRef = None,
                        retry: Annotated[str | None, Form()] = None):
     require_same_origin(request)
     decision = await lifecycle.disable(username, identity_ref, retry)
+    return await _revocation_report(request, response, decision)
+
+
+async def _revocation_report(request: Request, response: Response, decision: lifecycle.Revocation):
+    username = decision.name
     control_enabled = disconnect.enabled() and connections.enabled()
-    if decision.authentication != "removed":
-        termination = disconnect.Result("not_attempted")
-        disconnect.audit(username, "disable", termination, decision.authentication)
-    elif control_enabled:
-        termination = await request.app.state.connections.control.terminate(decision)
-    else:
-        termination = disconnect.Result("unavailable")
-        disconnect.audit(username, "disable", termination, "disabled")
-    report = DisableReport(username=username, disabled=True, authentication=decision.authentication,
-                           termination=termination)
+    termination = disconnect.skipped(decision, control_enabled)
+    if termination is None:
+        termination, = await request.app.state.connections.control.terminate([decision])
+    report = RevocationReport(username=username, disabled=decision.disabled,
+                              authentication=decision.authentication, termination=termination)
+    if decision.reason == "expiry":
+        report.expires_at = decision.expires_at
     response.headers["Cache-Control"] = "no-store"
     response.status_code = {"removed": 200, "mismatch": 409}.get(decision.authentication, 502)
     if decision.cancelled.is_set():
@@ -547,7 +554,7 @@ async def disable_user(request: Request, response: Response, username: Username,
         report.retry = decision.token
     if wants_html(request):
         return templates.TemplateResponse(
-            request, "admin/disabled.html",
+            request, "admin/revoked.html",
             {"decision": decision, "termination": termination, "report": report},
             status_code=response.status_code, headers={"Cache-Control": "no-store"},
         )

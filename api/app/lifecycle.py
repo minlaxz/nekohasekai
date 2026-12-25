@@ -228,13 +228,13 @@ async def profile_record(username: str, psk: str, quota: int, delivery: ProfileD
         return entry or {}
 
 
-async def check_disconnect(username: str, ref: str, decision: "DisableDecision | None" = None) -> tuple[int, int]:
+async def check_disconnect(username: str, ref: str, decision: "Revocation | None" = None) -> tuple[int, int]:
     async with _target(username, ref) as entry:
-        if entry and entry["admin"]:
+        if entry and entry["admin"] and not decision:
             raise AdminEntry(username)
         live = await _checked_live(username, entry, ref)
         if decision:
-            confirm_disabled(decision)
+            confirm_revoked(decision)
             if live is not None:
                 raise StaleIdentity()
         if not live and not (entry and is_out(entry, now())):
@@ -242,12 +242,15 @@ async def check_disconnect(username: str, ref: str, decision: "DisableDecision |
         return identity.membership_revision()
 
 
-def confirm_disconnect(username: str, ref: str, revision: tuple[int, int]) -> None:
+def confirm_disconnect(username: str, ref: str, revision: tuple[int, int],
+                       decision: "Revocation | None" = None) -> None:
     """Reject changes during the native instance probe without waiting on another writer."""
     if usage.counter_lock.locked() or revision != identity.membership_revision():
         raise StaleIdentity()
     entry = store.get(username)
-    if entry and entry["admin"]:
+    if decision:
+        confirm_revoked(decision)
+    elif entry and entry["admin"]:
         raise AdminEntry(username)
     if (entry["identity_ref"] if entry else identity.transient_ref(username)) != ref:
         raise StaleIdentity()
@@ -321,7 +324,7 @@ async def delete(username: str, ref: str | None = None) -> None:
         store.delete(username, boot_offset=usage.confirmed_boot())
         identity.forget(username)
         _revoked_since.pop(username, None)
-        _cancel_disable(username)
+        _cancel_revocation(username)
 
 
 # --- Renewal, Expiry, disable and enable -----------------------------------------
@@ -376,21 +379,30 @@ async def _set_access(previous: Dict[str, Any], at: datetime, **fields: Any) -> 
 def _save_access(previous: dict, fields: dict) -> dict:
     name = previous["name"]
     entry = _update(name, **fields)
-    if not entry["disabled"]:
-        _cancel_disable(name)
     at = now()
     if is_out(entry, at):
         _revoked_since[name] = (entry["identity_ref"], revocation_started(previous, at) or at)
     else:
+        _cancel_revocation(name)
         _revoked_since.pop(name, None)
     return entry
 
 
-async def set_expiry(username: str, value: str, ref: str | None = None) -> Dict[str, Any]:
-    """Set the exact expiry and immediately reconcile access."""
+async def set_expiry(username: str, value: str, ref: str | None = None,
+                     retry: str | None = None) -> "dict[str, Any] | Revocation":
+    """A retry must never write a past expiry over a later renewal."""
     expires_at = parse_expiry(value)
     async with _target(username, ref):
-        return await _set_access(_get(username), now(), expires_at=expires_at)
+        previous = _get(username)
+        at = now()
+        if retry is not None:
+            _check_retry(previous, retry, "expiry")
+            if not is_expired(previous, at):
+                raise StaleIdentity()
+            expires_at = previous["expires_at"]
+        if expires_at and _instant(expires_at) <= at:
+            return await _revoke(previous, {"expires_at": expires_at}, "expiry")
+        return await _set_access(previous, at, expires_at=expires_at)
 
 
 async def set_admin(username: str, admin: bool, ref: str | None = None) -> Dict[str, Any]:
@@ -401,63 +413,83 @@ async def set_admin(username: str, admin: bool, ref: str | None = None) -> Dict[
         return _update(username, admin=admin)
 
 
+Reason = Literal["disable", "expiry"]
 Authentication = Literal["removed", "pending", "uncertain", "mismatch"]
-_disables: dict[str, "DisableDecision"] = {}
+_revocations: dict[str, "Revocation"] = {}
 
 
 @dataclass(frozen=True)
-class DisableDecision:
+class Revocation:
     name: str
     ref: str
     token: str
     boot: int
     authentication: Authentication
+    reason: Reason
+    disabled: bool
+    expires_at: str | None
     expired: bool
     cancelled: asyncio.Event = field(default_factory=asyncio.Event)
 
 
-def _cancel_disable(name: str) -> None:
-    previous = _disables.pop(name, None)
+def _cancel_revocation(name: str) -> None:
+    previous = _revocations.pop(name, None)
     if previous:
         previous.cancelled.set()
 
 
-def confirm_disabled(decision: DisableDecision) -> None:
+def confirm_revoked(decision: Revocation) -> None:
     entry = store.get(decision.name)
-    if (not entry or not entry["disabled"] or entry["admin"] or entry["identity_ref"] != decision.ref
+    if (not entry or not is_out(entry, now()) or entry["identity_ref"] != decision.ref
             or decision.cancelled.is_set() or usage.confirmed_boot() != decision.boot):
         raise StaleIdentity()
 
 
-async def disable(username: str, ref: str | None = None, retry: str | None = None) -> DisableDecision:
-    """Commit policy first. A sweep error alone says nothing about this user's removal."""
+def _check_retry(entry: dict, token: str, reason: Reason) -> None:
+    current = _revocations.get(entry["name"])
+    if (not current or current.token != token or current.reason != reason
+            or current.ref != entry["identity_ref"] or current.boot != usage.confirmed_boot()):
+        raise StaleIdentity()
+
+
+async def disable(username: str, ref: str | None = None, retry: str | None = None) -> Revocation:
     async with _target(username, ref):
         previous = _get(username)
         if previous["admin"]:
             raise AdminEntry(username)
-        current = _disables.get(username)
-        if retry is not None and (not previous["disabled"] or not current or current.token != retry
-                                  or current.ref != previous["identity_ref"]):
-            raise StaleIdentity()
-        entry = _save_access(previous, {"disabled": True})
-        _cancel_disable(username)
-        boot = usage.confirmed_boot()
-        try:
-            await _reconcile()
-        except ssm_api.SsmUnavailable:
-            pass  # The failed operation may even have succeeded in SSM.
-        authentication: Authentication
-        try:
-            live = await _checked_live(username, entry)
-            authentication = "removed" if live is None else "pending"
-        except ssm_api.SsmUnavailable:
-            authentication = "uncertain"
-        except IdentityMismatch:
-            authentication = "mismatch"
-        decision = DisableDecision(username, entry["identity_ref"], secrets.token_hex(16), boot, authentication,
-                                   is_expired(entry, now()))
-        _disables[username] = decision
-        return decision
+        if retry is not None:
+            _check_retry(previous, retry, "disable")
+            if not previous["disabled"]:
+                raise StaleIdentity()
+        return await _revoke(previous, {"disabled": True}, "disable")
+
+
+async def _revoke(previous: dict, fields: dict, reason: Reason) -> Revocation:
+    """Commit policy first. A sweep error alone says nothing about this user's removal."""
+    entry = _save_access(previous, fields)
+    boot = usage.confirmed_boot()
+    try:
+        await _reconcile()
+    except ssm_api.SsmUnavailable:
+        pass  # The failed operation may even have succeeded in SSM.
+    return await _check_removal(entry, boot, reason)
+
+
+async def _check_removal(entry: dict, boot: int, reason: Reason) -> Revocation:
+    name = entry["name"]
+    _cancel_revocation(name)
+    authentication: Authentication
+    try:
+        live = await _checked_live(name, entry)
+        authentication = "removed" if live is None else "pending"
+    except ssm_api.SsmUnavailable:
+        authentication = "uncertain"
+    except IdentityMismatch:
+        authentication = "mismatch"
+    decision = Revocation(name, entry["identity_ref"], secrets.token_hex(16), boot, authentication,
+                          reason, entry["disabled"], entry["expires_at"], is_expired(entry, now()))
+    _revocations[name] = decision
+    return decision
 
 
 async def enable(username: str, ref: str | None = None) -> Dict[str, Any]:
@@ -654,11 +686,32 @@ async def _ssm_usernames() -> set[str]:
     return {u["username"] for u in await ssm_api.client.list_users()}
 
 
-async def reconcile() -> None:
-    """ssm-api mirrors the User records: Expired and Disabled users out, live users in.
-    ssm-api users with no User record are left alone."""
+async def reconcile(*, startup: bool = False) -> list[Revocation]:
+    """Check stored revocations once per worker, even if SSM has already removed them."""
     async with usage.counter_lock:
-        await _reconcile()
+        if startup:
+            _revocations.clear()
+            _revoked_since.clear()
+        boot = usage.confirmed_boot()
+        at = now()
+        try:
+            await _reconcile()
+        except ssm_api.SsmUnavailable:
+            logging.warning("Reconciliation incomplete: SSM unavailable")
+        decisions = []
+        for entry in store.records():
+            name = entry["name"]
+            if not is_out(entry, at):
+                _cancel_revocation(name)
+                continue
+            current = _revocations.get(name)
+            # Once absence was verified, only the bounded native retries remain.
+            # A later sweep can finish SSM removal but cannot renew that budget.
+            if current and current.ref == entry["identity_ref"] and current.authentication == "removed":
+                continue
+            reason: Reason = "disable" if entry["disabled"] else "expiry"
+            decisions.append(await _check_removal(entry, boot, reason))
+        return decisions
 
 
 async def _reconcile(*, imported: set[str] | None = None) -> None:
@@ -667,21 +720,27 @@ async def _reconcile(*, imported: set[str] | None = None) -> None:
     boot = usage.confirmed_boot()
     existing = {u["username"]: u for u in await ssm_api.client.list_users()}
     identities = identity.resolve(users, existing, boot, imported=imported or ())
+    failure = None
     added, removed = [], []
     for u in users.values():
         if identities[u["name"]]["identity"] == "Identity mismatch":
             continue
-        if is_out(u, at):
-            if u["name"] in existing:
-                await _remove_live(u["name"])
-                removed.append(u["name"])
-        elif u["name"] not in existing:
-            try:
-                key = ssm_key(u["password"])
-            except ValueError as exc:  # ssm-api keeps a user whose key fails to apply: never post it
-                logging.error(f"reconcile: skipping {u['name']}: {exc}")
-                continue
-            await _add_live(u["name"], key)
-            added.append(u["name"])
+        try:
+            if is_out(u, at):
+                if u["name"] in existing:
+                    await _remove_live(u["name"])
+                    removed.append(u["name"])
+            elif u["name"] not in existing:
+                try:
+                    key = ssm_key(u["password"])
+                except ValueError as exc:  # ssm-api keeps a user whose key fails to apply: never post it
+                    logging.error(f"reconcile: skipping {u['name']}: {exc}")
+                    continue
+                await _add_live(u["name"], key)
+                added.append(u["name"])
+        except ssm_api.SsmUnavailable as exc:
+            failure = exc  # Continue reconciling independent users before reporting the failure.
     if added or removed:
         logging.info(f"reconcile: added {added}, removed {removed}")
+    if failure:
+        raise failure

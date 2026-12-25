@@ -13,7 +13,7 @@ Terms (`CONTEXT.md`): a **Managed user** is one Shadowsocks identity; the **PSK*
 
 ## Admin routes
 
-All admin routes take form-encoded bodies (`application/x-www-form-urlencoded`) and answer in JSON when the request carries `Accept: application/json`. A browser form submit (`Accept: text/html`) gets an HTML page instead. Most errors return JSON with a `message` or `detail` field. Disable can also return a structured enforcement report or HTML on a 409 or 502 after saving the access decision.
+All admin routes take form-encoded bodies (`application/x-www-form-urlencoded`) and answer in JSON when the request carries `Accept: application/json`. A browser form submit (`Accept: text/html`) gets an HTML page instead. Most errors return JSON with a `message` or `detail` field. Disable and Expiry can also return a structured enforcement report or HTML on a 409 or 502 after saving the access decision.
 
 Open `/ssm/server/v1/users` over HTTPS to sign in to the dashboard. The sign-in form uses the same Admin credential as HTTP Basic. A successful sign-in sets a secure, HTTP-only cookie scoped to `/ssm`. Sessions expire after eight hours. Signing out revokes the session, and changing the configured credential invalidates existing sessions.
 
@@ -83,7 +83,17 @@ curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
   -d 'username=alice' -d 'expires_at=2026-12-31T00:00' https://$APP_HOST/ssm/expiry
 ```
 
-`200 {"username": "alice", "expires_at": "2026-12-31T00:00:00+00:00"}`. Sets the exact Expiry; no zone means UTC. Empty `expires_at` removes it (`"expires_at": null`, never expires). Applied before the response returns: a past instant removes the user from ssm-api, a future one or empty puts them back with the same PSK. A browser form submit (the stats page has one per row) is answered with `303` to `/ssm/server/v1/users`. `400` unparsable value, `404` if the name has no User record.
+Use the dashboard origin for browser requests. HTTP Basic automation can omit Origin. Include the directory's `identity_ref` to reject a replaced user. The API treats a missing time zone as UTC. An invalid instant returns 400 and a missing User record returns 404.
+
+A future instant returns `200 {"username": "alice", "expires_at": "2026-12-31T00:00:00+00:00"}`. An empty value removes Expiry and returns `"expires_at": null`. Both redirect browser forms to the overview and restore access with the same PSK unless the user is Disabled.
+
+An instant at or before the current time applies immediately, even to an admin. The browser shows an enforcement report. JSON includes the stored Expiry and the same [authentication and termination results as disable](#disable-or-enable-a-managed-user).
+
+```json
+{"username":"alice","expires_at":"2020-01-01T00:00:00+00:00","disabled":false,"authentication":"removed","termination":{"result":"gone","targets":1,"remaining":0,"new":0}}
+```
+
+When offered, post `username` and `retry` to `/ssm/expiry` to check that decision again. A retry cannot overwrite a later renewal. A superseded retry returns 409. For scheduled Expiry and startup checks, see the [application logs](upgrade.md#test-manual-disconnect).
 
 ### Set a Managed user's Mesh key
 
@@ -185,7 +195,7 @@ Browser requests to disable must come from the dashboard origin, even with HTTP 
 
 When the report contains `retry`, post its opaque value as a form field with the username to retry that disable decision. The browser's **Retry enforcement** form does this automatically. A superseded retry returns 409. Sending a fresh disable without `retry` can disable a restored user again. If the report includes `superseded: true`, a later change occurred while termination was in progress. Check the directory for the current policy.
 
-Automatic close attempts can retry after about 5, 15 and 60 seconds. At most 200 retry tasks can be pending. FastAPI skips automatic retries when it cannot identify the original sing-box instance from its start time or boot checkpoint. Manual Disconnect never schedules retries.
+Automatic close attempts can retry after about 5, 15 and 60 seconds. At most 200 users can be awaiting retries at once. An ordinary sweep does not restart an exhausted sequence. FastAPI skips automatic retries when it cannot identify the original sing-box instance from its start time or boot checkpoint. Manual Disconnect never schedules retries.
 
 Enable returns `200 {"username":"alice","disabled":false}` or redirects the browser to the overview. It restores the same PSK unless the user is Expired.
 
