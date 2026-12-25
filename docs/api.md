@@ -232,7 +232,7 @@ A row with both `admin=true` and `disabled=true` rejects the entire import. For 
 `GET /ssm/status` returns the latest instance sample with `Cache-Control: no-store`. Browser reads require the dashboard origin even if `APP_CORS_ORIGINS` lists other origins. HTTP Basic clients can omit the browser origin.
 
 ```json
-{"availability":"Live","observed_at":"2026-12-24T12:01:02Z","open_connections":7,"memory_bytes":52428800,"uptime_seconds":75,"upload_bytes_per_second":512.0,"download_bytes_per_second":2048.0,"user_connections":{"availability":"Disabled","complete":false,"observed_at":null,"counts":{},"rates":{},"last_activity":{},"traffic_after_revocation":[],"disconnect_tokens":{}}
+{"availability":"Live","observed_at":"2026-12-24T12:01:02Z","open_connections":7,"memory_bytes":52428800,"uptime_seconds":75,"upload_bytes_per_second":512.0,"download_bytes_per_second":2048.0,"user_connections":{"availability":"Disabled","complete":false,"observed_at":null,"counts":{},"rates":{},"last_activity":{},"traffic_after_revocation":[],"disconnect_tokens":{}}}
 ```
 
 Open connections counts tracked inbound connections, including packet flows. Memory is the Linux process RSS. Uptime starts when sing-box attaches the service. Missing readings are `null`. The UTC timestamp identifies the last successful observation and stays `null` until the first sample.

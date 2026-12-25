@@ -9,7 +9,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from app import lifecycle, native, usage
 from app.status import STALE_SECONDS
@@ -33,9 +33,12 @@ class Confirmation:
     token: str = field(default_factory=lambda: secrets.token_hex(16))
 
 
+Outcome = Literal["no_targets", "gone", "partial", "failed", "unverified", "unavailable", "busy", "stale", "protected"]
+
+
 @dataclass(frozen=True)
 class Result:
-    result: str
+    result: Outcome
     targets: int = 0
     remaining: int | None = None
     new: int | None = None
@@ -67,6 +70,11 @@ class ManualDisconnect:
         for key, flow in window.flows.items():
             grouped[flow.name].add(key)
         offers = {ref: Confirmation(name, ref, frozenset(grouped[name]), received) for ref, name in eligible.items()}
+        # Loss of eligibility invalidates every older confirmation, even if
+        # the stored and live credentials agree again before the token expires.
+        for batch in self.offers:
+            for ref in batch.keys() - offers.keys():
+                del batch[ref]
         self.offers.append(offers)
         self.published.set()
         return {} if self.busy else {ref: offer.token for ref, offer in offers.items()}
@@ -102,6 +110,13 @@ class ManualDisconnect:
         return (self.stream is stream and self.window is not None and not self.window.incomplete
                 and self.window.boot == usage.confirmed_boot() and sample.availability == "Live" and sample.complete)
 
+    async def _recheck(self, offer: Confirmation, stream: native.ConnectionStream) -> None:
+        revision = await lifecycle.check_disconnect(offer.name, offer.ref)
+        await stream.verify_instance()
+        lifecycle.confirm_disconnect(offer.name, offer.ref, revision)
+        if not self._current(stream) or offer.ref not in self.offers[-1]:
+            raise lifecycle.StaleIdentity()
+
     async def _attempt(self, offer: Confirmation, stream: native.ConnectionStream) -> tuple[Result, str | None]:
         count = len(offer.ids)
         errors: list[str] = []
@@ -109,9 +124,8 @@ class ManualDisconnect:
         try:
             async with asyncio.timeout(10):
                 async with asyncio.timeout(5):
-                    await stream.verify_instance()
-                    await lifecycle.check_disconnect(offer.name, offer.ref)
-                    if (monotonic() - offer.received >= STALE_SECONDS or not self._current(stream)
+                    await self._recheck(offer, stream)
+                    if (monotonic() - offer.received >= STALE_SECONDS
                             or self.window is None or not any(batch.get(offer.ref) is offer for batch in self.offers)
                             or offer.ids != {k for k, flow in self.window.flows.items() if flow.name == offer.name}):
                         return Result("stale"), "stale"
@@ -120,10 +134,7 @@ class ManualDisconnect:
                 ids = tuple(offer.ids)
                 for index in range(0, count, MAX_CLOSES):
                     if index:
-                        await stream.verify_instance()
-                        await lifecycle.check_disconnect(offer.name, offer.ref)
-                        if not self._current(stream):
-                            return Result("unverified", count), "stale"
+                        await self._recheck(offer, stream)
                     started = True
                     replies = await asyncio.gather(*(stream.close_connection(key)
                                                      for key in ids[index:index + MAX_CLOSES]))
@@ -135,7 +146,7 @@ class ManualDisconnect:
                     verified = Result("unavailable", count, verified.remaining, verified.new)
                 return verified, errors[0] if errors else None
         except lifecycle.AdminEntry:
-            category = "protected"
+            category: Outcome = "protected"
         except (lifecycle.IdentityMismatch, lifecycle.StaleIdentity, native.InstanceChanged):
             category = "stale"
         except TimeoutError:
@@ -156,7 +167,7 @@ class ManualDisconnect:
                     if observed is None:
                         break
                     remaining = len(offer.ids & observed.ids)
-                    result = "failed" if remaining == len(offer.ids) else "partial" if remaining else "gone"
+                    result: Outcome = "failed" if remaining == len(offer.ids) else "partial" if remaining else "gone"
                     return Result(result, len(offer.ids), remaining, len(observed.ids - offer.ids))
                 self.published.clear()
                 await self.published.wait()

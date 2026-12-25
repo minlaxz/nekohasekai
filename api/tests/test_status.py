@@ -84,6 +84,9 @@ class NativeService(rpc.StartedServiceServicer):
         self.close_errors = {}
         self.close_gate = Event()
         self.close_gate.set()
+        self.probe_started = Event()
+        self.probe_gate = Event()
+        self.probe_gate.set()
         self.connection_subscriptions = 0
         self.connections_closed = Event()
         self.subscriptions = 0
@@ -98,6 +101,8 @@ class NativeService(rpc.StartedServiceServicer):
         return pb.Version(apiVersion=self.version, version=self.core)
 
     def GetStartedAt(self, request, context):
+        self.probe_started.set()
+        self.probe_gate.wait(3)
         return pb.StartedAt(startedAt=self.started)
 
     def CloseConnection(self, request, context):
@@ -927,6 +932,7 @@ def test_disconnect_requires_admin_and_current_confirmation_even_without_targets
     assert browser.post(DISCONNECT, json=action).status_code == 401
     assert browser.post(DISCONNECT, auth=ADMIN, json=action, headers={"Origin": "https://other.test"}).status_code == 403
     assert browser.post(DISCONNECT, auth=ADMIN, json={**action, "ids": ["private-id"]}).status_code == 400
+    assert browser.post(DISCONNECT + "?ids=private-id", auth=ADMIN, json=action).status_code == 400
     result = browser.post(DISCONNECT, auth=ADMIN, json=action)
     assert result.headers["cache-control"] == "no-store"
     assert result.raise_for_status().json() == {"result": "no_targets", "targets": 0, "remaining": 0, "new": 0}
@@ -1066,3 +1072,49 @@ def test_disconnect_does_not_log_untrusted_request_values(control, browser, capl
     invalid = browser.post(DISCONNECT, auth=ADMIN, json={**action, "ids": ["private-request-value"]})
     assert invalid.status_code == 400
     assert "private-request-value" not in caplog.text + invalid.text + response.text
+
+
+def test_disconnect_cannot_reuse_confirmation_after_resolved_credential_dispute(
+    control, browser, fake_ssm, user_store,
+):
+    user_store.add(name="bob", password="b" * 20 + "==")
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("survivor", "bob")]))
+    action = confirmation(browser)
+    previous = wait_for_users(browser)
+    fake_ssm.users["bob"]["uPSK"] = "c" * 24
+    disputed = wait_for_users(browser, after=previous["observed_at"])
+    assert disputed["counts"][action["identity_ref"]] is None
+    fake_ssm.users["bob"]["uPSK"] = "b" * 24
+    assert browser.post(DISCONNECT, auth=ADMIN, json=action).status_code == 409
+    assert control.closes.empty()
+
+
+def test_disconnect_rechecks_instance_after_waiting_for_ssm(control, browser, fake_ssm, monkeypatch):
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("original", "bob")]))
+    action = confirmation(browser)
+
+    async def restart_before_reply(username):
+        control.started += 1
+        return fake_ssm.users[username]
+
+    monkeypatch.setattr(fake_ssm, "get_user", restart_before_reply)
+    assert browser.post(DISCONNECT, auth=ADMIN, json=action).status_code == 409
+    assert control.closes.empty()
+
+
+def test_disconnect_honors_admin_protection_added_during_native_probe(control, browser, user_store):
+    user_store.add(name="bob", password="b" * 20 + "==")
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("original", "bob")]))
+    action = confirmation(browser)
+    control.probe_started.clear()
+    control.probe_gate.clear()
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(browser.post, DISCONNECT, auth=ADMIN, json=action)
+        try:
+            assert control.probe_started.wait(1)
+            protect = pool.submit(browser.post, "/ssm/admin", auth=ADMIN, data={"username": "bob", "admin": "true"})
+            protect.result(timeout=1).raise_for_status()
+        finally:
+            control.probe_gate.set()
+        assert pending.result(timeout=1).status_code == 403
+    assert control.closes.empty()

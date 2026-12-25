@@ -227,13 +227,25 @@ async def profile_record(username: str, psk: str, quota: int, delivery: ProfileD
         return entry or {}
 
 
-async def check_disconnect(username: str, ref: str) -> None:
+async def check_disconnect(username: str, ref: str) -> tuple[int, int]:
     async with _target(username, ref) as entry:
         if entry and entry["admin"]:
             raise AdminEntry(username)
         live = await _checked_live(username, entry, ref)
         if not live and not (entry and is_out(entry, now())):
             raise StaleIdentity()
+        return identity.membership_revision()
+
+
+def confirm_disconnect(username: str, ref: str, revision: tuple[int, int]) -> None:
+    """Reject changes during the native instance probe without waiting on another writer."""
+    if usage.counter_lock.locked() or revision != identity.membership_revision():
+        raise StaleIdentity()
+    entry = store.get(username)
+    if entry and entry["admin"]:
+        raise AdminEntry(username)
+    if (entry["identity_ref"] if entry else identity.transient_ref(username)) != ref:
+        raise StaleIdentity()
 
 
 async def reset_usage(username: str, ref: str | None = None) -> None:

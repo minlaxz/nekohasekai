@@ -220,9 +220,14 @@ class DisconnectRequest(BaseModel):
 @router.post("/disconnect", summary="Disconnect one Managed user's observed connections")
 async def disconnect_user(request: Request, response: Response, action: DisconnectRequest):
     require_same_origin(request)
+    if request.query_params:
+        raise HTTPException(400, "Invalid disconnect request")
     response.headers["Cache-Control"] = "no-store"
     result = await request.app.state.connections.control.run(action.username, action.identity_ref, action.token)
-    response.status_code = {"unavailable": 503, "busy": 429, "stale": 409, "protected": 403}.get(result.result, 200)
+    response.status_code = {
+        "no_targets": 200, "gone": 200, "partial": 200, "failed": 200, "unverified": 200,
+        "unavailable": 503, "busy": 429, "stale": 409, "protected": 403,
+    }[result.result]
     return result
 
 

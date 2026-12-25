@@ -35,6 +35,10 @@ logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s",
     handlers=[logging.StreamHandler()],
 )
+# The manual audit is the only request log for Disconnect. Uvicorn includes
+# the client address and query string, and HTTPX logs upstream SSM URLs.
+logging.getLogger("uvicorn.access").addFilter(lambda record: "/ssm/disconnect" not in record.getMessage())
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 async def not_found(request: Request, exc: Any) -> Response:
@@ -53,10 +57,18 @@ async def internal_error(request: Request, exc: Exception) -> Response:
     )
 
 
-async def validation_error(request: Request, exc: RequestValidationError) -> Response:
+async def request_error(request: Request, exc: RequestValidationError | HTTPException) -> Response:
     if request.url.path == "/ssm/disconnect":
-        return JSONResponse(status_code=400, content={"detail": "Invalid disconnect request"},
-                            headers={"Cache-Control": "no-store"})
+        # Never echo or log submitted tokens or rejected connection details.
+        if isinstance(exc, RequestValidationError):
+            exc = HTTPException(400, "Invalid disconnect request")
+        exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
+    if isinstance(exc, HTTPException):
+        return await http_exception_handler(request, exc)
+    return await validation_error(request, exc)
+
+
+async def validation_error(request: Request, exc: RequestValidationError) -> Response:
     # FastAPI's error repr includes the original input, which may be a credential.
     if all(error["loc"][0] == "query" for error in exc.errors()):
         message = "; ".join(f"{error['loc'][-1]}: {error['msg']}" for error in exc.errors())
@@ -93,7 +105,8 @@ exceptions: Dict[Union[int, Type[Exception]], Callable[[Request, Any], Any]] = {
     auth.BrowserSignInRequired: auth.sign_in_required,
     404: not_found,
     Exception: internal_error,
-    RequestValidationError: validation_error,
+    RequestValidationError: request_error,
+    HTTPException: request_error,
     SsmUnavailable: ssm_unavailable,
     # Lifecycle domain errors (app/lifecycle.py), with the bodies HTTPException gave before.
     lifecycle.UserNotFound: not_found,
@@ -152,16 +165,6 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.mount("/ssm/assets", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "../static/admin")), name="admin-assets")
-
-
-@app.exception_handler(HTTPException)
-async def admin_http_error(request: Request, exc: HTTPException) -> Response:
-    response = await http_exception_handler(request, exc)
-    if request.url.path == "/ssm/disconnect":
-        response.headers["Cache-Control"] = "no-store"
-    return response
-
-
 app.include_router(auth.router, prefix="/ssm")
 app.include_router(ssm_router, prefix="/ssm")
 

@@ -318,6 +318,8 @@ def check_user_connections(root, admin, transfer, target, ssm):
 
             # A manual close interrupts Bob's TCP transfer once. Alice's original
             # socket must still carry data and Bob must be able to reconnect.
+            rejected = admin.post("/ssm/disconnect?ids=private-test-id", json={})
+            assert rejected.status_code == 400
             result = admin.post("/ssm/disconnect", timeout=12, json={
                 "username": "bob", "identity_ref": refs["bob"], "token": active["disconnect_tokens"][refs["bob"]],
             }).raise_for_status().json()
@@ -431,7 +433,7 @@ def profile_server(tmp, root, ssm, fastapi_port, native_port):
                APP_HOST="localhost", APP_ADMIN_PASSWORD="test", APP_DEFAULT_DNS_PATH="/", NO_PROXY=HOST)
     env.pop("SING_BOX_USER_ACTIVITY_ENABLED", None)
     subprocess.run(["alembic", "upgrade", "head"], cwd=api, env=env, check=True)
-    return running(["uvicorn", "app.main:app", "--host", HOST, "--port", str(fastapi_port), "--no-access-log"],
+    return running(["uvicorn", "app.main:app", "--host", HOST, "--port", str(fastapi_port)],
                    fastapi_port, cwd=api, env=env)
 
 
@@ -623,6 +625,10 @@ def exercise(tmp, legacy, handshake_port):
                 saved = json.loads(subprocess.check_output([*curl, users + "/alice"]))
                 assert saved["uplinkBytes"] > 0
                 if scenario == "enabled":
+                    audit = log_contents(api_log)
+                    assert b'reason=manual targets=1 result=gone' in audit
+                    assert b"/ssm/disconnect" not in audit and b"private-test-id" not in audit
+                    assert f"http://{HOST}:{ssm}/server/v1/users/bob".encode() not in audit
                     old_secret = secret
                     if legacy:
                         rotate(env)
