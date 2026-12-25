@@ -297,6 +297,12 @@ def check_user_connections(root, admin, transfer, target, ssm):
                 assert peer.recv(1) == b"x"
                 return sock, peer
 
+            def expect_closed(sock):
+                try:
+                    assert not sock.recv(1)
+                except ConnectionResetError:
+                    pass
+
             alice, alice_peer = connect(transfer)
             bob, bob_peer = connect(port)
             expect(2, 1, lambda sample: all(sample["rates"].values()))
@@ -324,10 +330,7 @@ def check_user_connections(root, admin, transfer, target, ssm):
                 "username": "bob", "identity_ref": refs["bob"], "token": active["disconnect_tokens"][refs["bob"]],
             }).raise_for_status().json()
             assert result == {"result": "gone", "targets": 1, "remaining": 0, "new": 0}, result
-            try:
-                assert not bob.recv(1)
-            except ConnectionResetError:
-                pass
+            expect_closed(bob)
             bob, bob_peer = connect(port)
             for client, peer in ((alice, alice_peer), (bob, bob_peer)):
                 client.sendall(payload)
@@ -357,10 +360,7 @@ def check_user_connections(root, admin, transfer, target, ssm):
             }).raise_for_status().json()
             assert disabled["disabled"] and disabled["authentication"] == "removed"
             assert disabled["termination"] == {"result": "gone", "targets": 1, "remaining": 0, "new": 0}
-            try:
-                assert not bob.recv(1)
-            except ConnectionResetError:
-                pass
+            expect_closed(bob)
             alice.sendall(payload)
             assert alice_peer.makefile("rb").read(len(payload)) == payload
             expect(2, 0)
@@ -646,7 +646,7 @@ def exercise(tmp, legacy, handshake_port):
                     audit = log_contents(api_log)
                     assert b'reason=manual targets=1 result=gone' in audit
                     assert b'reason=disable targets=1 result=gone' in audit
-                    assert b"/ssm/disconnect" not in audit and b"private-test-id" not in audit
+                    assert b"/ssm/disconnect" not in audit and b"/ssm/disable" not in audit and b"private-test-id" not in audit
                     assert f"http://{HOST}:{ssm}/server/v1/users/bob".encode() not in audit
                     old_secret = secret
                     if legacy:

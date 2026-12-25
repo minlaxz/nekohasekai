@@ -177,6 +177,10 @@ class LiveConnections(LiveFeed[UserConnections]):
         self.control = disconnect.ConnectionControl(self)
         self._revision = store.ambiguity_revision
 
+    async def close(self) -> None:
+        await self.control.shutdown()
+        await super().close()
+
     def view(self, *, viewer: bool = True) -> UserConnections:
         if not enabled():
             return UserConnections("Disabled")

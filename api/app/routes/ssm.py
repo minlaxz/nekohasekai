@@ -80,6 +80,8 @@ class DisabledSet(BaseModel):
 class DisableReport(DisabledSet):
     authentication: lifecycle.Authentication
     termination: disconnect.Result
+    superseded: bool = False
+    retry: str | None = None
 
 
 class Stats(BaseModel):
@@ -516,6 +518,7 @@ def _disabled_set(request: Request, entry: Dict[str, Any]):
 @router.post(
     "/disable",
     response_model=DisableReport,
+    response_model_exclude_unset=True,
     summary="Disable a Managed user",
     description="Save disabled access, check Shadowsocks authentication and report surviving connections separately.",
     responses={403: {"description": "Admin entry"}, 404: {"description": "Unknown username"},
@@ -525,10 +528,11 @@ async def disable_user(request: Request, response: Response, username: Username,
                        retry: Annotated[str | None, Form()] = None):
     require_same_origin(request)
     decision = await lifecycle.disable(username, identity_ref, retry)
+    control_enabled = disconnect.enabled() and connections.enabled()
     if decision.authentication != "removed":
         termination = disconnect.Result("not_attempted")
         disconnect.audit(username, "disable", termination, decision.authentication)
-    elif disconnect.enabled() and connections.enabled():
+    elif control_enabled:
         termination = await request.app.state.connections.control.terminate(decision)
     else:
         termination = disconnect.Result("unavailable")
@@ -537,12 +541,14 @@ async def disable_user(request: Request, response: Response, username: Username,
                            termination=termination)
     response.headers["Cache-Control"] = "no-store"
     response.status_code = {"removed": 200, "mismatch": 409}.get(decision.authentication, 502)
+    if decision.cancelled.is_set():
+        report.superseded = True
+    elif decision.authentication in ("pending", "uncertain") or (termination.needs_retry() and control_enabled):
+        report.retry = decision.token
     if wants_html(request):
-        retryable = (decision.authentication in ("pending", "uncertain") or
-                     (termination.needs_retry() and disconnect.enabled() and connections.enabled()))
         return templates.TemplateResponse(
             request, "admin/disabled.html",
-            {"decision": decision, "termination": termination, "retryable": retryable},
+            {"decision": decision, "termination": termination, "report": report},
             status_code=response.status_code, headers={"Cache-Control": "no-store"},
         )
     return report

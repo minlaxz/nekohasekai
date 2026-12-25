@@ -1981,3 +1981,24 @@ def test_ssm_only_replacement_invalidates_even_a_returning_key(client, interveni
     data = {"username": "bob", "identity_ref": old}
     assert client.post("/ssm/delete", headers=JSON, data=data).status_code == 409
     assert "bob" in client.ssm.users
+
+
+@pytest.mark.parametrize("body", [b"{}", b"null", b"not JSON"])
+def test_disable_needs_positive_ssm_absence_and_binds_json_retry(client, monkeypatch, body):
+    import httpx
+
+    def ssm(request):
+        return httpx.Response(200, content=body)
+
+    with monkeypatch.context() as patch:
+        real = httpx.AsyncClient
+        patch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(ssm), **kw))
+        patch.setattr(ssm_api, "client", ssm_api.HttpSsm("http://ssm"))
+        reply = client.post("/ssm/disable", headers=JSON, data={"username": "alice"})
+        assert reply.status_code == 502
+        assert reply.json()["disabled"] and reply.json()["authentication"] == "uncertain"
+        assert reply.json()["termination"]["result"] == "not_attempted"
+    form = {"username": "alice", "retry": reply.json()["retry"]}
+    assert client.post("/ssm/disable", headers=JSON, data=form).json()["authentication"] == "removed"
+    stale = client.post("/ssm/disable", headers=JSON, data=form)
+    assert stale.status_code == 409 and stale.headers["cache-control"] == "no-store"

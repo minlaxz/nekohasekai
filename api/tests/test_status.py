@@ -1223,7 +1223,8 @@ def test_disable_retry_cannot_cross_policy_identity_or_instance_change(
 def test_disable_refuses_admin_cross_origin_and_disputed_control(control, browser, user_store, fake_ssm):
     user_store.add(name="bob", password="b" * 20 + "==")
     form = {"username": "bob"}
-    assert browser.post("/ssm/disable", auth=ADMIN, data={"username": "alice"}).status_code == 403
+    rejected = browser.post("/ssm/disable", auth=ADMIN, data={"username": "alice"})
+    assert rejected.status_code == 403 and rejected.headers["cache-control"] == "no-store"
     assert browser.post("/ssm/disable", auth=ADMIN, data=form, headers={"Origin": "https://other.test"}).status_code == 403
     assert "alice" in fake_ssm.users and "bob" in fake_ssm.users
     fake_ssm.users["bob"]["uPSK"] = "x" * 24
@@ -1232,3 +1233,29 @@ def test_disable_refuses_admin_cross_origin_and_disputed_control(control, browse
     assert reply.json()["termination"]["result"] == "not_attempted"
     assert fake_ssm.users["bob"]["uPSK"] == "x" * 24
     assert control.connection_subscriptions == 0 and control.closes.empty()
+
+
+def test_disable_uses_current_survivors_when_one_closes_during_probe(control, browser, user_store, monkeypatch):
+    monkeypatch.setattr("app.status.IDLE_SECONDS", 0.6)
+    user_store.add(name="bob", password="b" * 20 + "==")
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("ended", "bob"), opened("remaining", "bob")]))
+    wait_for_users(browser)
+    control.probe_started.clear()
+    control.probe_gate.clear()
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(browser.post, "/ssm/disable", auth=ADMIN, data={"username": "bob"})
+        try:
+            assert control.probe_started.wait(1)
+            control.batches.put(pb.ConnectionEvents(events=[
+                pb.ConnectionEvent(type=pb.CONNECTION_EVENT_CLOSED, id="ended", connection=pb.Connection()),
+            ]))
+            time.sleep(0.15)
+        finally:
+            control.probe_gate.set()
+        assert control.closes.get(timeout=1) == "remaining"
+        assert control.closes.empty()
+        browser.post("/ssm/enable", auth=ADMIN, data={"username": "bob"}).raise_for_status()
+        reply = pending.result(timeout=4).raise_for_status().json()
+        assert reply["superseded"] and "retry" not in reply
+    # The viewer expired during verification. Control must not renew the viewer's lease.
+    assert control.connections_closed.wait(0.3)

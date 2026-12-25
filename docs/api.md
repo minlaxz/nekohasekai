@@ -13,7 +13,7 @@ Terms (`CONTEXT.md`): a **Managed user** is one Shadowsocks identity; the **PSK*
 
 ## Admin routes
 
-All admin routes take form-encoded bodies (`application/x-www-form-urlencoded`) and answer in JSON when the request carries `Accept: application/json`. A browser form submit (`Accept: text/html`) gets an HTML page instead. Errors are JSON: `400` (missing or invalid field) is `{"message": "..."}`, everything else is `{"detail": "..."}`.
+All admin routes take form-encoded bodies (`application/x-www-form-urlencoded`) and answer in JSON when the request carries `Accept: application/json`. A browser form submit (`Accept: text/html`) gets an HTML page instead. Most errors return JSON with a `message` or `detail` field. Disable can also return a structured enforcement report or HTML on a 409 or 502 after saving the access decision.
 
 Open `/ssm/server/v1/users` over HTTPS to sign in to the dashboard. The sign-in form uses the same Admin credential as HTTP Basic. A successful sign-in sets a secure, HTTP-only cookie scoped to `/ssm`. Sessions expire after eight hours. Signing out revokes the session, and changing the configured credential invalidates existing sessions.
 
@@ -173,7 +173,7 @@ curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
   -d 'username=alice' https://$APP_HOST/ssm/disable
 ```
 
-Disable saves the decision before reconciling SSM. The User record, PSK and Expiry are kept. Renewal leaves the user disabled. A browser form shows each outcome separately. A JSON client receives a report like this one.
+Browser requests to disable must come from the dashboard origin, even with HTTP Basic. Automation can omit Origin. Disable saves the decision before reconciling SSM. The User record, PSK and Expiry are kept. Renewal leaves the user disabled. A browser form shows each outcome separately. A JSON client receives a report like this one.
 
 ```json
 {"username":"alice","disabled":true,"authentication":"removed","termination":{"result":"gone","targets":2,"remaining":0,"new":0}}
@@ -181,7 +181,11 @@ Disable saves the decision before reconciling SSM. The User record, PSK and Expi
 
 - `removed` (200) means the API verified that SSM no longer lists this user. With [connection control enabled](upgrade.md#test-manual-disconnect), it then checks for surviving connections even without a dashboard viewer. See [Disconnect results](#disconnect-user) for the termination counts. The HTTP status describes authentication enforcement. Termination can still be `unavailable` or `unverified`.
 - `pending` (502) means SSM still lists the user. `uncertain` (502) means the API could not verify removal. `mismatch` (409) means the live credentials disagree. In all three cases the saved decision stands and termination is `not_attempted`. A cached profile may still authenticate. Check disputed credentials before retrying.
-- A repeated disable checks enforcement again. Include the directory's `identity_ref` to reject a replaced account. The browser's **Retry enforcement** form also binds to that specific disable decision. A superseded retry returns 409. Unknown users return 404 and the Admin flag blocks disable with 403.
+- Include the directory's `identity_ref` to reject a replaced account. Unknown users return 404 and the Admin flag blocks disable with 403.
+
+When the report contains `retry`, post its opaque value as a form field with the username to retry that disable decision. The browser's **Retry enforcement** form does this automatically. A superseded retry returns 409. Sending a fresh disable without `retry` can disable a restored user again. If the report includes `superseded: true`, a later change occurred while termination was in progress. Check the directory for the current policy.
+
+Automatic close attempts can retry after about 5, 15 and 60 seconds. At most 200 retry tasks can be pending. FastAPI skips automatic retries when it cannot identify the original sing-box instance from its start time or boot checkpoint. Manual Disconnect never schedules retries.
 
 Enable returns `200 {"username":"alice","disabled":false}` or redirects the browser to the overview. It restores the same PSK unless the user is Expired.
 

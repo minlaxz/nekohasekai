@@ -64,6 +64,7 @@ class LiveFeed(ABC, Generic[Sample]):
         self._snapshot = sample("Disabled")
         self._task: asyncio.Task | None = None
         self._idle: asyncio.TimerHandle | None = None
+        self._held = False
         self._received = 0.0
         self._live_since: float | None = None
 
@@ -85,18 +86,26 @@ class LiveFeed(ABC, Generic[Sample]):
             self._connecting()
             self._task = loop.create_task(self._observe())
             self._idle = None
-        if viewer or self._idle:
+        if viewer:
             if self._idle:
                 self._idle.cancel()
-            self._idle = loop.call_later(IDLE_SECONDS, self._task.cancel)
+            self._idle = loop.call_later(IDLE_SECONDS, self._expire)
+        else:
+            self._held = True
         if self._snapshot.availability in ("Connecting", "Live") and monotonic() - self._received >= STALE_SECONDS:
             return self._sample("Stale", self._snapshot.observed_at)
         return self._snapshot
 
+    def _expire(self) -> None:
+        self._idle = None
+        if not self._held and self._task:
+            self._task.cancel()
+
     async def release(self) -> None:
         """Stop temporary work unless a viewer has claimed the same subscription."""
+        self._held = False
         if self._idle is None:
-            await self.close()
+            await self._stop()
 
     async def _observe(self) -> None:
         backoff = 1
@@ -133,6 +142,9 @@ class LiveFeed(ABC, Generic[Sample]):
     async def _subscribe(self) -> None: ...
 
     async def close(self) -> None:
+        await self._stop()
+
+    async def _stop(self) -> None:
         if self._idle:
             self._idle.cancel()
         if self._task:

@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from app.connections import ConnectionWindow, LiveConnections
 
 MAX_CLOSES = 8
-MAX_RETRIES = 200  # At most one sleeping retry per disable, bounded even under user churn.
+MAX_PENDING_RETRIES = 200  # At most one sleeping retry per disable, bounded even under user churn.
 RETRY_SECONDS = (5, 15, 60)
 
 
@@ -124,6 +124,7 @@ class ConnectionControl:
                 self.busy = False
                 for batch in self.offers:
                     batch.pop(ref, None)
+                await self.feed.release()
         audit(confirmed, "manual", result, error)
         return result
 
@@ -133,7 +134,7 @@ class ConnectionControl:
         # With neither a boot checkpoint nor a native start time, a later
         # observation cannot establish that the original instance survived.
         if (result.needs_retry() and (decision.boot >= 0 or work.started is not None)
-                and len(self.retries) < MAX_RETRIES and not decision.cancelled.is_set()):
+                and len(self.retries) < MAX_PENDING_RETRIES and not decision.cancelled.is_set()):
             task = asyncio.create_task(self._retry(work))
             self.retries.add(task)
             task.add_done_callback(self.retries.discard)
@@ -181,6 +182,9 @@ class ConnectionControl:
                 elif offer := self.offers[-1].get(decision.ref):
                     work.started = stream.started
                     result, error = await self._attempt(offer, stream, decision)
+                elif sample.counts.get(decision.ref) is not None:
+                    # A just-consumed manual offer will be renewed at the next publication.
+                    result, error = Result("busy"), "busy"
                 else:
                     result, error = Result("stale"), "ambiguous"
             except lifecycle.StaleIdentity:
@@ -218,9 +222,16 @@ class ConnectionControl:
             async with asyncio.timeout(10):
                 async with asyncio.timeout(5):
                     await self._recheck(offer, stream, decision)
-                    if (monotonic() - offer.received >= STALE_SECONDS
-                            or self.window is None or not any(batch.get(offer.ref) is offer for batch in self.offers)
-                            or offer.ids != {k for k, flow in self.window.flows.items() if flow.name == offer.name}):
+                    if self.window is None:
+                        return Result("unavailable"), "unavailable"
+                    current = frozenset(k for k, flow in self.window.flows.items() if flow.name == offer.name)
+                    if decision:
+                        # Disable targets all current survivors, including changes during the probe.
+                        # Manual Disconnect must match exactly what the administrator confirmed.
+                        offer = Confirmation(offer.name, offer.ref, current, monotonic())
+                        count = len(current)
+                    elif (monotonic() - offer.received >= STALE_SECONDS or current != offer.ids
+                          or not any(batch.get(offer.ref) is offer for batch in self.offers)):
                         return Result("stale"), "stale"
                     if not count:
                         return Result("no_targets", 0, 0, 0), None
@@ -240,7 +251,9 @@ class ConnectionControl:
                 return verified, errors[0] if errors else None
         except lifecycle.AdminEntry:
             category: Outcome = "protected"
-        except (lifecycle.IdentityMismatch, lifecycle.StaleIdentity, native.InstanceChanged):
+        except lifecycle.StaleIdentity:
+            category = "busy" if decision and usage.counter_lock.locked() else "stale"
+        except (lifecycle.IdentityMismatch, native.InstanceChanged):
             category = "stale"
         except TimeoutError:
             return Result("unverified" if started else "unavailable", count), "timeout"

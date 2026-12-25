@@ -6,7 +6,7 @@
   <h1>Disable {{ decision.name }}</h1>
 </div></header>
 <section class="panel form result">
-  <p><b>Stored access</b> &middot; Disabled. The User record and PSK were kept.</p>
+  <p><b>Stored access</b> &middot; Disabled{% if decision.expired %} and Expired{% endif %}. The User record and PSK were kept.</p>
   <p><b>Shadowsocks authentication</b> &middot;
     {% if decision.authentication == "removed" %}Removal verified in SSM.
     {% elif decision.authentication == "pending" %}Removal pending. Cached profiles can still authenticate.
@@ -26,14 +26,14 @@
       {% if termination.remaining is not none %}Remaining {{ termination.remaining }}. New {{ termination.new }}.{% endif %}
     {% endif %}
   </p>
-  {% if decision.cancelled.is_set() %}<p>A later access change superseded this result. Check the directory.</p>{% endif %}
+  {% if report.superseded %}<p>A later access change superseded this result. Check the directory.</p>{% endif %}
   <p class="muted">Revoking Shadowsocks access leaves Mesh enrollment intact. Revoke devices separately in Headscale.</p>
   <div class="toolbar">
-    {% if retryable and not decision.cancelled.is_set() %}
+    {% if report.retry %}
       <form method="post" action="/ssm/disable">
         <input type="hidden" name="username" value="{{ decision.name }}">
         <input type="hidden" name="identity_ref" value="{{ decision.ref }}">
-        <input type="hidden" name="retry" value="{{ decision.token }}">
+        <input type="hidden" name="retry" value="{{ report.retry }}">
         <button class="primary">Retry enforcement</button>
       </form>
     {% endif %}

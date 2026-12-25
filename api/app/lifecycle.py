@@ -235,7 +235,7 @@ async def check_disconnect(username: str, ref: str, decision: "DisableDecision |
         live = await _checked_live(username, entry, ref)
         if decision:
             confirm_disabled(decision)
-            if live:
+            if live is not None:
                 raise StaleIdentity()
         if not live and not (entry and is_out(entry, now())):
             raise StaleIdentity()
@@ -412,6 +412,7 @@ class DisableDecision:
     token: str
     boot: int
     authentication: Authentication
+    expired: bool
     cancelled: asyncio.Event = field(default_factory=asyncio.Event)
 
 
@@ -435,7 +436,8 @@ async def disable(username: str, ref: str | None = None, retry: str | None = Non
         if previous["admin"]:
             raise AdminEntry(username)
         current = _disables.get(username)
-        if retry is not None and (not previous["disabled"] or not current or current.token != retry):
+        if retry is not None and (not previous["disabled"] or not current or current.token != retry
+                                  or current.ref != previous["identity_ref"]):
             raise StaleIdentity()
         entry = _save_access(previous, {"disabled": True})
         _cancel_disable(username)
@@ -443,16 +445,17 @@ async def disable(username: str, ref: str | None = None, retry: str | None = Non
         try:
             await _reconcile()
         except ssm_api.SsmUnavailable:
-            pass  # The failed operation may even have succeeded upstream.
+            pass  # The failed operation may even have succeeded in SSM.
         authentication: Authentication
         try:
             live = await _checked_live(username, entry)
-            authentication = "pending" if live else "removed"
+            authentication = "removed" if live is None else "pending"
         except ssm_api.SsmUnavailable:
             authentication = "uncertain"
         except IdentityMismatch:
             authentication = "mismatch"
-        decision = DisableDecision(username, entry["identity_ref"], secrets.token_hex(16), boot, authentication)
+        decision = DisableDecision(username, entry["identity_ref"], secrets.token_hex(16), boot, authentication,
+                                   is_expired(entry, now()))
         _disables[username] = decision
         return decision
 

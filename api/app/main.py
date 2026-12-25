@@ -35,9 +35,10 @@ logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s",
     handlers=[logging.StreamHandler()],
 )
-# The manual audit is the only request log for Disconnect. Uvicorn includes
+# Use only aggregate audit logs for connection control. Uvicorn includes
 # the client address and query string, and HTTPX logs upstream SSM URLs.
-logging.getLogger("uvicorn.access").addFilter(lambda record: "/ssm/disconnect" not in record.getMessage())
+CONTROL_PATHS = ("/ssm/disconnect", "/ssm/disable")
+logging.getLogger("uvicorn.access").addFilter(lambda record: not any(p in record.getMessage() for p in CONTROL_PATHS))
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
@@ -45,6 +46,7 @@ async def not_found(request: Request, exc: Any) -> Response:
     logging.info(f"404 Error: {exc}")
     return JSONResponse(
         status_code=404,
+        headers={"Cache-Control": "no-store"},
         content={"message": "The resource you are looking for is not found."},
     )
 
@@ -58,10 +60,11 @@ async def internal_error(request: Request, exc: Exception) -> Response:
 
 
 async def request_error(request: Request, exc: RequestValidationError | HTTPException) -> Response:
-    if request.url.path == "/ssm/disconnect":
+    if request.url.path in CONTROL_PATHS:
         # Never echo or log submitted tokens or rejected connection details.
         if isinstance(exc, RequestValidationError):
-            exc = HTTPException(400, "Invalid disconnect request")
+            action = request.url.path.rsplit("/", 1)[-1]
+            exc = HTTPException(400, f"Invalid {action} request")
         exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
     if isinstance(exc, HTTPException):
         return await http_exception_handler(request, exc)
@@ -96,7 +99,7 @@ def _detail_handler(status: int, detail: Callable[[Any], Any]) -> Callable[[Requ
     """A handler answering `{"detail": detail(exc)}` with `status`."""
 
     async def handler(request: Request, exc: Exception) -> Response:
-        return JSONResponse(status_code=status, content={"detail": detail(exc)})
+        return JSONResponse(status_code=status, content={"detail": detail(exc)}, headers={"Cache-Control": "no-store"})
 
     return handler
 
@@ -143,7 +146,6 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         scheduler.shutdown()  # type: ignore
-        await app.state.connections.control.shutdown()
         await app.state.connections.close()
         await app.state.status.close()
         if observer:
