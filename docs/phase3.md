@@ -1,0 +1,49 @@
+# Connection control qualification
+
+[Issue #156](https://github.com/minlaxz/nekohasekai/issues/156) covers manual Disconnect and automatic termination after disable, Expiry and deletion. The [parent specification](https://github.com/minlaxz/nekohasekai/issues/135) defines the release checks.
+
+## Before upgrading
+
+- Use Linux amd64 or arm64, the paired images with sing-box **1.14.2** (native API **4**), one FastAPI worker and the private shared volume. The generated bindings use grpcio 1.78.0 and protobuf 6.33.5. Other core versions have no qualification here.
+- Check custom clients first. Turn off Shadowsocks multiplexing and test TCP and UDP separately. The shipped profiles use ShadowTLS and UDP-over-TCP v2. A genuine smux client worked on the older configuration and failed to reach the destination with the restriction active. An authenticated multiplexed tunnel can outlive its visible streams.
+- [Save both image digests and back up the database and volume together](rollback.md#take-a-consistent-backup). Update Compose as well as the images. Recreating the proxy interrupts transfers. Check the [private listeners and credentials](upgrade.md#private-native-api) before admitting traffic.
+- Either image can start first. A Phase 2 peer keeps control unavailable. On each restricted start Init records the current byte length of the SSM boot log in `cache/ssm-control-boot`. An older proxy advances the log without updating this file. A missing or stale marker keeps the dashboard read-only for connection control. Check the running image pair and recreate the restricted proxy. Never copy or edit the marker to force control.
+- With both status indicators **Live**, use two disposable profiles. Confirm the name and count on one expanded row, select **Disconnect user** and check that only the selected transfer stops. Confirm the same profile can reconnect. The Admin flag prevents manual Disconnect, disable and deletion. Expiry still applies.
+
+## Interpreting a report
+
+Read all three outcomes before deciding whether to retry. An HTTP success alone cannot establish that a user is offline.
+
+| Check | What to do |
+| --- | --- |
+| Stored policy | Disable and a past Expiry are saved before enforcement. A failed SSM removal during deletion keeps the User record. Reload the directory after a lost response or a superseded decision. |
+| Shadowsocks authentication | `removed` means absence from SSM was verified. For `pending` or `uncertain`, check SSM and allow reconciliation. A cached profile may still authenticate. For `mismatch`, compare the identity privately before taking further action. |
+| Original connections | `no_targets` means none were observed. `gone` means all original targets disappeared from a fresh observation on the same instance. Check `new` separately. A reconnect can already be carrying traffic. |
+| Survivors | `partial` or `failed` means some or all targets remained. Check **Traffic after revocation** and the latest counts. A missing observation cannot establish inactivity. |
+| Unknown outcome | `unverified` means a close was attempted without conclusive verification. `unavailable` can indicate opt-out, overload, a mixed pair or a native outage. `not_attempted` means authentication enforcement was unconfirmed. Check the two health indicators and the application logs. |
+| Rejected request | For `busy`, wait for the other operation to finish. For `stale`, refresh and verify identity, access and the latest observation. Resolve ambiguity before retrying. Keep protected accounts marked Admin unless interruption is intentional. |
+
+**Manual Disconnect** targets one snapshot once. It preserves credentials, settings, Access and Usage. Confirm a fresh observation before another attempt, especially after a timeout. A new attempt can interrupt a reconnect. Never replay an old confirmation.
+
+**Automatic termination** follows verified authentication removal. The startup and 60-second reconciliation checks work without a viewer. Outages can delay enforcement. Use **Retry enforcement** on the original disable or Expiry report when offered. A fresh disable could undo a restoration. Bounded retries after about 5, 15 and 60 seconds stop on restoration, identity change or instance replacement. At most 200 users can wait for retries. FastAPI startup checks stored Disabled and Expired users again. Deletion retries require original observed targets and are lost at restart. Never retry deletion blindly by name.
+
+Revocation can leave an established transfer alive. Even with multiplexing off, a vanished tracked connection cannot prove all underlying traffic stopped. Revoke enrolled Mesh devices separately in Headscale. Renewal, enable, Usage resets, Admin or Mesh edits and exceeding quota do not trigger a close.
+
+Inspect the rotated FastAPI log for UTC time, username, reason, aggregate counts, outcome and error category. The shared Admin credential cannot identify an individual operator. Keep credentials and raw events out of incident reports. [HTTP outcomes](api.md#disconnect-user) · [Upstream in-memory retention](phase1.md#what-stays-in-memory)
+
+## Reproduce the checks
+
+Run [Qualify connection control](../.github/workflows/phase3.yml) on a candidate commit. Each native Ubuntu 24.04 architecture runs two jobs on disposable hosts.
+
+- The upgrade job uses the extracted binary for [Init](../scaffolds/entrypoint.test.sh) and [transport](../scaffolds/isolation.test.py) checks. It exercises TCP and UDP-over-TCP in separate two-user trials, confirms an unchanged peer and authorized reconnect, tests smux before and after restriction, verifies Admin protection, disable, past Expiry, deletion, immediate reuse, SSM-only import and audit privacy, and exercises opt-out, fallback and credential rotation.
+- The [container drill](../scripts/phase3.py) starts with the retained Phase 2 pair from `5e5192d`. It verifies profiles, SSM-only access, credentials, Last fetch, Mesh, WARP, raw counters and Usage baselines in both upgrade orders. With no status reader, a future Expiry denies profile and help before the next sweep interrupts the transfer. The other socket must still exchange data.
+- Both releases use schema `0008`. For the downgrade test only, the newer API downgrades to `0006` and Phase 2 migrates forward. The drill also restores the SQLite backup and volume independently. Expect no server Clash listener on 7777, a private native listener on 9091 and restored server multiplexing on Phase 2. Earlier images may bring Clash back. [Verify the effective configuration before reopening traffic](rollback.md#verify-before-reopening-traffic). A real rollback to Phase 2 requires no downgrade. Going below `0008` loses Last activity and below `0007` loses identity references and reuse warnings.
+- Run `python -m pytest -q` in `api/` with the requirements, pytest, Playwright and system Chromium installed. The [HTTP tests](../api/tests/test_status.py) use a controllable gRPC peer and SSM fixture for missing IDs, partial closure, lost verification, stale and reset observations, SSM outages, bounded retries, cancellation, protected accounts, privacy and startup recovery. These fault injections complement the real transfers.
+- The resource job compares the same candidate with both control and the multiplex restriction off and on. Per-user activity stays on. The [Phase 2 workloads](phase2.md#run-the-checks) add a 20-second window replacing one user's sockets during concurrent transfers and polling. The baseline closes those sockets from the client. With control on, the API must report every target gone, each original socket must close and authorized replacements must restore the count. Stress adds a 2,001st flow to check shedding, withheld controls and recovery.
+
+### Retained Phase 2 images
+
+| Service | Multi-platform image |
+| --- | --- |
+| [sing-box](https://github.com/minlaxz/nekohasekai/actions/runs/51718331729) | `ghcr.io/minlaxz/nekohasekai@sha256:b06f416504bfbc72ecf7b351c94ddb94e5fde1a8a0027220861edf8d82b05c6b` |
+| [FastAPI](https://github.com/minlaxz/nekohasekai/actions/runs/51718331751) | `ghcr.io/minlaxz/nekohasekai@sha256:8898dec24c845ce254d453a4691f4f100e983da6e06ccff4575d9e0b898105b5` |
