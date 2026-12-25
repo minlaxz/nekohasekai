@@ -603,11 +603,12 @@ def profile_server(tmp, root, ssm, fastapi_port, native_port):
     api = HERE.parent / "api"
     env = dict(os.environ, APP_INTERNAL_CLIENT_DIR=str(root / "client"),
                APP_INTERNAL_DB_PATH=str(tmp / "users.db"), APP_INTERNAL_SSM_UPSTREAM=f"http://{HOST}:{ssm}",
-               SING_BOX_CONTROL_ENABLED="true", SING_BOX_API_ENABLED="true", SING_BOX_API_PORT=str(native_port), APP_INTERNAL_SING_BOX_HOST=HOST,
+               SING_BOX_API_ENABLED="true", SING_BOX_API_PORT=str(native_port), APP_INTERNAL_SING_BOX_HOST=HOST,
                APP_INTERNAL_SSM_CACHE_PATH=str(root / "cache/ssm-cache.json"),
                APP_INTERNAL_SING_BOX_SECRET_FILE=str(root / "sing-box-api.secret"),
                APP_HOST="localhost", APP_ADMIN_PASSWORD="test", APP_DEFAULT_DNS_PATH="/", NO_PROXY=HOST)
     env.pop("SING_BOX_USER_ACTIVITY_ENABLED", None)
+    env.pop("SING_BOX_CONTROL_ENABLED", None)
     subprocess.run(["alembic", "upgrade", "head"], cwd=api, env=env, check=True)
     return running(["uvicorn", "app.main:app", "--host", HOST, "--port", str(fastapi_port)],
                    fastapi_port, cwd=api, env=env)
@@ -756,7 +757,10 @@ def exercise(tmp, legacy, handshake_port):
                 secret_file.unlink()
             env["SING_BOX_API_ENABLED"] = "true" if enabled else "false"
             restricted = scenario != "before-upgrade"
-            env["SING_BOX_DISABLE_MULTIPLEX"] = "true" if restricted else "false"
+            if restricted:
+                env.pop("SING_BOX_DISABLE_MULTIPLEX", None)
+            else:
+                env["SING_BOX_DISABLE_MULTIPLEX"] = "false"
             live = enabled and not warning
             with ExitStack() as stack:
                 env["SING_BOX_API_PORT"] = str(native)

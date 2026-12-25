@@ -146,9 +146,11 @@ managed_inbound=$(jq -ec --argjson ss "$ss_inbounds" '
     | [$ss[] | select(.tag as $tag | $mapped | index($tag) != null)]
     | select(length == 1) | .[0]' "$runtime/server.json") || managed_inbound=
 
-# Apply the control-release restriction to the protected proxy before adding the optional listener.
-if [ "${SING_BOX_DISABLE_MULTIPLEX:-false}" = true ]; then
-    [ -n "$managed_inbound" ] || die "cannot identify managed Shadowsocks inbound to disable multiplexing"
+# Keep the restriction in the protected base, including opt-out and fallback.
+# Without a unique mapping publish_inbound warns and control stays unavailable.
+restricted=false
+if [ "${SING_BOX_DISABLE_MULTIPLEX:-true}" = true ] && [ -n "$managed_inbound" ]; then
+    restricted=true
     jqi "$runtime/server.json" --argjson inbound "$managed_inbound" \
         '.inbounds[$inbound.index].multiplex.enabled = false'
 fi
@@ -260,7 +262,7 @@ record_boot() {
     printf '%s\n' "${digest%% *}" >> cache/ssm-boots
     # A Phase 2 image appends a checkpoint but leaves this offset behind.
     # Missing or stale evidence keeps the API read-only, including after rollback.
-    if [ "${SING_BOX_DISABLE_MULTIPLEX:-false}" = true ]; then
+    if [ "$restricted" = true ]; then
         publish_control_boot || echo "entrypoint: warning: cannot publish connection control readiness" >&2
     fi
 }

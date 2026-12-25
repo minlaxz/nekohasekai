@@ -17,7 +17,7 @@ Phase 2 enables per-user activity by default. Qualification passed the functiona
 | Identity mismatch or ambiguous row | Check the stored and live credentials privately. A reused name can stay ambiguous until a verified later proxy boot. Do not rotate a live user's credential solely to clear the warning. |
 | Last activity is missing or older than expected | Allow two successful raw SSM samples and one additional minute to flush to SQLite. Gaps, counter drops and identity changes require a new baseline. |
 
-Connection control remains gated. Existing Access changes still affect authentication and a surviving transfer can continue. The **Traffic after revocation** filter finds reliably attributed bytes observed after revocation.
+Phase 2 leaves connection control off. [Phase 3](phase3.md) adds best-effort termination. Existing transfers can survive revocation. The **Traffic after revocation** filter finds reliably attributed bytes observed after revocation.
 
 ## Run the checks
 

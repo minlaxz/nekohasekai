@@ -915,7 +915,7 @@ DISCONNECT = "/ssm/disconnect"
 
 @pytest.fixture
 def control(connections, monkeypatch, fake_ssm, restricted_proxy):
-    monkeypatch.setenv("SING_BOX_CONTROL_ENABLED", "true")
+    monkeypatch.delenv("SING_BOX_CONTROL_ENABLED", raising=False)
     fake_ssm.users["bob"] = {"username": "bob", "uPSK": "b" * 24}
     return connections
 
@@ -959,7 +959,7 @@ def test_disconnect_requires_admin_and_current_confirmation_even_without_targets
     assert result.headers["cache-control"] == "no-store"
     assert result.raise_for_status().json() == {"result": "no_targets", "targets": 0, "remaining": 0, "new": 0}
     assert browser.post(DISCONNECT, auth=ADMIN, json=action).status_code == 409
-    monkeypatch.delenv("SING_BOX_CONTROL_ENABLED")
+    monkeypatch.setenv("SING_BOX_CONTROL_ENABLED", "false")
     assert browser.post(DISCONNECT, auth=ADMIN, json=action).status_code == 503
 
 
@@ -1103,7 +1103,7 @@ def test_disconnect_session_is_same_origin_and_only_eligible_rows_have_controls(
         response = browser.post(DISCONNECT, json=action, headers=headers)
         assert response.status_code == 403 and response.headers["cache-control"] == "no-store"
     assert browser.post(DISCONNECT, headers={"Origin": ORIGIN}, json=action).status_code == 200
-    monkeypatch.delenv("SING_BOX_CONTROL_ENABLED")
+    monkeypatch.setenv("SING_BOX_CONTROL_ENABLED", "false")
     assert "Disconnect user" not in browser.get(auth.OVERVIEW, headers={"Accept": "text/html"}).text
 
 

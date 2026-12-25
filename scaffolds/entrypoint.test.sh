@@ -88,7 +88,8 @@ is "$root/ran.json" '.log | [.level, .timestamp]' '[warn,true]'
 is "$root/ran.json" '.inbounds | map(.listen_port)' '[1111,2222]'
 is "$root/ran.json" '.services | map(select(.type == "ssm-api").cache_path)' '[cache/ssm-cache.json]'
 is "$root/ran.json" '.services | map(.type)' '[ssm-api,api]'
-is "$root/ran.json" '.inbounds[0].multiplex.enabled' true
+is "$root/ran.json" '.inbounds[0].multiplex.enabled' false
+[ "$(cat "$root/cache/ssm-control-boot")" = 65 ]
 is "$root/ran.json" '.experimental.cache_file.path' cache.db
 digest=$(sha256sum < "$root/cache/ssm-cache.json")
 [ "$(cat "$root/cache/ssm-boots")" = "${digest%% *}" ]
@@ -133,7 +134,7 @@ jq -e --rawfile key "$secret" '.services[1].secret == $key' "$root/ran.json" >/d
 if grep -rFq -f "$secret" "$root/client" "$root/server"; then echo "secret leaked" >&2; exit 1; fi
 [ -f "$root/server/.configured" ]
 
-# Control-release opt-in applies to the staged SSM inbound only.
+# Restrict only the staged SSM inbound, including during monitoring opt-out.
 gated="$tmp/gated"
 SING_BOX_DISABLE_MULTIPLEX=true run "$gated" 1111
 [ "$(cat "$gated/cache/ssm-control-boot")" = 65 ]
@@ -156,6 +157,14 @@ SING_BOX_API_ENABLED=true SING_BOX_DISABLE_MULTIPLEX=true run "$gated" 1111 2>"$
 grep -q 'native API disabled (cannot verify proxy isolation)' "$tmp/err"
 is "$gated/ran.json" '.services | map(.type)' '[ssm-api,ssm-api]'
 is "$gated/ran.json" '.inbounds | map(select(.type == "shadowsocks") | .multiplex.enabled)' '[false,true]'
+
+# A valid custom SSM mapping without a managed root keeps the proxy available.
+jq '.services[0].servers = {"/custom": "shadowsocks"}' "$here/server/services.json" > "$gated/server/services.json"
+run "$gated" 1111 2>"$tmp/err"
+grep -q 'cannot identify managed inbound' "$tmp/err"
+[ ! -f "$gated/sing-box-api.inbound" ]
+[ "$(cat "$gated/cache/ssm-control-boot")" != "$(stat -c %s "$gated/cache/ssm-boots")" ]
+protected "$gated"
 
 # Rotation publishes a new inode without running Init or changing the active configuration.
 cp -R "$root/cache" "$tmp/before-rotation"

@@ -27,7 +27,7 @@ RETRY_SECONDS = (5, 15, 60)
 
 
 def enabled() -> bool:
-    if os.getenv("SING_BOX_CONTROL_ENABLED") != "true" or not status.enabled() or not activity.enabled():
+    if os.getenv("SING_BOX_CONTROL_ENABLED", "true") != "true" or not status.enabled() or not activity.enabled():
         return False
     # Only a restricted proxy publishes this boot's offset. Older peers advance past it.
     boot = usage.confirmed_boot()

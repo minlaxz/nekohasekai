@@ -49,6 +49,8 @@ Edit `.env`:
 | `SING_BOX_API_ENABLED` | no | [Live status](docs/upgrade.md#private-native-api) defaults to on. Set `false` to opt out. See [measurements](docs/phase1.md) |
 | `SING_BOX_API_PORT` | no | Private gRPC port, default `9091`. Leave it unpublished |
 | `SING_BOX_USER_ACTIVITY_ENABLED` | no | Per-user activity defaults to on. Set `false` to opt out. [Phase 2 guide](docs/phase2.md) |
+| `SING_BOX_CONTROL_ENABLED` | no | [Disconnect and automatic termination](docs/phase3.md) default to on with both monitoring features and the restricted proxy. Set `false` to opt out |
+| `SING_BOX_DISABLE_MULTIPLEX` | no | Defaults to `true`. [Check custom clients before upgrading](docs/phase3.md#before-upgrading). Setting `false` restores the saved setting and prevents control |
 | `APP_HOST` | yes | Public hostname of the API, used in import links and Caddy |
 | `APP_ADMIN_PASSWORD` | yes | Admin password for dashboard sign-in and HTTP Basic. Unset disables admin access |
 | `APP_ADMIN_USER` | no | Admin username, default `admin` |

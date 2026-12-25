@@ -2,6 +2,8 @@
 
 Before pulling, [record and protect the running image pair and back up both stores](rollback.md). The rollback guide covers independent builds, schema downgrades and legacy listener checks.
 
+**Before upgrading, disable Shadowsocks multiplexing in custom clients.** The updated server rejects multiplexed streams by default. The shipped TCP and UDP-over-TCP profiles remain compatible. [Connection control and rollback checks](phase3.md#before-upgrading)
+
 For ShadowTLS installations, keep the existing volume. Run `git pull` first to pick up Compose changes, including support for the optional server logging setting. For image-only updates, run
 
 ```sh
@@ -29,7 +31,7 @@ Debug logs can contain usernames and destinations. Restore `SING_BOX_LOG_LEVEL=w
 
 ## Private native API
 
-Read-only instance status and per-user activity default to on with sing-box 1.14.2 (API version 4) and the updated FastAPI image. Connection control remains gated until Phase 3. [Phase 1 measurements](phase1.md) · [Phase 2 measurements](phase2.md#results-2026-12-24)
+Instance status, per-user activity and connection control default to on with sing-box 1.14.2 (API version 4) and the updated FastAPI image. [Phase 3 release evidence](phase3.md#qualification-results) · [Phase 1 measurements](phase1.md) · [Phase 2 measurements](phase2.md#results-2026-12-24)
 
 1. [Retain the running pair and take a consistent backup](rollback.md). Keep the volume and SQLite store. The API automatically applies migrations for identity references, ambiguity warnings and Last activity. Check that only ShadowTLS is published and remove any custom management port mappings or reverse proxy rules.
 2. Update Compose and compare `.env` with the sample. Choose both images from the same tested release. For the development channel use `NEKO_IMAGE_TAG=neko-dev` and `NEKO_API_IMAGE_TAG=neko-api-dev`. Remove a previous `SING_BOX_API_ENABLED=false` to activate monitoring or keep it for opt-out. Leave `SING_BOX_API_PORT=9091` unless the port is in use.
@@ -73,17 +75,19 @@ To verify the procedure offline, run `SING_BOX=/path/to/sing-box uv run scaffold
 
 ## Shadowsocks multiplexing for the control release
 
-`SING_BOX_DISABLE_MULTIPLEX` defaults to `false` while connection control is gated. To qualify the transport change, set it to `true` in `.env` and run `docker compose up -d --no-deps sing-box`. Recreation briefly interrupts proxy connections. Init disables multiplexing on the managed Shadowsocks inbound in the staged Server config on both fresh and existing volumes. It applies the restriction with `SING_BOX_API_ENABLED=false` and when the optional native listener falls back. The persistent Server config and client Clash controller retain their settings.
+`SING_BOX_DISABLE_MULTIPLEX` defaults to `true`. Update Compose before recreating the server. An earlier Compose file can explicitly pass `false`, leaving connection control unavailable. Recreation briefly interrupts proxy connections. Init disables multiplexing on the managed Shadowsocks inbound in the staged Server config on both fresh and existing volumes. It applies the restriction with `SING_BOX_API_ENABLED=false` and when the optional native listener falls back. The persistent Server config and client Clash controller retain their settings.
 
 The shipped Profile config uses Shadowsocks over ShadowTLS for TCP and UDP-over-TCP v2. In the [transport test](../scaffolds/isolation.test.py), both transfers completed independently in both directions before and after the restriction with sing-box 1.14.2. A separate sing-box client using smux carried TCP before the change. With the restriction active, its stream closed or reset before reaching the destination, including during monitoring opt-out and listener fallback. Custom clients that enable multiplexing on this outbound must disable it and verify their TCP and UDP paths before upgrading. Use the shipped profile for UDP-over-TCP.
 
-Run the test above against the pinned binary before rollout. Keep the gate off if either shipped transfer fails. If Init reports that it cannot identify the managed inbound, check that ssm-api's `/` endpoint maps to one Shadowsocks inbound. To opt out before the control release, unset `SING_BOX_DISABLE_MULTIPLEX` or set it to `false` and recreate the server. The next start uses the saved multiplex setting. Keep connection control gated when opting out or [rolling back to an older server image](rollback.md#verify-before-reopening-traffic). Connection termination remains best effort even with multiplexing disabled. Existing authenticated connections can survive access revocation.
+If Init cannot identify the managed inbound, check that ssm-api's `/` endpoint maps to one Shadowsocks inbound. Control remains unavailable without this mapping. To restore the persisted multiplex setting for a custom client, first turn off control as described below. Set `SING_BOX_DISABLE_MULTIPLEX=false` and run `docker compose up -d --no-deps sing-box`. Recheck client compatibility before reverting this override.
 
 ## Test manual Disconnect
 
-Manual [Disconnect user](api.md#disconnect-user) and termination on disable, Expiry or [deletion](api.md#delete-a-managed-user) default to off pending Phase 3 qualification. After checking the multiplex restriction with the updated server, set `SING_BOX_CONTROL_ENABLED=true` in `.env` and recreate FastAPI with `docker compose up -d --no-deps sing-box-api`. Leave native monitoring and per-user activity enabled. Expand a non-admin row and check the name and count before confirming. The offline test above uses two real profiles, interrupts Bob’s TCP transfer, reopens it with the same credentials and verifies that Alice’s original socket still transfers data. It also checks that Expiry interrupts Bob’s transfer and rejects a new connection with the cached profile. Deleting Carol interrupts her transfer. Her replacement can connect immediately, the old profile fails and Bob’s existing socket still works.
+[Disconnect user](api.md#disconnect-user) and termination after disable, Expiry or [deletion](api.md#delete-a-managed-user) default to on. Leave native monitoring and per-user activity enabled. Confirm that the running proxy has the multiplex restriction. With two test profiles transferring, expand a non-admin row and check the name and count before confirming. Verify that the other transfer continues and that the selected user can reconnect. Review the [outcome and retry guide](phase3.md#interpreting-a-report) before acting on a partial result.
 
-To turn off connection control, unset `SING_BOX_CONTROL_ENABLED` and recreate FastAPI. Do this before rolling back the proxy or restoring multiplexing. The existing Compose log rotation covers manual and automatic attempts. The application records UTC time, confirmed username, reason (`manual`, `disable`, `expiry` or `delete`), aggregate counts, outcome and error category. Unconfirmed names are omitted from the audit data. The shared Admin credential cannot identify an individual operator.
+To turn off manual and automatic connection control, set `SING_BOX_CONTROL_ENABLED=false` in `.env` and run `docker compose up -d --no-deps sing-box-api`. Do this before rolling back the proxy or restoring multiplexing. This opt-out preserves the server restriction, monitoring and normal authentication enforcement. Remove the override and recreate FastAPI to restore control after verifying the running pair.
+
+The existing Compose log rotation covers manual and automatic attempts. The application records UTC time, confirmed username, reason (`manual`, `disable`, `expiry` or `delete`), aggregate counts, outcome and error category. Unconfirmed names are omitted from the audit data. The shared Admin credential cannot identify an individual operator.
 
 ## CSV compatibility and backups
 

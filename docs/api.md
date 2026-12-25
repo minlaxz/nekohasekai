@@ -7,13 +7,13 @@ Two surfaces:
 | Surface | Routes | Auth |
 |---|---|---|
 | Profile | `GET /c`, `GET /i` | per-user: `j` username + `k` PSK |
-| Admin | `POST /ssm/create`, `POST /ssm/renew`, `POST /ssm/expiry`, `POST /ssm/mesh`, `POST /ssm/mesh-routing`, `POST /ssm/warp`, `POST /ssm/admin`, `POST /ssm/reset-usage`, `POST /ssm/reset-all-usage`, `POST /ssm/disable`, `POST /ssm/enable`, `POST /ssm/delete`, `GET /ssm/server/v1/users`, `GET /ssm/status` | HTTP Basic: `APP_ADMIN_USER` (default `admin`) / `APP_ADMIN_PASSWORD` |
+| Admin | `POST /ssm/disconnect`, `POST /ssm/create`, `POST /ssm/renew`, `POST /ssm/expiry`, `POST /ssm/mesh`, `POST /ssm/mesh-routing`, `POST /ssm/warp`, `POST /ssm/admin`, `POST /ssm/reset-usage`, `POST /ssm/reset-all-usage`, `POST /ssm/disable`, `POST /ssm/enable`, `POST /ssm/delete`, `GET /ssm/server/v1/users`, `GET /ssm/status` | HTTP Basic: `APP_ADMIN_USER` (default `admin`) / `APP_ADMIN_PASSWORD` |
 
 Terms (`CONTEXT.md`): a **Managed user** is one Shadowsocks identity; the **PSK** is their password; the **Admin credential** gates every admin route. The PSK is what users hold and what `k` carries; ssm-api itself holds the derived **SSM key** (so the raw ssm-api proxy and stats show `uPSK` in that form, not `k`). **Expiry** ends profile and help access immediately. [Shadowsocks enforcement can lag](users.md#password-expiry-disabled).
 
 ## Admin routes
 
-All admin routes take form-encoded bodies (`application/x-www-form-urlencoded`) and answer in JSON when the request carries `Accept: application/json`. A browser form submit (`Accept: text/html`) gets an HTML page instead. Most errors return JSON with a `message` or `detail` field. Disable and Expiry can also return a structured enforcement report or HTML on a 409 or 502 after saving the access decision.
+Disconnect takes a JSON body. Other admin POST routes take form-encoded bodies (`application/x-www-form-urlencoded`) and answer in JSON when the request carries `Accept: application/json`. A browser form submit (`Accept: text/html`) gets an HTML page instead. Most errors return JSON with a `message` or `detail` field. Disable and Expiry can also return a structured enforcement report or HTML on a 409 or 502 after saving the access decision.
 
 Open `/ssm/server/v1/users` over HTTPS to sign in to the dashboard. The sign-in form uses the same Admin credential as HTTP Basic. A successful sign-in sets a secure, HTTP-only cookie scoped to `/ssm`. Sessions expire after eight hours. Signing out revokes the session, and changing the configured credential invalidates existing sessions.
 
@@ -320,7 +320,7 @@ FastAPI tracks open IDs, authenticated names and byte baselines in memory. It di
 
 ### Disconnect user
 
-[Phase 3 testing](upgrade.md#test-manual-disconnect) is opt-in. In the expanded directory row, **Disconnect user** asks you to confirm the username and observed count. It leaves Access, credentials, settings, Usage and quota unchanged. An authorized user can reconnect immediately. Admin-marked users are protected. An unambiguous SSM-only user is eligible.
+[Connection control](phase3.md) defaults to on with a compatible, restricted proxy and both monitoring features enabled. In the expanded directory row, **Disconnect user** asks you to confirm the username and observed count. It leaves Access, credentials, settings, Usage and quota unchanged. An authorized user can reconnect immediately. Admin-marked users are protected. An unambiguous SSM-only user is eligible.
 
 Use the Admin credential and the dashboard origin for browser actions. Basic automation can omit Origin. Read the username and `identity_ref` from the directory and the corresponding count and single-use `disconnect_tokens[identity_ref]` from the same live, complete `GET /ssm/status` observation. The map is empty when control is disabled. Send only these three JSON fields to `POST /ssm/disconnect`. The response uses `Cache-Control: no-store`.
 
