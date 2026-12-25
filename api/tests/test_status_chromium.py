@@ -17,7 +17,7 @@ def dashboard(user_store, fake_ssm, monkeypatch, request):
     if not chromium:
         pytest.skip("requires chromium")
     monkeypatch.setenv("APP_ADMIN_PASSWORD", "secret")
-    monkeypatch.setenv("SING_BOX_USER_ACTIVITY_ENABLED", "true")
+    monkeypatch.delenv("SING_BOX_USER_ACTIVITY_ENABLED", raising=False)
     monkeypatch.setenv("APP_ADMIN_USER", "admin")
     user_store.add(name="alice", password="a" * 20 + "==")
     fake_ssm.stats_rows = [{"username": "alice", "downlinkBytes": 1024}]

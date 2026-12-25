@@ -29,7 +29,7 @@ Debug logs can contain usernames and destinations. Restore `SING_BOX_LOG_LEVEL=w
 
 ## Private native API
 
-Phase 1 enables read-only instance status by default with sing-box 1.14.2 (API version 4). [Review the measurements and limits](phase1.md) before upgrading. Per-user Open connections remain off by default until Phase 2 qualification. The dashboard provides no disconnect actions.
+Read-only instance status and per-user activity default to on with sing-box 1.14.2 (API version 4) and the updated FastAPI image. Connection control remains gated until Phase 3. [Phase 1 measurements](phase1.md) · [Phase 2 measurements](phase2.md#results-2026-12-24)
 
 1. [Retain the running pair and take a consistent backup](rollback.md). Keep the volume and SQLite store. The API automatically applies migrations for identity references, ambiguity warnings and Last activity. Check that only ShadowTLS is published and remove any custom management port mappings or reverse proxy rules.
 2. Update Compose and compare `.env` with the sample. Choose both images from the same tested release. For the development channel use `NEKO_IMAGE_TAG=neko-dev` and `NEKO_API_IMAGE_TAG=neko-api-dev`. Remove a previous `SING_BOX_API_ENABLED=false` to activate monitoring or keep it for opt-out. Leave `SING_BOX_API_PORT=9091` unless the port is in use.
@@ -44,11 +44,11 @@ docker compose ps
 
 Expect private SSM on 8888, the native listener on 9091 when enabled and no Clash listener on 7777. Init removes the server controller and UI download from the running configuration even on legacy volumes, opt-out and fallback. It keeps cache settings, client Clash on loopback port 9090 and client routing modes. Existing server files and downloaded UI files remain on disk. [Rollback](rollback.md#verify-before-reopening-traffic) can reactivate the old controller.
 
-To turn off monitoring, set `SING_BOX_API_ENABLED=false` in `.env` and run `docker compose up -d sing-box sing-box-api`. Expect **Disabled** and no native listener. To re-enable, remove the setting and repeat the command. Changing the port also requires recreating both services. A port or key problem can leave the proxy running with monitoring unavailable. Check the listener and Init warnings before assuming a dashboard problem.
+To turn off native monitoring, set `SING_BOX_API_ENABLED=false` in `.env` and run `docker compose up -d sing-box sing-box-api`. Expect **Disabled** and no native listener. Background Last activity still uses SSM counters. To turn it off as well, set `SING_BOX_USER_ACTIVITY_ENABLED=false` and recreate FastAPI. To re-enable a feature, remove its setting and recreate the affected services. Changing the native API port requires recreating both services. A port or key problem can leave the proxy running with monitoring unavailable. Check the listener and Init warnings before assuming a dashboard problem.
 
 Sign in at `https://<APP_HOST>/ssm/server/v1/users`. Look for **Live** and an advancing observation time in **sing-box status**. A dash indicates a missing reading. The [status endpoint](api.md#live-sing-box-status) uses one FastAPI worker and reads the credential from the existing read-only mount.
 
-To test per-user Open connections, Current speed and Last activity, follow the [Phase 2 activation and troubleshooting steps](phase2.md#enable-and-check-the-preview).
+Use the Phase 2 guide to verify per-user Open connections, Current speed and Last activity after upgrading. [Activation and troubleshooting](phase2.md#activate-and-verify)
 
 Use only the trusted single-host Compose network. The native listener shares the ssm-api listen address. It has no host port, Caddy route or native dashboard. **TLS is required across hosts.** This setup uses plaintext gRPC inside the private network and does not support remote access. Keep untrusted containers off that network.
 

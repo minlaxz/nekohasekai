@@ -20,7 +20,7 @@ Expand a user and choose **Make admin** or **Remove admin**. The **Admin** badge
 
 ## Last activity
 
-With `SING_BOX_USER_ACTIVITY_ENABLED=true`, the directory shows the approximate time FastAPI last observed an increase in a user's proxy upload or download bytes. It uses live observations while the dashboard is open and compares raw SSM counters every minute even when the dashboard is closed. Background connectivity checks count. Last fetch records profile delivery separately. An idle connection or a Usage reset alone leaves Last activity unchanged. Traffic that bypasses the VPS is invisible.
+Last activity defaults to on. The directory shows the approximate time FastAPI last observed an increase in a user's proxy upload or download bytes. It uses live observations while the dashboard is open and compares raw SSM counters every minute even when the dashboard is closed. Background connectivity checks count. Last fetch records profile delivery separately. An idle connection or a Usage reset alone leaves Last activity unchanged. Traffic that bypasses the VPS is invisible. [Phase 2 configuration](phase2.md#activate-and-verify)
 
 **Current speed** shows estimated upload and download per second in the same row. A dash means a trustworthy speed is unavailable. The stream can miss short flows. **Traffic after revocation** appears when the current subscription has observed new bytes from a reliably attributed disabled or expired user. The observation window must start after revocation, so the warning can lag a transfer.
 

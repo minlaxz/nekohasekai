@@ -100,7 +100,8 @@ def container(image, root, gateway, server, *, mode="default", activity=False, q
     if mode == "conflict":
         env["SING_BOX_API_PORT"] = "8895"
     if not server:
-        env["SING_BOX_USER_ACTIVITY_ENABLED"] = str(activity).lower()
+        if activity is not None:
+            env["SING_BOX_USER_ACTIVITY_ENABLED"] = str(activity).lower()
         env["APP_DEFAULT_QUOTA_IN_BYTES"] = str(quota)
     options = ["--network", "phase1", "--cgroup-parent", "phase1.slice", "-m", f"{memory}m",
                "--memory-reservation", f"{memory // 2}m", "--memory-swap", f"{memory * 2}m",

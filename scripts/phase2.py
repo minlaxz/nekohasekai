@@ -128,7 +128,7 @@ async def upgrade(root, gateway, order):
         def replace(index, image):
             slots[index].close()
             peers[index], _ = slots[index].enter_context(container(
-                image, root, gateway, index == SERVER, activity=True, check_runtime=index == SERVER,
+                image, root, gateway, index == SERVER, activity=None, check_runtime=index == SERVER,
             ))
 
         def admin_client():
@@ -238,7 +238,8 @@ async def measure(root, gateway, *, enabled, stress):
     seed(root, count, gateway, api_image=PHASE1[API])
     print(f"activity={'on' if enabled else 'off'} users={count} online={online} flows={total} tabs={tabs}")
     with (container(NEW[SERVER], root, gateway, True) as (server, server_group),
-          container(NEW[API], root, gateway, False, activity=enabled, quota=20_000 if stress else 30_000_000_000)
+          container(NEW[API], root, gateway, False, activity=None if enabled else False,
+                    quota=20_000 if stress else 30_000_000_000)
           as (api, api_group)):
         async with httpx.AsyncClient(base_url=f"http://{api}:8000", auth=ADMIN, trust_env=False) as admin:
             groups = [server_group, api_group]

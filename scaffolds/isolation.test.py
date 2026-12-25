@@ -372,10 +372,10 @@ def profile_server(tmp, root, ssm, fastapi_port, native_port):
     api = HERE.parent / "api"
     env = dict(os.environ, APP_INTERNAL_CLIENT_DIR=str(root / "client"),
                APP_INTERNAL_DB_PATH=str(tmp / "users.db"), APP_INTERNAL_SSM_UPSTREAM=f"http://{HOST}:{ssm}",
-               SING_BOX_USER_ACTIVITY_ENABLED="true",
                SING_BOX_API_ENABLED="true", SING_BOX_API_PORT=str(native_port), APP_INTERNAL_SING_BOX_HOST=HOST,
                APP_INTERNAL_SING_BOX_SECRET_FILE=str(root / "sing-box-api.secret"),
                APP_HOST="localhost", APP_ADMIN_PASSWORD="test", APP_DEFAULT_DNS_PATH="/", NO_PROXY=HOST)
+    env.pop("SING_BOX_USER_ACTIVITY_ENABLED", None)
     subprocess.run(["alembic", "upgrade", "head"], cwd=api, env=env, check=True)
     return running(["uvicorn", "app.main:app", "--host", HOST, "--port", str(fastapi_port), "--no-access-log"],
                    fastapi_port, cwd=api, env=env)

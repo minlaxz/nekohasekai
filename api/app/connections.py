@@ -18,7 +18,7 @@ MAX_EVENTS = 4_096  # Between publications, including duplicates and replacement
 
 
 def enabled() -> bool:
-    return os.getenv("SING_BOX_USER_ACTIVITY_ENABLED") == "true"
+    return os.getenv("SING_BOX_USER_ACTIVITY_ENABLED", "true") == "true"
 
 
 @dataclass

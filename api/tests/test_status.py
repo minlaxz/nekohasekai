@@ -26,7 +26,7 @@ ORIGIN = "https://vpn.example"
 @pytest.fixture(autouse=True)
 def opt_out(monkeypatch):
     monkeypatch.setenv("SING_BOX_API_ENABLED", "false")
-    monkeypatch.delenv("SING_BOX_USER_ACTIVITY_ENABLED", raising=False)
+    monkeypatch.setenv("SING_BOX_USER_ACTIVITY_ENABLED", "false")
 
 
 @pytest.fixture
@@ -401,7 +401,7 @@ def test_repaired_peer_with_silent_stream_no_longer_reports_a_bad_credential(nat
 
 @pytest.fixture
 def connections(native, tmp_path, monkeypatch):
-    monkeypatch.setenv("SING_BOX_USER_ACTIVITY_ENABLED", "true")
+    monkeypatch.delenv("SING_BOX_USER_ACTIVITY_ENABLED")
     (tmp_path / "sing-box-api.inbound").write_text('"shadowsocks"')
     return native
 

@@ -257,7 +257,7 @@ Known failures appear immediately. The worker retries transient failures with ji
 
 ### Open connections by user
 
-With the [Phase 2 preview enabled](upgrade.md#private-native-api), the same status response includes a separate observation for the directory. For example, this `user_connections` value shows one open flow, a verified zero and a count withheld because attribution is uncertain.
+When per-user activity is enabled, the same status response includes a separate observation for the directory. This `user_connections` value shows one open flow, a verified zero and a count withheld because attribution is uncertain. [Phase 2 configuration](phase2.md#activate-and-verify)
 
 ```json
 {
@@ -299,7 +299,7 @@ GET /ssm/server/v1/users
 
 `{"users": [...]}` sorted by download bytes, descending. Each entry includes the user’s upload and download bytes since their last reset, other ssm-api traffic counters, and their `uPSK`, `expires_at` (`null` = never), `expired` and `disabled`. The HTML overview summarizes traffic, sessions and access. Select a traffic bar or expand a user to inspect the counters and PSK, edit expiry, keys and Mesh routing, or manage access. Mesh and WARP keys are masked. The directory also offers CSV import and export. Stored users absent from ssm-api appear without traffic fields.
 
-`last_fetch` is the UTC time of the last successful Profile config delivery. `last_activity` is the approximate UTC observation time of the latest trustworthy increase in proxy bytes from the native stream or raw SSM counters. FastAPI samples SSM every 60 seconds independently of dashboard requests and persists timestamps only for stored users. Both fields are `null` when no timestamp is available. Last activity requires the per-user activity opt-in and is available to same-origin browsers and HTTP Basic automation without an Origin header. See [Last activity](users.md#last-activity).
+`last_fetch` is the UTC time of the last successful Profile config delivery. `last_activity` is the approximate UTC observation time of the latest trustworthy increase in proxy bytes from the native stream or raw SSM counters. FastAPI samples SSM every 60 seconds independently of dashboard requests and persists timestamps only for stored users. Both fields are `null` when a timestamp is unavailable. Last activity is on by default and is available to same-origin browsers and HTTP Basic automation without an Origin header. [Last activity](users.md#last-activity)
 
 The `identity` field distinguishes **Matched**, **SSM-only**, **Missing from SSM** (expected live), **Inactive** (absent as intended) and **Identity mismatch**. Matching uses the exact username and derived SSM key. A mismatch hides both credentials and traffic in the directory. Access changes, deletion and individual resets return `409` for disputed live identities. Check the original credentials and resolve the conflict explicitly. The API never rotates a conflicting key or removes that live user during a sweep. CSV export remains a plaintext backup of stored records.
 

@@ -357,7 +357,7 @@ def activity_clock(monkeypatch, tmp_path, frozen):
     from app import usage
 
     monkeypatch.setattr(usage, "SSM_CACHE", tmp_path / "ssm-cache.json")
-    monkeypatch.setenv("SING_BOX_USER_ACTIVITY_ENABLED", "true")
+    monkeypatch.delenv("SING_BOX_USER_ACTIVITY_ENABLED", raising=False)
     monkeypatch.setenv("SING_BOX_API_ENABLED", "false")
     boots = tmp_path / "ssm-boots"
     boots.write_text("a" * 64 + "\n")
@@ -610,9 +610,9 @@ def test_slow_background_stats_leave_profile_delivery_available(mesh_client, act
         assert not tick.is_alive()
 
 
-def test_background_activity_respects_phase_two_opt_in(client, activity_clock, monkeypatch):
+def test_background_activity_respects_opt_out(client, activity_clock, monkeypatch):
     clock, _ = activity_clock
-    monkeypatch.delenv("SING_BOX_USER_ACTIVITY_ENABLED")
+    monkeypatch.setenv("SING_BOX_USER_ACTIVITY_ENABLED", "false")
     client.ssm.stats_rows = [counters := {"username": "alice", "uplinkBytes": 10, "downlinkBytes": 100}]
     with client as browser:
         clock.tick(browser)

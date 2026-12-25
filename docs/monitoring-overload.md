@@ -1,6 +1,6 @@
 # Per-user monitoring under load
 
-The [Phase 2 preview](api.md#open-connections-by-user) shares one connection stream across visible tabs. The limits protect FastAPI and leave the proxy free to accept more connections. They do not limit the number of proxy users or transfers.
+Per-user activity shares one connection stream across visible tabs. The limits protect FastAPI while the proxy continues to accept connections. [Open connections by user](api.md#open-connections-by-user)
 
 | Limit | Reason |
 | --- | --- |
@@ -47,4 +47,4 @@ Linux amd64, sing-box 1.14.2, Python 3.12 and one Uvicorn worker on a shared hos
 
 Transfers echoed throughout. At 2,001 the instance stayed live while user detail became unavailable. Quota denial, reset, reconciliation and subsequent profile delivery all passed. The next complete snapshot restored the sum to 2,000. All sampled p95 values were below 200 ms.
 
-The host already used over 1 GiB of swap. Normal operation missed the no-swap goal and the server exceeded 110 MiB with either setting. Churn increased server RSS by 13.28 MiB against a provisional 10 MiB incremental budget. Peak anonymous resident memory in that window rose by 3.32 MiB. File residency, swapping and proxy allocation during turnover affect the comparison. See the [earlier heap investigation](phase1.md#memory-investigation). These short process measurements cannot establish container budgets or qualify either architecture for rollout. Keep the preview opt-in and repeat with isolated cgroups before release.
+The host already used over 1 GiB of swap. Normal operation missed the no-swap goal and the server exceeded 110 MiB with either setting. Churn increased server RSS by 13.28 MiB against a provisional 10 MiB incremental budget. Peak anonymous resident memory in that window rose by 3.32 MiB. File residency, swapping and proxy allocation during turnover affect the comparison. The subsequent release qualification used isolated cgroups on both architectures. [Phase 1 heap investigation](phase1.md#memory-investigation) · [Phase 2 container results](phase2.md#results-2026-12-24)
