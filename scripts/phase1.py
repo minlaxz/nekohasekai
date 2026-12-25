@@ -23,6 +23,8 @@ NEW = ("candidate-server", "candidate-api")
 SERVER, API = 0, 1
 HOST = "127.0.0.1"
 MIB = 1 << 20
+# Public 16-byte zero key for the disposable, isolated SS-2022 fixtures.
+TEST_PSK = "AAAAAAAAAAAAAAAAAAAAAA=="
 
 
 def docker(*args):
@@ -54,10 +56,10 @@ def seed(root, count, gateway, *, api_image=OLD[API]):
     server = volume / "server"
     (server / ".ss2022").touch()
     inbound = json.loads((server / "inbounds.json").read_text())
-    inbound["inbounds"][0]["password"] = "AAAAAAAAAAAAAAAAAAAAAA=="
+    inbound["inbounds"][0]["password"] = TEST_PSK
     client = volume / "client/outbounds.json"
     config = json.loads(client.read_text())
-    config["outbounds"][0]["password"] = inbound["inbounds"][0]["password"]
+    config["outbounds"][0]["password"] = TEST_PSK
     client.write_text(json.dumps(config))
     inbound["inbounds"][1]["handshake"]["server_port"] = 14443
     (server / "inbounds.json").write_text(json.dumps(inbound))
@@ -91,7 +93,7 @@ def container(image, root, gateway, server, *, mode="default", activity=False, q
               check_runtime=False, control=False):
     memory = 512 if server else 256
     env = {"SHADOWSOCKS_PORT": "8895", "SHADOWTLS_PORT": "8896", "SHADOWTLS_SNI": gateway,
-           "SHADOWSOCKS_PASSWORD": "AAAAAAAAAAAAAAAAAAAAAA==", "SHADOWTLS_PASSWORD": "test",
+           "SHADOWSOCKS_PASSWORD": TEST_PSK, "SHADOWTLS_PASSWORD": "test",
            "PUBLIC_IP": "127.0.0.1"} if server else {
                "APP_ADMIN_PASSWORD": "test", "APP_DEFAULT_DNS_PATH": "/",
                "APP_INTERNAL_SSM_UPSTREAM": "http://sing-box:8888"}

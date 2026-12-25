@@ -67,6 +67,20 @@ def test_status_requires_admin_and_same_origin_even_for_allowed_cors_origins(bro
     assert browser.get(STATUS, headers=headers).status_code == 401
 
 
+@pytest.mark.parametrize("headers", [
+    {"Origin": ORIGIN, "Sec-Fetch-Site": "cross-site"},
+    {"Origin": "https://elsewhere.example", "Sec-Fetch-Site": "same-origin"},
+])
+def test_admin_session_rejects_conflicting_origin_evidence(browser, headers):
+    login = browser.post("/ssm/login", headers={"Origin": ORIGIN},
+                         data={"username": "admin", "password": "secret"}, follow_redirects=False)
+    assert login.status_code == 303
+    assert browser.get(STATUS, headers=headers).status_code == 403
+    assert browser.post("/ssm/logout", headers=headers, follow_redirects=False).status_code == 403
+    # A rejected logout must leave the original session intact.
+    assert browser.get(STATUS, headers={"Origin": ORIGIN}).status_code == 200
+
+
 class NativeService(rpc.StartedServiceServicer):
     """Control the native client through the pinned RPCs on a loopback peer."""
 
