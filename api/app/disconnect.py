@@ -55,6 +55,11 @@ class AutomaticAttempt:
     decision: lifecycle.Revocation
     started: int | None = None
 
+    def retryable(self, boot: int) -> bool:
+        # Without a boot checkpoint or native start time we cannot pin a later attempt.
+        return (not self.decision.cancelled.is_set() and self.decision.boot == boot
+                and (boot >= 0 or self.started is not None))
+
 
 def audit(name: str | None, reason: str, result: Result, error: str | None = None) -> None:
     logging.getLogger(__name__).info(
@@ -144,26 +149,25 @@ class ConnectionControl:
         audit(confirmed, "manual", result, error)
         return result
 
+    def _track(self, task: asyncio.Task) -> None:
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
     def recover(self, decisions: list[lifecycle.Revocation], *, control_enabled: bool) -> None:
         """Start one temporary observation without holding up FastAPI startup or the next sweep."""
         eligible = [d for d in decisions if skipped(d, control_enabled) is None]
         if eligible:
-            task = asyncio.create_task(self.terminate(eligible))
-            self.tasks.add(task)
-            task.add_done_callback(self.tasks.discard)
+            self._track(asyncio.create_task(self.terminate(eligible)))
 
     async def terminate(self, decisions: list[lifecycle.Revocation]) -> list[Result]:
         work = [AutomaticAttempt(d, self.stream.started if self.stream else None) for d in decisions]
         results = await self._automatic(work)
-        # Without a boot checkpoint or native start time we cannot pin a later attempt.
-        pending = [w for w, result in zip(work, results) if result.needs_retry()
-                   and (w.decision.boot >= 0 or w.started is not None) and not w.decision.cancelled.is_set()]
+        boot = usage.confirmed_boot()
+        pending = [w for w, result in zip(work, results) if result.needs_retry() and w.retryable(boot)]
         pending = pending[:MAX_PENDING_RETRIES - self.pending]
         if pending:
             self.pending += len(pending)
-            task = asyncio.create_task(self._retry(pending))
-            self.tasks.add(task)
-            task.add_done_callback(self.tasks.discard)
+            self._track(asyncio.create_task(self._retry(pending)))
         return results
 
     async def _retry(self, work: list[AutomaticAttempt]) -> None:
@@ -181,7 +185,8 @@ class ConnectionControl:
                         pass
                 else:
                     await asyncio.sleep(max(0, remaining))
-                work = [w for w in work if not w.decision.cancelled.is_set()]
+                boot = usage.confirmed_boot()
+                work = [w for w in work if w.retryable(boot)]
                 if not enabled() or not work:
                     return
                 results = await self._automatic(work)
@@ -298,9 +303,9 @@ class ConnectionControl:
                 return verified, errors[0] if errors else None
         except lifecycle.AdminEntry:
             category: Outcome = "protected"
-        except lifecycle.StaleIdentity:
-            category = "busy" if decision and usage.counter_lock.locked() else "stale"
-        except (lifecycle.IdentityMismatch, native.InstanceChanged):
+        except lifecycle.MembershipChanged:
+            category = "busy" if decision else "stale"
+        except (lifecycle.StaleIdentity, lifecycle.IdentityMismatch, native.InstanceChanged):
             category = "stale"
         except TimeoutError:
             return Result("unverified" if started else "unavailable", count), "timeout"

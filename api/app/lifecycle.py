@@ -49,6 +49,10 @@ class StaleIdentity(Exception):
         super().__init__("Identity changed. Refresh the directory and try again.")
 
 
+class MembershipChanged(StaleIdentity):
+    """A concurrent write invalidated the probe, possibly for an unrelated user."""
+
+
 class UserExists(Exception):
     def __init__(self, username: str):
         super().__init__(f"User '{username}' already exists")
@@ -246,7 +250,7 @@ def confirm_disconnect(username: str, ref: str, revision: tuple[int, int],
                        decision: "Revocation | None" = None) -> None:
     """Reject changes during the native instance probe without waiting on another writer."""
     if usage.counter_lock.locked() or revision != identity.membership_revision():
-        raise StaleIdentity()
+        raise MembershipChanged()
     entry = store.get(username)
     if decision:
         confirm_revoked(decision)
@@ -381,6 +385,11 @@ def _save_access(previous: dict, fields: dict) -> dict:
     entry = _update(name, **fields)
     at = now()
     if is_out(entry, at):
+        # The other reason can still deny access. Retain the spent retry budget
+        # until access returns, but stop attempts for a superseded decision.
+        decision = _revocations.get(name)
+        if decision and not decision.applies_to(entry, at):
+            decision.cancelled.set()
         _revoked_since[name] = (entry["identity_ref"], revocation_started(previous, at) or at)
     else:
         _cancel_revocation(name)
@@ -397,8 +406,6 @@ async def set_expiry(username: str, value: str, ref: str | None = None,
         at = now()
         if retry is not None:
             _check_retry(previous, retry, "expiry")
-            if not is_expired(previous, at):
-                raise StaleIdentity()
             expires_at = previous["expires_at"]
         if expires_at and _instant(expires_at) <= at:
             return await _revoke(previous, {"expires_at": expires_at}, "expiry")
@@ -431,6 +438,13 @@ class Revocation:
     expired: bool
     cancelled: asyncio.Event = field(default_factory=asyncio.Event)
 
+    def applies_to(self, entry: dict, at: datetime) -> bool:
+        if self.cancelled.is_set() or entry["identity_ref"] != self.ref:
+            return False
+        if self.reason == "disable":
+            return bool(entry["disabled"])
+        return self.expires_at == entry["expires_at"] and is_expired(entry, at)
+
 
 def _cancel_revocation(name: str) -> None:
     previous = _revocations.pop(name, None)
@@ -440,15 +454,14 @@ def _cancel_revocation(name: str) -> None:
 
 def confirm_revoked(decision: Revocation) -> None:
     entry = store.get(decision.name)
-    if (not entry or not is_out(entry, now()) or entry["identity_ref"] != decision.ref
-            or decision.cancelled.is_set() or usage.confirmed_boot() != decision.boot):
+    if not entry or not decision.applies_to(entry, now()) or usage.confirmed_boot() != decision.boot:
         raise StaleIdentity()
 
 
 def _check_retry(entry: dict, token: str, reason: Reason) -> None:
     current = _revocations.get(entry["name"])
     if (not current or current.token != token or current.reason != reason
-            or current.ref != entry["identity_ref"] or current.boot != usage.confirmed_boot()):
+            or not current.applies_to(entry, now()) or current.boot != usage.confirmed_boot()):
         raise StaleIdentity()
 
 
@@ -459,8 +472,6 @@ async def disable(username: str, ref: str | None = None, retry: str | None = Non
             raise AdminEntry(username)
         if retry is not None:
             _check_retry(previous, retry, "disable")
-            if not previous["disabled"]:
-                raise StaleIdentity()
         return await _revoke(previous, {"disabled": True}, "disable")
 
 
@@ -697,7 +708,7 @@ async def reconcile(*, startup: bool = False) -> list[Revocation]:
         try:
             await _reconcile()
         except ssm_api.SsmUnavailable:
-            logging.warning("Reconciliation incomplete: SSM unavailable")
+            logging.getLogger(__name__).warning("Reconciliation incomplete: SSM unavailable")
         decisions = []
         for entry in store.records():
             name = entry["name"]

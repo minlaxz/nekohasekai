@@ -394,8 +394,8 @@ def check_user_connections(root, admin, transfer, target, ssm, api_started):
             expiry = datetime.now(UTC) + timedelta(seconds=1)
             admin.post("/ssm/expiry", data={"username": "bob", "expires_at": expiry.isoformat()}).raise_for_status()
             time.sleep(1)
-            after_removal = expect(2, 1, lambda sample: sample["observed_at"] != reconnected["observed_at"])
-            idle = expect(2, 1, lambda sample: sample["observed_at"] != after_removal["observed_at"]
+            after_expiry = expect(2, 1, lambda sample: sample["observed_at"] != reconnected["observed_at"])
+            idle = expect(2, 1, lambda sample: sample["observed_at"] != after_expiry["observed_at"]
                           and rate(sample, "bob", "upload") == 0)
             assert not idle["traffic_after_revocation"]
             bob.sendall(payload)

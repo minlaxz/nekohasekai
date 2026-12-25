@@ -140,7 +140,7 @@ async def lifespan(app: FastAPI):
             decisions = await lifecycle.reconcile(startup=startup)
             live.control.recover(decisions, control_enabled=connections.enabled() and disconnect.enabled())
         except Exception:
-            logging.warning("Reconciliation incomplete: could not check stored access")
+            logging.getLogger(__name__).warning("Reconciliation incomplete: could not check stored access")
 
     await sweep(startup=True)
     # Expiry enforcement (ADR 0003): ssm-api mirrors the User records every minute.

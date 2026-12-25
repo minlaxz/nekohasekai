@@ -8,7 +8,7 @@
 <section class="panel form result">
   <p><b>Stored access</b> &middot;
     {% if decision.disabled and decision.expired %}Disabled and Expired{% elif decision.disabled %}Disabled{% else %}Expired{% endif %}.
-    {% if decision.reason == "expiry" %}Expiry was set to {{ decision.expires_at }}.{% endif %}
+    {% if decision.reason == "expiry" %}Expiry was set to <time>{{ decision.expires_at }}</time>.{% endif %}
     The User record and PSK were kept.</p>
   <p><b>Shadowsocks authentication</b> &middot;
     {% if decision.authentication == "removed" %}Removal verified in SSM.

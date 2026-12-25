@@ -1370,3 +1370,64 @@ def test_renewal_supersedes_expiry_retry_and_restores_same_user(control, browser
     control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("renewed")]))
     time.sleep(0.6)
     assert control.connection_subscriptions == 1 and control.closes.empty() and "alice" in fake_ssm.users
+
+
+@pytest.fixture
+def frequent_sweeps(monkeypatch):
+    monkeypatch.setattr(main, "SWEEP_SECONDS", 0.3)
+
+
+@pytest.mark.parametrize("change", ["enable", "renew"])
+@pytest.mark.usefixtures("frequent_sweeps")
+def test_revocation_retry_stops_when_only_the_other_reason_remains(
+    control, browser, user_store, fake_ssm, frozen, monkeypatch, change,
+):
+    monkeypatch.setattr("app.disconnect.RETRY_SECONDS", (0.4,))
+    user_store.add(name="bob", password="b" * 20 + "==", disabled=change == "renew",
+                   expires_at=frozen.isoformat() if change == "enable" else None)
+    form = {"username": "bob"}
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("original", "bob")]))
+    action = "disable" if change == "enable" else "expiry"
+    report = browser.post(f"/ssm/{action}", auth=ADMIN, data={**form, "expires_at": frozen.isoformat()}).json()
+    assert report["termination"]["result"] == "failed"
+    assert control.closes.get(timeout=1) == "original"
+    browser.post(f"/ssm/{change}", auth=ADMIN, data={**form, "months": 1}).raise_for_status()
+    assert "bob" not in fake_ssm.users
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("obsolete", "bob")]))
+    with pytest.raises(Empty):
+        control.closes.get(timeout=0.7)
+    assert control.connection_subscriptions == 1
+
+
+def test_expiry_retry_skips_observation_after_known_boot_change(control, browser, frozen, monkeypatch, tmp_path):
+    monkeypatch.setattr("app.usage.SSM_CACHE", tmp_path / "ssm-cache.json")
+    monkeypatch.setattr("app.disconnect.RETRY_SECONDS", (0.4,))
+    boots = tmp_path / "ssm-boots"
+    boots.write_text("a" * 64 + "\n")
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("original")]))
+    form = {"username": "alice", "expires_at": frozen.isoformat()}
+    reply = browser.post("/ssm/expiry", auth=ADMIN, data=form).raise_for_status()
+    assert reply.json()["termination"]["result"] == "failed"
+    assert control.closes.get(timeout=1) == "original"
+    boots.write_text(("a" * 64 + "\n") * 2)
+    time.sleep(0.7)
+    assert control.connection_subscriptions == 1 and control.closes.empty()
+
+
+def test_expiry_rechecks_after_unrelated_membership_change(control, browser, frozen, monkeypatch):
+    monkeypatch.setattr("app.disconnect.RETRY_SECONDS", (0.1,))
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("target"), opened("untouched", "bob")]))
+    wait_for_users(browser)
+    control.probe_started.clear()
+    control.probe_gate.clear()
+    with ThreadPoolExecutor() as pool:
+        form = {"username": "alice", "expires_at": frozen.isoformat()}
+        pending = pool.submit(browser.post, "/ssm/expiry", auth=ADMIN, data=form)
+        try:
+            assert control.probe_started.wait(1)
+            browser.post("/ssm/create", auth=ADMIN, data={"username": "carol"}).raise_for_status()
+        finally:
+            control.probe_gate.set()
+        pending.result(timeout=3).raise_for_status()
+    assert control.closes.get(timeout=1) == "target"
+    assert control.closes.empty()
