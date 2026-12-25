@@ -242,9 +242,9 @@ async def overload(admin, groups, flows, online, tabs, server):
                  check=lambda snapshot: counted(snapshot, len(flows)))
 
 
-async def measure(root, gateway, *, enabled, stress, control=False, intervention=None):
+async def measure(root, gateway, *, enabled, stress, control=False, intervention=None, api_image=PHASE1[API]):
     count, online, total, tabs = (200, 50, 2000, 5) if stress else (50, 15, 500, 1)
-    seed(root, count, gateway, api_image=PHASE1[API])
+    seed(root, count, gateway, api_image=api_image)
     print(f"activity={'on' if enabled else 'off'} users={count} online={online} flows={total} tabs={tabs}")
     with (container(NEW[SERVER], root, gateway, True, control=control) as (server, server_group),
           container(NEW[API], root, gateway, False, activity=None if enabled else False, control=control,

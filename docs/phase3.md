@@ -2,6 +2,10 @@
 
 [Issue #156](https://github.com/minlaxz/nekohasekai/issues/156) covers manual Disconnect and automatic termination after disable, Expiry and deletion. The [parent specification](https://github.com/minlaxz/nekohasekai/issues/135) defines the release checks.
 
+**Release decision, 2026-12-25** — Enable manual Disconnect and automatic termination by default on the qualified pair. Both native runs passed the isolation and recovery checks. The existing proxy memory exception remains. Allow about 285 MiB during normal reconnects in this workload and keep headroom for stress. [Measurements and limits](#qualification-results)
+
+Set `SING_BOX_CONTROL_ENABLED=false` and recreate FastAPI to opt out of both actions. The multiplex restriction stays in place. [Upgrade and opt-out steps](upgrade.md#test-manual-disconnect)
+
 ## Before upgrading
 
 - Use Linux amd64 or arm64, the paired images with sing-box **1.14.2** (native API **4**), one FastAPI worker and the private shared volume. The generated bindings use grpcio 1.78.0 and protobuf 6.33.5. Other core versions have no qualification here.
@@ -54,27 +58,31 @@ When dispatched on this repository's `dev` branch, the retention job verifies bo
 
 [Run 51748899501](https://github.com/minlaxz/nekohasekai/actions/runs/51748899501) tested `dab3d57` on 2026-12-25. Both Linux architectures passed the transport checks, scheduled expiry without a viewer, upgrade orders, downgrade and restore. The resource jobs closed and replaced 33 of 500 sockets under normal load and 40 of 2,000 under stress. The other users kept transferring. At 2,001 flows the API withheld unsafe control while profile delivery, quota checks, Usage reset and SSM reconciliation remained available. After closing the extra flow, complete observations recovered in 3.01 seconds on amd64 and 2.01 seconds on arm64.
 
-The table shows peak cgroup working sets, combined CPU as a percentage of one core, authenticated status p95 and the sum of the sampled swap peaks. Parentheses show the change from the same workload with control and the multiplex restriction off. The jobs also log charged memory and CPU per container. The [2 GiB RAM and 2 GiB swap slice](phase1.md#reproduce-the-drill) covers both containers. Clients and fixtures run outside it.
+[Run 51749791195](https://github.com/minlaxz/nekohasekai/actions/runs/51749791195) repeated the checks at `370cfde` after the rollback review. All five jobs passed. Both architectures verified the initialized Phase 2 backup, native credential continuity and live status and activity after restore in both upgrade orders. The registry job verified both rollback tags against their original digests. Reconnect checks now require a fresh snapshot with the selected user's restored count. Overload recovery took 2.01 seconds on amd64 and 3.02 seconds on arm64.
+
+The table uses this second run and shows peak cgroup working sets, combined CPU as a percentage of one core, authenticated status p95 and the sum of the sampled swap peaks. Parentheses show the change from the same workload with control and the multiplex restriction off. The jobs also log charged memory and CPU per container. The [2 GiB RAM and 2 GiB swap slice](phase1.md#reproduce-the-drill) covers both containers. Clients and fixtures run outside it.
 
 | Linux | Window | sing-box MiB (Δ) | FastAPI MiB (Δ) | CPU % (Δ) | p95 ms | Swap MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| amd64 | Idle | 10.38 (-0.01) | 83.82 (-0.13) | 0.17 (+0.01) | — | 0 |
-| amd64 | Churn | 209.99 (+1.70) | 83.18 (-0.77) | 6.94 (+0.15) | — | 0 |
-| amd64 | Active | 211.19 (+1.51) | 85.52 (-0.22) | 1.05 (+0.03) | 2.69 | 0 |
-| amd64 | Control | 214.90 (-1.26) | 85.80 (-0.24) | 1.83 (+0.23) | 9.84 | 0 |
-| amd64 | Reconnect | 283.23 (+0.65) | 85.51 (-0.58) | 9.21 (-0.13) | 2.99 | 0 |
-| amd64 | Stress | 263.07 | 88.22 | 1.94 | 8.67 | 0 |
-| amd64 | Stress control | 265.42 | 88.36 | 2.40 | 9.41 | 0 |
-| amd64 | Overload | 269.13 | 92.17 | 1.07 | 6.64 | 0 |
-| amd64 | Recovery | 272.00 | 92.44 | 1.72 | 8.25 | 0 |
-| arm64 | Idle | 10.39 (-0.06) | 83.66 (-0.11) | 0.19 (+0.01) | — | 0 |
-| arm64 | Churn | 200.26 (-10.82) | 83.41 (-0.11) | 7.95 (-0.19) | — | 0 |
-| arm64 | Active | 201.27 (-11.26) | 85.05 (-0.22) | 1.20 (+0.01) | 3.37 | 0 |
-| arm64 | Control | 206.17 (-11.40) | 85.52 (+0.05) | 2.17 (+0.32) | 11.8 | 0 |
-| arm64 | Reconnect | 274.33 (-3.63) | 85.28 (-0.40) | 10.92 (-0.39) | 3.02 | 0 |
-| arm64 | Stress | 296.69 | 88.27 | 2.08 | 8.79 | 0 |
-| arm64 | Stress control | 299.05 | 88.23 | 2.80 | 9.02 | 0 |
-| arm64 | Overload | 301.70 | 91.73 | 1.18 | 6.76 | 0 |
-| arm64 | Recovery | 303.64 | 92.32 | 1.92 | 8.67 | 0 |
+| amd64 | Idle | 10.60 (+0.14) | 83.56 (-0.12) | 0.13 (+0.00) | — | 0 |
+| amd64 | Churn | 206.80 (-0.11) | 83.56 (-0.12) | 9.08 (-0.01) | — | 0 |
+| amd64 | Active | 208.36 (-0.08) | 85.57 (-0.25) | 1.19 (+0.01) | 3.26 | 0 |
+| amd64 | Control | 213.68 (+1.15) | 85.79 (-0.28) | 2.34 (+0.44) | 15.01 | 0 |
+| amd64 | Reconnect | 278.08 (+0.62) | 85.85 (-0.19) | 12.00 (-0.09) | 2.97 | 0 |
+| amd64 | Stress | 297.65 | 88.50 | 2.81 | 10.81 | 0 |
+| amd64 | Stress control | 299.77 | 88.66 | 2.91 | 13.3 | 0 |
+| amd64 | Overload | 302.07 | 92.19 | 1.30 | 8.7 | 0 |
+| amd64 | Recovery | 303.47 | 92.43 | 2.05 | 11.96 | 0 |
+| arm64 | Idle | 10.52 (-0.02) | 83.39 (-0.31) | 0.18 (+0.00) | — | 0 |
+| arm64 | Churn | 211.01 (-3.66) | 83.16 (-0.54) | 7.93 (+0.07) | — | 0 |
+| arm64 | Active | 212.46 (-3.57) | 85.13 (+0.01) | 1.22 (+0.03) | 3.16 | 0 |
+| arm64 | Control | 214.56 (-6.17) | 85.35 (-0.01) | 2.33 (+0.57) | 15.43 | 0 |
+| arm64 | Reconnect | 284.37 (+5.91) | 85.40 (-0.20) | 11.21 (-0.28) | 3.08 | 0 |
+| arm64 | Stress | 293.04 | 88.35 | 2.24 | 9.47 | 0 |
+| arm64 | Stress control | 295.22 | 88.21 | 2.95 | 9.18 | 0 |
+| arm64 | Overload | 298.20 | 91.76 | 1.20 | 6.27 | 0 |
+| arm64 | Recovery | 300.71 | 92.38 | 1.96 | 9.28 | 0 |
 
-The first run met the incremental CPU and memory targets and stayed below 200 ms p95 with no sampled swap. **The proxy exceeded the provisional 110 MiB working-set target.** Its reconnect peaks with control off were 282.58 MiB on amd64 and 277.96 MiB on arm64. With control on, those peaks were 283.23 and 274.33 MiB. This matches the [Phase 1 heap investigation](phase1.md#memory-investigation) and [Phase 2 reconnect measurements](phase2.md#results-2026-12-24). Keep the existing 512 MiB proxy and 256 MiB API RAM caps. Check free memory on the actual host before rollout, especially on a [shared VPS](monitoring-overload.md#local-results-2026-12-24).
+Both runs met the incremental CPU and memory targets and stayed below 200 ms p95 with no sampled swap. **The proxy exceeded the provisional 110 MiB working-set target.** In the first run its reconnect peaks with control off were 282.58 MiB on amd64 and 277.96 MiB on arm64. With control on, those peaks were 283.23 and 274.33 MiB. The second run's largest normal increase was 5.91 MiB on arm64. This matches the [Phase 1 heap investigation](phase1.md#memory-investigation) and [Phase 2 reconnect measurements](phase2.md#results-2026-12-24). Keep the existing 512 MiB proxy and 256 MiB API RAM caps. Check free memory on the actual host before rollout, especially on a [shared VPS](monitoring-overload.md#local-results-2026-12-24).
+
+The native jobs used explicit switches to qualify control before release. The default-on change in `e313aee` passed 553 API and browser tests, local amd64 fresh and legacy proxy trials, and Init checks with the amd64 and emulated arm64 binaries. Compose resolved the default restriction and explicit opt-outs. The loopback image-pair drill also passed.

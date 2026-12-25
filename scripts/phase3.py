@@ -194,7 +194,7 @@ async def qualify(root, gateway, drill):
             for control, stress in ((False, False), (True, False), (True, True)):
                 print("connection control", control)
                 await measure(Path(tempfile.mkdtemp(dir=root)), gateway, enabled=True, stress=stress,
-                              control=control, intervention=intervention)
+                              control=control, intervention=intervention, api_image=PHASE2[API])
 
 
 if __name__ == "__main__":
