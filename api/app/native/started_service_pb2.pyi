@@ -59,6 +59,12 @@ class StartedAt(_message.Message):
     startedAt: int
     def __init__(self, startedAt: _Optional[int] = ...) -> None: ...
 
+class CloseConnectionRequest(_message.Message):
+    __slots__ = ("id",)
+    ID_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    def __init__(self, id: _Optional[str] = ...) -> None: ...
+
 class SubscribeConnectionsRequest(_message.Message):
     __slots__ = ("interval",)
     INTERVAL_FIELD_NUMBER: _ClassVar[int]

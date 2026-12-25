@@ -316,6 +316,22 @@ def check_user_connections(root, admin, transfer, target, ssm):
             assert all(ref in active["last_activity"] for ref in refs.values())
             assert all(marker not in json.dumps(active) for marker in (PSK, created["uPSK"], "1.1.1.1"))
 
+            # A manual close interrupts Bob's TCP transfer once. Alice's original
+            # socket must still carry data and Bob must be able to reconnect.
+            result = admin.post("/ssm/disconnect", timeout=12, json={
+                "username": "bob", "identity_ref": refs["bob"], "token": active["disconnect_tokens"][refs["bob"]],
+            }).raise_for_status().json()
+            assert result == {"result": "gone", "targets": 1, "remaining": 0, "new": 0}, result
+            try:
+                assert not bob.recv(1)
+            except ConnectionResetError:
+                pass
+            bob, bob_peer = connect(port)
+            for client, peer in ((alice, alice_peer), (bob, bob_peer)):
+                client.sendall(payload)
+                assert peer.makefile("rb").read(len(payload)) == payload
+            expect(2, 1)
+
             # Close a real flow immediately after sending its final bytes.
             short, short_peer = connect(transfer)
             expect(3, 1)
@@ -410,7 +426,7 @@ def profile_server(tmp, root, ssm, fastapi_port, native_port):
     api = HERE.parent / "api"
     env = dict(os.environ, APP_INTERNAL_CLIENT_DIR=str(root / "client"),
                APP_INTERNAL_DB_PATH=str(tmp / "users.db"), APP_INTERNAL_SSM_UPSTREAM=f"http://{HOST}:{ssm}",
-               SING_BOX_API_ENABLED="true", SING_BOX_API_PORT=str(native_port), APP_INTERNAL_SING_BOX_HOST=HOST,
+               SING_BOX_CONTROL_ENABLED="true", SING_BOX_API_ENABLED="true", SING_BOX_API_PORT=str(native_port), APP_INTERNAL_SING_BOX_HOST=HOST,
                APP_INTERNAL_SING_BOX_SECRET_FILE=str(root / "sing-box-api.secret"),
                APP_HOST="localhost", APP_ADMIN_PASSWORD="test", APP_DEFAULT_DNS_PATH="/", NO_PROXY=HOST)
     env.pop("SING_BOX_USER_ACTIVITY_ENABLED", None)

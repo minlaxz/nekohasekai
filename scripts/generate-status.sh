@@ -1,5 +1,5 @@
 #!/bin/sh
-# Generate the pinned read-only bindings outside the FastAPI image.
+# Generate the pinned bindings outside the FastAPI image.
 set -eu
 cd "$(dirname "$0")/../api"
 base=app/native/started_service

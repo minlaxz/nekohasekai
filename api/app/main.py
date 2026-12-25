@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, Type, Union
 import anyio
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.requests import Request
@@ -53,6 +54,9 @@ async def internal_error(request: Request, exc: Exception) -> Response:
 
 
 async def validation_error(request: Request, exc: RequestValidationError) -> Response:
+    if request.url.path == "/ssm/disconnect":
+        return JSONResponse(status_code=400, content={"detail": "Invalid disconnect request"},
+                            headers={"Cache-Control": "no-store"})
     # FastAPI's error repr includes the original input, which may be a credential.
     if all(error["loc"][0] == "query" for error in exc.errors()):
         message = "; ".join(f"{error['loc'][-1]}: {error['msg']}" for error in exc.errors())
@@ -148,6 +152,16 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.mount("/ssm/assets", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "../static/admin")), name="admin-assets")
+
+
+@app.exception_handler(HTTPException)
+async def admin_http_error(request: Request, exc: HTTPException) -> Response:
+    response = await http_exception_handler(request, exc)
+    if request.url.path == "/ssm/disconnect":
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 app.include_router(auth.router, prefix="/ssm")
 app.include_router(ssm_router, prefix="/ssm")
 

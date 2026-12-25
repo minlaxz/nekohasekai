@@ -40,6 +40,7 @@ class UserConnections(Observation):
     rates: dict[str, UserRate | None] = field(default_factory=dict)
     last_activity: dict[str, str] = field(default_factory=dict)
     traffic_after_revocation: list[str] = field(default_factory=list)
+    disconnect_tokens: dict[str, str] = field(default_factory=dict)
     complete: bool = False  # Required for control, in addition to per-identity checks.
 
 

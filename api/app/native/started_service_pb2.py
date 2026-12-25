@@ -25,7 +25,7 @@ _sym_db = _symbol_database.Default()
 from google.protobuf import empty_pb2 as google_dot_protobuf_dot_empty__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n app/native/started_service.proto\x12\x06\x64\x61\x65mon\x1a\x1bgoogle/protobuf/empty.proto\".\n\x07Version\x12\x0f\n\x07version\x18\x01 \x01(\t\x12\x12\n\napiVersion\x18\x02 \x01(\x05\"*\n\x16SubscribeStatusRequest\x12\x10\n\x08interval\x18\x01 \x01(\x03\"\xc3\x01\n\x06Status\x12\x0e\n\x06memory\x18\x01 \x01(\x04\x12\x12\n\ngoroutines\x18\x02 \x01(\x05\x12\x15\n\rconnectionsIn\x18\x03 \x01(\x05\x12\x16\n\x0e\x63onnectionsOut\x18\x04 \x01(\x05\x12\x18\n\x10trafficAvailable\x18\x05 \x01(\x08\x12\x0e\n\x06uplink\x18\x06 \x01(\x03\x12\x10\n\x08\x64ownlink\x18\x07 \x01(\x03\x12\x13\n\x0buplinkTotal\x18\x08 \x01(\x03\x12\x15\n\rdownlinkTotal\x18\t \x01(\x03\"\x1e\n\tStartedAt\x12\x11\n\tstartedAt\x18\x01 \x01(\x03\"/\n\x1bSubscribeConnectionsRequest\x12\x10\n\x08interval\x18\x01 \x01(\x03\"\xae\x01\n\x0f\x43onnectionEvent\x12)\n\x04type\x18\x01 \x01(\x0e\x32\x1b.daemon.ConnectionEventType\x12\n\n\x02id\x18\x02 \x01(\t\x12&\n\nconnection\x18\x03 \x01(\x0b\x32\x12.daemon.Connection\x12\x13\n\x0buplinkDelta\x18\x04 \x01(\x03\x12\x15\n\rdownlinkDelta\x18\x05 \x01(\x03\x12\x10\n\x08\x63losedAt\x18\x06 \x01(\x03\"J\n\x10\x43onnectionEvents\x12\'\n\x06\x65vents\x18\x01 \x03(\x0b\x32\x17.daemon.ConnectionEvent\x12\r\n\x05reset\x18\x02 \x01(\x08\"\x8a\x01\n\nConnection\x12\n\n\x02id\x18\x01 \x01(\t\x12\x0f\n\x07inbound\x18\x02 \x01(\t\x12\x13\n\x0binboundType\x18\x03 \x01(\t\x12\x0c\n\x04user\x18\n \x01(\t\x12\x10\n\x08\x63losedAt\x18\r \x01(\x03\x12\x13\n\x0buplinkTotal\x18\x10 \x01(\x03\x12\x15\n\rdownlinkTotal\x18\x11 \x01(\x03*i\n\x13\x43onnectionEventType\x12\x18\n\x14\x43ONNECTION_EVENT_NEW\x10\x00\x12\x1b\n\x17\x43ONNECTION_EVENT_UPDATE\x10\x01\x12\x1b\n\x17\x43ONNECTION_EVENT_CLOSED\x10\x02\x32\xa8\x02\n\x0eStartedService\x12\x37\n\nGetVersion\x12\x16.google.protobuf.Empty\x1a\x0f.daemon.Version\"\x00\x12\x45\n\x0fSubscribeStatus\x12\x1e.daemon.SubscribeStatusRequest\x1a\x0e.daemon.Status\"\x00\x30\x01\x12Y\n\x14SubscribeConnections\x12#.daemon.SubscribeConnectionsRequest\x1a\x18.daemon.ConnectionEvents\"\x00\x30\x01\x12;\n\x0cGetStartedAt\x12\x16.google.protobuf.Empty\x1a\x11.daemon.StartedAt\"\x00\x42%Z#github.com/sagernet/sing-box/daemonb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n app/native/started_service.proto\x12\x06\x64\x61\x65mon\x1a\x1bgoogle/protobuf/empty.proto\".\n\x07Version\x12\x0f\n\x07version\x18\x01 \x01(\t\x12\x12\n\napiVersion\x18\x02 \x01(\x05\"*\n\x16SubscribeStatusRequest\x12\x10\n\x08interval\x18\x01 \x01(\x03\"\xc3\x01\n\x06Status\x12\x0e\n\x06memory\x18\x01 \x01(\x04\x12\x12\n\ngoroutines\x18\x02 \x01(\x05\x12\x15\n\rconnectionsIn\x18\x03 \x01(\x05\x12\x16\n\x0e\x63onnectionsOut\x18\x04 \x01(\x05\x12\x18\n\x10trafficAvailable\x18\x05 \x01(\x08\x12\x0e\n\x06uplink\x18\x06 \x01(\x03\x12\x10\n\x08\x64ownlink\x18\x07 \x01(\x03\x12\x13\n\x0buplinkTotal\x18\x08 \x01(\x03\x12\x15\n\rdownlinkTotal\x18\t \x01(\x03\"\x1e\n\tStartedAt\x12\x11\n\tstartedAt\x18\x01 \x01(\x03\"$\n\x16\x43loseConnectionRequest\x12\n\n\x02id\x18\x01 \x01(\t\"/\n\x1bSubscribeConnectionsRequest\x12\x10\n\x08interval\x18\x01 \x01(\x03\"\xae\x01\n\x0f\x43onnectionEvent\x12)\n\x04type\x18\x01 \x01(\x0e\x32\x1b.daemon.ConnectionEventType\x12\n\n\x02id\x18\x02 \x01(\t\x12&\n\nconnection\x18\x03 \x01(\x0b\x32\x12.daemon.Connection\x12\x13\n\x0buplinkDelta\x18\x04 \x01(\x03\x12\x15\n\rdownlinkDelta\x18\x05 \x01(\x03\x12\x10\n\x08\x63losedAt\x18\x06 \x01(\x03\"J\n\x10\x43onnectionEvents\x12\'\n\x06\x65vents\x18\x01 \x03(\x0b\x32\x17.daemon.ConnectionEvent\x12\r\n\x05reset\x18\x02 \x01(\x08\"\x8a\x01\n\nConnection\x12\n\n\x02id\x18\x01 \x01(\t\x12\x0f\n\x07inbound\x18\x02 \x01(\t\x12\x13\n\x0binboundType\x18\x03 \x01(\t\x12\x0c\n\x04user\x18\n \x01(\t\x12\x10\n\x08\x63losedAt\x18\r \x01(\x03\x12\x13\n\x0buplinkTotal\x18\x10 \x01(\x03\x12\x15\n\rdownlinkTotal\x18\x11 \x01(\x03*i\n\x13\x43onnectionEventType\x12\x18\n\x14\x43ONNECTION_EVENT_NEW\x10\x00\x12\x1b\n\x17\x43ONNECTION_EVENT_UPDATE\x10\x01\x12\x1b\n\x17\x43ONNECTION_EVENT_CLOSED\x10\x02\x32\xf5\x02\n\x0eStartedService\x12\x37\n\nGetVersion\x12\x16.google.protobuf.Empty\x1a\x0f.daemon.Version\"\x00\x12\x45\n\x0fSubscribeStatus\x12\x1e.daemon.SubscribeStatusRequest\x1a\x0e.daemon.Status\"\x00\x30\x01\x12Y\n\x14SubscribeConnections\x12#.daemon.SubscribeConnectionsRequest\x1a\x18.daemon.ConnectionEvents\"\x00\x30\x01\x12K\n\x0f\x43loseConnection\x12\x1e.daemon.CloseConnectionRequest\x1a\x16.google.protobuf.Empty\"\x00\x12;\n\x0cGetStartedAt\x12\x16.google.protobuf.Empty\x1a\x11.daemon.StartedAt\"\x00\x42%Z#github.com/sagernet/sing-box/daemonb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -33,8 +33,8 @@ _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'app.native.started_service_
 if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
   _globals['DESCRIPTOR']._serialized_options = b'Z#github.com/sagernet/sing-box/daemon'
-  _globals['_CONNECTIONEVENTTYPE']._serialized_start=838
-  _globals['_CONNECTIONEVENTTYPE']._serialized_end=943
+  _globals['_CONNECTIONEVENTTYPE']._serialized_start=876
+  _globals['_CONNECTIONEVENTTYPE']._serialized_end=981
   _globals['_VERSION']._serialized_start=73
   _globals['_VERSION']._serialized_end=119
   _globals['_SUBSCRIBESTATUSREQUEST']._serialized_start=121
@@ -43,14 +43,16 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_STATUS']._serialized_end=361
   _globals['_STARTEDAT']._serialized_start=363
   _globals['_STARTEDAT']._serialized_end=393
-  _globals['_SUBSCRIBECONNECTIONSREQUEST']._serialized_start=395
-  _globals['_SUBSCRIBECONNECTIONSREQUEST']._serialized_end=442
-  _globals['_CONNECTIONEVENT']._serialized_start=445
-  _globals['_CONNECTIONEVENT']._serialized_end=619
-  _globals['_CONNECTIONEVENTS']._serialized_start=621
-  _globals['_CONNECTIONEVENTS']._serialized_end=695
-  _globals['_CONNECTION']._serialized_start=698
-  _globals['_CONNECTION']._serialized_end=836
-  _globals['_STARTEDSERVICE']._serialized_start=946
-  _globals['_STARTEDSERVICE']._serialized_end=1242
+  _globals['_CLOSECONNECTIONREQUEST']._serialized_start=395
+  _globals['_CLOSECONNECTIONREQUEST']._serialized_end=431
+  _globals['_SUBSCRIBECONNECTIONSREQUEST']._serialized_start=433
+  _globals['_SUBSCRIBECONNECTIONSREQUEST']._serialized_end=480
+  _globals['_CONNECTIONEVENT']._serialized_start=483
+  _globals['_CONNECTIONEVENT']._serialized_end=657
+  _globals['_CONNECTIONEVENTS']._serialized_start=659
+  _globals['_CONNECTIONEVENTS']._serialized_end=733
+  _globals['_CONNECTION']._serialized_start=736
+  _globals['_CONNECTION']._serialized_end=874
+  _globals['_STARTEDSERVICE']._serialized_start=984
+  _globals['_STARTEDSERVICE']._serialized_end=1357
 # @@protoc_insertion_point(module_scope)

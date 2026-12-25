@@ -50,6 +50,11 @@ class StartedServiceStub(object):
                 request_serializer=app_dot_native_dot_started__service__pb2.SubscribeConnectionsRequest.SerializeToString,
                 response_deserializer=app_dot_native_dot_started__service__pb2.ConnectionEvents.FromString,
                 _registered_method=True)
+        self.CloseConnection = channel.unary_unary(
+                '/daemon.StartedService/CloseConnection',
+                request_serializer=app_dot_native_dot_started__service__pb2.CloseConnectionRequest.SerializeToString,
+                response_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+                _registered_method=True)
         self.GetStartedAt = channel.unary_unary(
                 '/daemon.StartedService/GetStartedAt',
                 request_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
@@ -78,6 +83,12 @@ class StartedServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def CloseConnection(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def GetStartedAt(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -101,6 +112,11 @@ def add_StartedServiceServicer_to_server(servicer, server):
                     servicer.SubscribeConnections,
                     request_deserializer=app_dot_native_dot_started__service__pb2.SubscribeConnectionsRequest.FromString,
                     response_serializer=app_dot_native_dot_started__service__pb2.ConnectionEvents.SerializeToString,
+            ),
+            'CloseConnection': grpc.unary_unary_rpc_method_handler(
+                    servicer.CloseConnection,
+                    request_deserializer=app_dot_native_dot_started__service__pb2.CloseConnectionRequest.FromString,
+                    response_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
             ),
             'GetStartedAt': grpc.unary_unary_rpc_method_handler(
                     servicer.GetStartedAt,

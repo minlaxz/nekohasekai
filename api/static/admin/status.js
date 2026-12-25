@@ -5,6 +5,7 @@
   const usersAvailability = field("users-availability");
   const usersObserved = field("users-observed-at");
   const cells = document.querySelectorAll("[data-connections-for]");
+  const disconnects = document.querySelectorAll("[data-disconnect-for]");
   const speeds = Array.from(document.querySelectorAll("[data-speed-for]"), cell => ({
     ref: cell.dataset.speedFor, upload: cell.querySelector("[data-upload-rate]"),
     download: cell.querySelector("[data-download-rate]")
@@ -100,8 +101,65 @@
     return "just now";
   }
 
+  function updateDisconnects() {
+    for (const button of disconnects) {
+      const ref = button.dataset.disconnectFor;
+      const ready = canPoll() && latestUsers?.availability === "Live" && latestUsers.complete;
+      const token = ready && latestUsers.disconnect_tokens?.[ref];
+      button.disabled = !token || token === button.dataset.used || button.hasAttribute("aria-busy");
+      if (!button.dataset.used) {
+        button.nextElementSibling.textContent = token ? "Access stays unchanged." : "Needs a fresh, complete observation.";
+      }
+    }
+  }
+
+  function disconnectMessage({result, targets, remaining, new: opened}) {
+    const messages = {
+      no_targets: "No open connections were observed.",
+      gone: `All ${targets} original connections were gone at verification.`,
+      partial: `${remaining} of ${targets} original connections remained open.`,
+      failed: `All ${targets} original connections remained open.`,
+      unverified: `Could not verify the outcome for ${targets} original connections.`,
+      unavailable: "Connection control is unavailable.",
+      stale: "The observation or identity changed. Check the latest count before trying again.",
+      protected: "Remove the Admin flag before disconnecting this user.",
+      busy: "Another disconnect is in progress. Try again after it finishes."
+    };
+    const message = messages[result] || "Could not verify the outcome.";
+    return opened ? message + ` ${opened} new connections were observed and left alone.` : message;
+  }
+
+  for (const button of disconnects) {
+    button.addEventListener("click", async () => {
+      const {disconnectFor: identity_ref, username} = button.dataset;
+      const token = latestUsers?.disconnect_tokens?.[identity_ref];
+      const count = latestUsers?.counts?.[identity_ref];
+      if (button.disabled || !token || count == null) return;
+      if (!confirm(`Disconnect ${username}? Observed open connections: ${count}. Access stays unchanged. An authorized user can reconnect immediately.`)) return;
+      const notice = button.nextElementSibling;
+      button.dataset.used = token;
+      button.setAttribute("aria-busy", "true");
+      button.disabled = true;
+      notice.textContent = "Disconnecting and checking the original connections…";
+      try {
+        const response = await fetch("/ssm/disconnect", {
+          method: "POST", mode: "same-origin", cache: "no-store", signal: AbortSignal.timeout(12000),
+          headers: {"Content-Type": "application/json", Accept: "application/json"},
+          body: JSON.stringify({username, identity_ref, token})
+        });
+        notice.textContent = response.status === 401 ? "Sign in again." : disconnectMessage(await response.json());
+      } catch {
+        notice.textContent = "Could not verify the outcome. Check the latest count before trying again.";
+      } finally {
+        button.removeAttribute("aria-busy");
+        updateDisconnects();
+      }
+    });
+  }
+
   function renderUsers(users) {
     latestUsers = users;
+    updateDisconnects();
     const live = users.availability === "Live";
     setState(usersAvailability, live && users.complete === false ? "Incomplete" : users.availability);
     setTime(usersObserved, users.observed_at);
@@ -181,6 +239,7 @@
   }
 
   function refresh() {
+    for (const button of disconnects) button.disabled = true;
     clearTimeout(timer);
     if (!canPoll()) {
       gap = true;

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 
-from app import identity, lifecycle, native, ssm_api, store, usage
+from app import disconnect, identity, lifecycle, native, ssm_api, store, usage
 from app.activity import LastActivity
 from app.native import started_service_pb2 as pb
 from app.status import MAX_RATE_INTERVAL, LiveFeed, UserConnections, UserRate
@@ -174,6 +174,7 @@ class LiveConnections(LiveFeed[UserConnections]):
     def __init__(self, activity: LastActivity | None) -> None:
         super().__init__(UserConnections, "connections")
         self._activity = activity
+        self.control = disconnect.ManualDisconnect(self)
         self._revision = store.ambiguity_revision
 
     def view(self) -> UserConnections:
@@ -185,6 +186,12 @@ class LiveConnections(LiveFeed[UserConnections]):
         return sample
 
     async def _subscribe(self) -> None:
+        try:
+            await self._observe_connections()
+        finally:
+            self.control.invalidate()
+
+    async def _observe_connections(self) -> None:
         boot = usage.confirmed_boot()
         async with native.connection_stream() as stream:
             window = ConnectionWindow(stream.inbound, boot)
@@ -203,6 +210,7 @@ class LiveConnections(LiveFeed[UserConnections]):
                 try:
                     async for batch in stream.frames:
                         if batch.reset:
+                            self.control.invalidate()
                             self._connecting()
                         window.apply(batch)
                     raise ConnectionError
@@ -224,6 +232,7 @@ class LiveConnections(LiveFeed[UserConnections]):
                 raise errors.exceptions[0] from None
 
     async def _publish(self, window: ConnectionWindow, stream: native.ConnectionStream) -> None:
+        began = monotonic()
         # Don't hold up profiles, reconciliation or resets on monitoring I/O.
         # Bracket the read so a concurrent change cannot revive an old owner.
         async with usage.counter_lock:
@@ -242,6 +251,7 @@ class LiveConnections(LiveFeed[UserConnections]):
             totals = Counter(flow.name for flow in window.flows.values())
             counts: dict[str, int | None] = {}
             rates: dict[str, UserRate | None] = {}
+            eligible: dict[str, str] = {}
             trusted_refs: set[str] = set()
             revoked_transfers: dict[str, datetime] = {}
             now = lifecycle.now()
@@ -258,6 +268,8 @@ class LiveConnections(LiveFeed[UserConnections]):
                 rates[ref] = None
                 if not trusted:
                     continue
+                if not (entry and entry["admin"]):
+                    eligible[ref] = name
                 trusted_refs.add(ref)
                 last_revoked_transfer = window.revoked_transfers.get(ref)
                 if elapsed is None or (regular_interval and ref in window.previous_refs):
@@ -274,9 +286,13 @@ class LiveConnections(LiveFeed[UserConnections]):
                 if revoked is not None and last_revoked_transfer is not None and last_revoked_transfer >= revoked:
                     revoked_transfers[ref] = last_revoked_transfer
             complete = not window.incomplete
+            if not complete:
+                self.control.invalidate()
+            tokens = self.control.publish(window, stream, eligible, began, received) if complete else {}
             window.advance(received, trusted_refs, revoked_transfers)
             self._revision = store.ambiguity_revision
             identity.connection_gap(None)
             self._snapshot = UserConnections("Live", datetime.now(UTC), counts, rates,
-                                             traffic_after_revocation=list(revoked_transfers), complete=complete)
+                                             traffic_after_revocation=list(revoked_transfers), complete=complete,
+                                             disconnect_tokens=tokens)
             self._observed(received)

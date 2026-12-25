@@ -1,4 +1,4 @@
-"""Read-only client for the private sing-box 1.14.2 service (API v4)."""
+"""Monitoring and targeted control client for the private sing-box 1.14.2 service (API v4)."""
 
 import asyncio
 import json
@@ -15,6 +15,7 @@ import grpc.aio
 from google.protobuf.empty_pb2 import Empty
 
 from .started_service_pb2 import (
+    CloseConnectionRequest,
     ConnectionEvents,
     Status,
     SubscribeConnectionsRequest,
@@ -35,6 +36,10 @@ def _record_version(core: str, api: int) -> None:
     if _reported_version != (core, api):
         logging.getLogger(__name__).info("sing-box core %s, API %d", core, api)
         _reported_version = core, api
+
+
+class InstanceChanged(ConnectionError):
+    """The current connection subscription no longer identifies this instance."""
 
 
 class Misconfigured(Exception):
@@ -119,6 +124,7 @@ class ConnectionStream:
     inbound: str
     frames: AsyncIterator[ConnectionEvents]
     verify_instance: Callable[[], Awaitable[None]]
+    close_connection: Callable[[str], Awaitable[str | None]]
 
 
 @asynccontextmanager
@@ -129,11 +135,18 @@ async def connection_stream() -> AsyncIterator[ConnectionStream]:
         async def verify_instance() -> None:
             current = await client.GetStartedAt(Empty(), metadata=metadata, timeout=2)
             if started <= 0 or current.startedAt != started:
-                raise ConnectionError
+                raise InstanceChanged
+
+        async def close_connection(key: str) -> str | None:
+            try:
+                await client.CloseConnection(CloseConnectionRequest(id=key), metadata=metadata, timeout=2)
+            except grpc.aio.AioRpcError as error:
+                return error.code().name.lower()
+            return None
 
         request = SubscribeConnectionsRequest(interval=CONNECTION_INTERVAL * 1_000_000_000)
         stream = client.SubscribeConnections(request, metadata=metadata)
         try:
-            yield ConnectionStream(inbound, aiter(stream), verify_instance)
+            yield ConnectionStream(inbound, aiter(stream), verify_instance, close_connection)
         finally:
             stream.cancel()

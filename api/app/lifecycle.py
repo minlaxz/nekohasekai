@@ -227,6 +227,15 @@ async def profile_record(username: str, psk: str, quota: int, delivery: ProfileD
         return entry or {}
 
 
+async def check_disconnect(username: str, ref: str) -> None:
+    async with _target(username, ref) as entry:
+        if entry and entry["admin"]:
+            raise AdminEntry(username)
+        live = await _checked_live(username, entry, ref)
+        if not live and not (entry and is_out(entry, now())):
+            raise StaleIdentity()
+
+
 async def reset_usage(username: str, ref: str | None = None) -> None:
     async with _target(username, ref) as entry:
         boot_offset = usage.boot_log_size()

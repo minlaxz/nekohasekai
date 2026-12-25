@@ -17,6 +17,7 @@ def dashboard(user_store, fake_ssm, monkeypatch, request):
     if not chromium:
         pytest.skip("requires chromium")
     monkeypatch.setenv("APP_ADMIN_PASSWORD", "secret")
+    monkeypatch.setenv("SING_BOX_CONTROL_ENABLED", "true")
     monkeypatch.delenv("SING_BOX_USER_ACTIVITY_ENABLED", raising=False)
     monkeypatch.setenv("APP_ADMIN_USER", "admin")
     user_store.add(name="alice", password="a" * 20 + "==")
@@ -290,3 +291,39 @@ def test_directory_view_filters_sorts_and_pause(dashboard):
     assert visible.all_text_contents() == ["alice", "bob"]
     apply.click()
     assert visible.count() == 0
+
+
+def test_disconnect_confirms_once_and_reports_only_verified_outcomes(dashboard):
+    page = dashboard
+    page.locator("details.user > summary").press("Enter")
+    button = page.get_by_role("button", name="Disconnect user")
+    assert button.count() == 1
+    assert button.is_disabled()
+    page.evaluate("""() => {
+        const ref = document.querySelector("[data-connections-for]").dataset.connectionsFor;
+        window.users = {availability: "Live", complete: true, counts: {[ref]: 2}, disconnect_tokens: {[ref]: "once"}};
+        window.actions = [];
+        window.confirm = text => { window.question = text; return true; };
+        const poll = window.fetch;
+        window.fetch = (url, options) => {
+          if (url !== "/ssm/disconnect") return poll(url, options);
+          actions.push([options.method, JSON.parse(options.body)]);
+          return new Promise(resolve => window.reply = () => resolve(Response.json(
+            {result: "partial", targets: 2, remaining: 1, new: 3}
+          )));
+        };
+    }""")
+    page.clock.run_for(2000)
+    button.press("Enter")
+    question = page.evaluate("question")
+    assert "alice" in question and "2" in question and "reconnect" in question
+    page.clock.run_for(2000)
+    assert button.is_disabled()
+    page.evaluate("reply()")
+    assert page.evaluate("actions") == [["POST", {"username": "alice", "token": "once",
+                                                  "identity_ref": page.locator("[data-connections-for]").get_attribute(
+                                                      "data-connections-for")}]]
+    outcome = page.locator(".user-detail").get_by_text("1 of 2 original")
+    assert "3 new" in outcome.text_content(timeout=1000)
+    assert button.is_disabled()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

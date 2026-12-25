@@ -79,6 +79,12 @@ The shipped Profile config uses Shadowsocks over ShadowTLS for TCP and UDP-over-
 
 Run the test above against the pinned binary before rollout. Keep the gate off if either shipped transfer fails. If Init reports that it cannot identify the managed inbound, check that ssm-api's `/` endpoint maps to one Shadowsocks inbound. To opt out before the control release, unset `SING_BOX_DISABLE_MULTIPLEX` or set it to `false` and recreate the server. The next start uses the saved multiplex setting. Keep connection control gated when opting out or [rolling back to an older server image](rollback.md#verify-before-reopening-traffic). Connection termination remains best effort even with multiplexing disabled. Existing authenticated connections can survive access revocation.
 
+## Test manual Disconnect
+
+Manual [Disconnect user](api.md#disconnect-user) defaults to off pending Phase 3 qualification. After checking the multiplex restriction with the updated server, set `SING_BOX_CONTROL_ENABLED=true` in `.env` and recreate FastAPI with `docker compose up -d --no-deps sing-box-api`. Leave native monitoring and per-user activity enabled. Expand a non-admin row and check the name and count before confirming. The offline test above uses two real profiles, interrupts Bob’s TCP transfer, reopens it with the same credentials and verifies that Alice’s original socket still transfers data.
+
+To withdraw the action, unset `SING_BOX_CONTROL_ENABLED` and recreate FastAPI. Do this before rolling back the proxy or restoring multiplexing. The existing Compose log rotation covers manual attempts. The application records UTC time, confirmed username, manual reason, aggregate counts, outcome and error category. Unconfirmed names are omitted from the audit data. The shared Admin credential cannot identify an individual operator.
+
 ## CSV compatibility and backups
 
 Upgrading an existing SQLite store keeps Mesh settings. No CSV import is needed. To preserve complete User records, including Mesh keys, routing defaults and IPv4 host aliases, back up `./data/users.db` with SQLite's backup command or stop `sing-box-api` before copying `./data/`. Protect the backup like `.env`.

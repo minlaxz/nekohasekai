@@ -12,6 +12,7 @@ from threading import Event
 import grpc
 import pytest
 from fastapi.testclient import TestClient
+from google.protobuf.empty_pb2 import Empty as EmptyReply
 
 from app import auth, main
 from app.main import app
@@ -51,7 +52,7 @@ def test_status_requires_admin_and_same_origin_even_for_allowed_cors_origins(bro
         "availability": "Disabled", "observed_at": None, "open_connections": None,
         "memory_bytes": None, "uptime_seconds": None,
         "user_connections": {"availability": "Disabled", "observed_at": None, "counts": {}, "rates": {},
-                             "complete": False, "last_activity": {}, "traffic_after_revocation": []},
+                             "complete": False, "last_activity": {}, "traffic_after_revocation": [], "disconnect_tokens": {}},
         "upload_bytes_per_second": None, "download_bytes_per_second": None,
     }
 
@@ -67,7 +68,7 @@ def test_status_requires_admin_and_same_origin_even_for_allowed_cors_origins(bro
 
 
 class NativeService(rpc.StartedServiceServicer):
-    """Control the native client through the read-only RPCs on a loopback peer."""
+    """Control the native client through the pinned RPCs on a loopback peer."""
 
     def __init__(self):
         self.started = int(time.time() * 1000) - 75_000
@@ -79,6 +80,10 @@ class NativeService(rpc.StartedServiceServicer):
         self.attempts = Queue()
         self.frames = Queue()
         self.batches = Queue()
+        self.closes = Queue()
+        self.close_errors = {}
+        self.close_gate = Event()
+        self.close_gate.set()
         self.connection_subscriptions = 0
         self.connections_closed = Event()
         self.subscriptions = 0
@@ -94,6 +99,15 @@ class NativeService(rpc.StartedServiceServicer):
 
     def GetStartedAt(self, request, context):
         return pb.StartedAt(startedAt=self.started)
+
+    def CloseConnection(self, request, context):
+        assert dict(context.invocation_metadata())["authorization"] == f"Bearer {self.secret}"
+        assert context.time_remaining() <= 2.1
+        self.closes.put(request.id)
+        self.close_gate.wait(3)
+        if request.id in self.close_errors:
+            context.abort(self.close_errors[request.id], "private-native-error")
+        return EmptyReply()
 
     def SubscribeConnections(self, request, context):
         self.connection_subscriptions += 1
@@ -123,7 +137,7 @@ class NativeService(rpc.StartedServiceServicer):
 @pytest.fixture
 def native(monkeypatch, tmp_path):
     peer = NativeService()
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=14) as pool:
         server = grpc.server(pool)
         rpc.add_StartedServiceServicer_to_server(peer, server)
         port = server.add_insecure_port("127.0.0.1:0")
@@ -170,7 +184,7 @@ def test_tabs_share_one_observation_independent_of_accounting(native, browser, f
         "availability": "Live", "observed_at": first["observed_at"], "open_connections": 7,
         "upload_bytes_per_second": None, "download_bytes_per_second": None,
         "user_connections": {"availability": "Disabled", "observed_at": None, "counts": {}, "rates": {},
-                             "complete": False, "last_activity": {}, "traffic_after_revocation": []},
+                             "complete": False, "last_activity": {}, "traffic_after_revocation": [], "disconnect_tokens": {}},
         "memory_bytes": 12345678, "uptime_seconds": int(observed.timestamp() - native.started / 1000),
     }
     assert browser.get(STATUS, auth=ADMIN).json() == first
@@ -557,7 +571,7 @@ def test_directory_counts_only_open_authenticated_connections(connections, brows
     assert first == {"availability": "Live", "observed_at": first["observed_at"],
                      "counts": {refs["alice"]: 1, refs["Alice"]: 2},
                      "rates": {refs["alice"]: None, refs["Alice"]: None},
-                     "complete": True, "last_activity": {}, "traffic_after_revocation": []}
+                     "complete": True, "last_activity": {}, "traffic_after_revocation": [], "disconnect_tokens": {}}
     assert first["observed_at"]
     response = browser.get(STATUS, auth=ADMIN).text
     for value in ("private-flow", "192.0.2.", "private.test", "/bin/test", "b" * 24):
@@ -889,3 +903,166 @@ def test_rejected_reset_cannot_assign_a_surviving_flow_to_a_new_owner(connection
     refs = directory(browser)
     connections.batches.put(pb.ConnectionEvents(reset=True, events=[survivor, opened("ok")]))
     assert wait_for_users(browser)["counts"] == {refs["later"]: None, refs["alice"]: 1}
+
+
+DISCONNECT = "/ssm/disconnect"
+
+
+@pytest.fixture
+def control(connections, monkeypatch, fake_ssm):
+    monkeypatch.setenv("SING_BOX_CONTROL_ENABLED", "true")
+    fake_ssm.users["bob"] = {"username": "bob", "uPSK": "b" * 24}
+    return connections
+
+
+def confirmation(browser, name="bob"):
+    ref = directory(browser)[name]
+    sample = wait_for_users(browser)
+    return {"username": name, "identity_ref": ref, "token": sample["disconnect_tokens"][ref]}
+
+
+def test_disconnect_requires_admin_and_current_confirmation_even_without_targets(control, browser, monkeypatch):
+    control.batches.put(pb.ConnectionEvents(reset=True))
+    action = confirmation(browser)
+    assert browser.post(DISCONNECT, json=action).status_code == 401
+    assert browser.post(DISCONNECT, auth=ADMIN, json=action, headers={"Origin": "https://other.test"}).status_code == 403
+    assert browser.post(DISCONNECT, auth=ADMIN, json={**action, "ids": ["private-id"]}).status_code == 400
+    result = browser.post(DISCONNECT, auth=ADMIN, json=action)
+    assert result.headers["cache-control"] == "no-store"
+    assert result.raise_for_status().json() == {"result": "no_targets", "targets": 0, "remaining": 0, "new": 0}
+    assert browser.post(DISCONNECT, auth=ADMIN, json=action).status_code == 409
+    monkeypatch.delenv("SING_BOX_CONTROL_ENABLED")
+    assert browser.post(DISCONNECT, auth=ADMIN, json=action).status_code == 503
+
+
+def test_disconnect_freezes_targets_and_verifies_reconnect_without_chasing_it(control, browser, fake_ssm, caplog):
+    caplog.set_level(logging.INFO)
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[
+        opened("private-target", "bob"), opened("untouched"), opened("other-inbound", "bob", "other"),
+    ]))
+    action = confirmation(browser)
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(browser.post, DISCONNECT, auth=ADMIN, json=action)
+        assert control.closes.get(timeout=1) == "private-target"
+        assert browser.post(DISCONNECT, auth=ADMIN, json=action).status_code == 429
+        control.batches.put(pb.ConnectionEvents(events=[
+            pb.ConnectionEvent(type=pb.CONNECTION_EVENT_CLOSED, id="private-target", connection=pb.Connection()),
+            opened("private-new", "bob"),
+        ]))
+        reply = pending.result(timeout=4).raise_for_status()
+    assert reply.json() == {"result": "gone", "targets": 1, "remaining": 0, "new": 1}
+    assert control.closes.empty()
+    assert directory(browser)["bob"] == action["identity_ref"]
+    assert fake_ssm.users["bob"]["uPSK"] == "b" * 24
+    assert "reason=manual targets=1 result=gone" in caplog.text
+    for value in ("private-target", "private-new", action["token"], "b" * 24):
+        assert value not in reply.text + caplog.text
+
+
+@pytest.mark.parametrize("fault, expected", [
+    ("protected", 403), ("disputed", 409), ("replaced", 409), ("restart", 409), ("outage", 503), ("old", 409),
+])
+def test_disconnect_rechecks_the_confirmed_identity_and_instance(
+    control, browser, user_store, fake_ssm, monkeypatch, fault, expected,
+):
+    user_store.add(name="bob", password="b" * 20 + "==")
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("target", "bob")]))
+    action = confirmation(browser)
+    assert directory(browser)["alice"] not in wait_for_users(browser)["disconnect_tokens"]
+    if fault == "protected":
+        browser.post("/ssm/admin", auth=ADMIN, data={"username": "bob", "admin": "true"}).raise_for_status()
+    elif fault == "disputed":
+        fake_ssm.users["bob"]["uPSK"] = "c" * 24
+    elif fault == "replaced":
+        browser.post("/ssm/delete", auth=ADMIN, data={"username": "bob"}).raise_for_status()
+        browser.post("/ssm/create", auth=ADMIN, data={"username": "bob"}).raise_for_status()
+    elif fault == "restart":
+        control.started += 1
+    elif fault == "outage":
+        fake_ssm.down = True
+    else:
+        monkeypatch.setattr("app.disconnect.monotonic", lambda: time.monotonic() + 7)
+    response = browser.post(DISCONNECT, auth=ADMIN, json=action)
+    assert response.status_code == expected
+    assert response.headers["cache-control"] == "no-store"
+    assert control.closes.empty()
+
+
+@pytest.mark.parametrize("fault, result", [("success", "failed"), ("missing", "failed"),
+                                           ("unavailable", "unavailable"), ("lost", "unverified")])
+def test_disconnect_needs_positive_verification(control, browser, fault, result, caplog):
+    caplog.set_level(logging.INFO)
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("target", "bob")]))
+    if fault in ("missing", "unavailable"):
+        control.close_errors["target"] = grpc.StatusCode.NOT_FOUND if fault == "missing" else grpc.StatusCode.UNAVAILABLE
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(browser.post, DISCONNECT, auth=ADMIN, json=confirmation(browser))
+        assert control.closes.get(timeout=1) == "target"
+        if fault == "lost":
+            control.batches.put(None)
+        response = pending.result(timeout=6)
+    assert response.json()["result"] == result
+    assert response.json()["remaining"] == (None if fault == "lost" else 1)
+    assert "private-native-error" not in caplog.text + response.text
+    if fault == "missing":
+        assert "error=not_found" in caplog.text
+
+
+def test_disconnect_bounds_closes_and_allows_usage_reads_while_rpc_is_delayed(control, browser):
+    control.close_gate.clear()
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened(str(i), "bob") for i in range(10)]))
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(browser.post, DISCONNECT, auth=ADMIN, json=confirmation(browser))
+        first = [control.closes.get(timeout=1) for _ in range(8)]
+        try:
+            assert "bob" in pool.submit(directory, browser).result(timeout=1)
+            assert control.closes.empty()
+            control.batches.put(pb.ConnectionEvents(events=[
+                pb.ConnectionEvent(type=pb.CONNECTION_EVENT_CLOSED, id=first[0], connection=pb.Connection()),
+            ]))
+        finally:
+            control.close_gate.set()
+        result = pending.result(timeout=4).raise_for_status().json()
+    assert result == {"result": "partial", "targets": 10, "remaining": 9, "new": 0}
+    assert set(first + [control.closes.get(timeout=1) for _ in range(2)]) == {str(i) for i in range(10)}
+
+
+def test_disconnect_rejects_changed_targets_even_when_count_is_unchanged(control, browser):
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("original", "bob")]))
+    action = confirmation(browser)
+    before = wait_for_users(browser)
+    control.batches.put(pb.ConnectionEvents(events=[
+        pb.ConnectionEvent(type=pb.CONNECTION_EVENT_CLOSED, id="original", connection=pb.Connection()),
+        opened("replacement", "bob"),
+    ]))
+    after = wait_for_users(browser, after=before["observed_at"])
+    assert before["counts"] == after["counts"]
+    assert browser.post(DISCONNECT, auth=ADMIN, json=action).status_code == 409
+    assert control.closes.empty()
+
+
+def test_disconnect_session_is_same_origin_and_only_eligible_rows_have_controls(control, browser, monkeypatch):
+    control.batches.put(pb.ConnectionEvents(reset=True))
+    action = confirmation(browser)
+    browser.post("/ssm/login", headers={"Origin": ORIGIN},
+                 data={"username": "admin", "password": "secret"}, follow_redirects=False)
+    html = browser.get(auth.OVERVIEW, headers={"Accept": "text/html"}).text
+    assert html.count("Disconnect user") == 1
+    assert f'data-disconnect-for="{action["identity_ref"]}"' in html
+    for headers in ({}, {"Origin": "https://evil.example"}, {"Sec-Fetch-Site": "same-site"}):
+        response = browser.post(DISCONNECT, json=action, headers=headers)
+        assert response.status_code == 403 and response.headers["cache-control"] == "no-store"
+    assert browser.post(DISCONNECT, headers={"Origin": ORIGIN}, json=action).status_code == 200
+    monkeypatch.delenv("SING_BOX_CONTROL_ENABLED")
+    assert "Disconnect user" not in browser.get(auth.OVERVIEW, headers={"Accept": "text/html"}).text
+
+
+def test_disconnect_does_not_log_untrusted_request_values(control, browser, caplog):
+    caplog.set_level(logging.INFO)
+    control.batches.put(pb.ConnectionEvents(reset=True))
+    action = confirmation(browser)
+    response = browser.post(DISCONNECT, auth=ADMIN, json={**action, "username": "private-request-value"})
+    assert response.status_code == 409
+    invalid = browser.post(DISCONNECT, auth=ADMIN, json={**action, "ids": ["private-request-value"]})
+    assert invalid.status_code == 400
+    assert "private-request-value" not in caplog.text + invalid.text + response.text

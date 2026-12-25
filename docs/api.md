@@ -158,7 +158,7 @@ admin=true|false
 
 The response is `200 {"username": "alice", "admin": true}` or a `303` redirect to the dashboard. Repeating the same request leaves the flag unchanged. The API returns `404` for a missing User record and `400` for an invalid flag or an attempt to promote a Disabled user.
 
-The flag controls Full mode on the next Profile config fetch. While set, it blocks disable and delete. Expiry and quota still apply. Dashboard access always requires the separate Admin credential.
+The flag controls Full mode on the next Profile config fetch. While set, it blocks manual Disconnect, disable and delete. Expiry and quota still apply. Dashboard access always requires the separate Admin credential.
 
 ### Disable or enable a Managed user
 
@@ -232,7 +232,7 @@ A row with both `admin=true` and `disabled=true` rejects the entire import. For 
 `GET /ssm/status` returns the latest instance sample with `Cache-Control: no-store`. Browser reads require the dashboard origin even if `APP_CORS_ORIGINS` lists other origins. HTTP Basic clients can omit the browser origin.
 
 ```json
-{"availability":"Live","observed_at":"2026-12-24T12:01:02Z","open_connections":7,"memory_bytes":52428800,"uptime_seconds":75,"upload_bytes_per_second":512.0,"download_bytes_per_second":2048.0,"user_connections":{"availability":"Disabled","complete":false,"observed_at":null,"counts":{},"rates":{},"last_activity":{},"traffic_after_revocation":[]}}
+{"availability":"Live","observed_at":"2026-12-24T12:01:02Z","open_connections":7,"memory_bytes":52428800,"uptime_seconds":75,"upload_bytes_per_second":512.0,"download_bytes_per_second":2048.0,"user_connections":{"availability":"Disabled","complete":false,"observed_at":null,"counts":{},"rates":{},"last_activity":{},"traffic_after_revocation":[],"disconnect_tokens":{}}
 ```
 
 Open connections counts tracked inbound connections, including packet flows. Memory is the Linux process RSS. Uptime starts when sing-box attaches the service. Missing readings are `null`. The UTC timestamp identifies the last successful observation and stays `null` until the first sample.
@@ -271,7 +271,8 @@ When per-user activity is enabled, the same status response includes a separate 
     "ref3": null
   },
   "last_activity": {"ref1": "2026-12-24T12:01:03Z"},
-  "traffic_after_revocation": ["ref1"]
+  "traffic_after_revocation": ["ref1"],
+  "disconnect_tokens": {}
 }
 ```
 
@@ -279,11 +280,34 @@ Keys are opaque `identity_ref` values from the directory, abbreviated here. Igno
 
 Visible tabs share one connection subscription. FastAPI waits up to five seconds for a complete reset on each connection, excludes closed history and discards the old set on failure. Every two seconds it verifies the instance start time and rechecks SSM membership independently of the status stream. No connection events are required while idle. The timestamp records the latest successful check. Outside `Live`, counts, rates and revocation warnings are empty. Pausing or leaving the dashboard also stops these reads after the shared 30-second grace period.
 
-When the [collector limits](monitoring-overload.md) are exceeded, the directory reports `Unavailable` and then `Connecting` while it rebuilds. Instance status can stay live. Treat `complete: false` or a missing flag as unsafe for control. If a final byte count is missing, the directory shows **Incomplete**. It keeps the known open count and withholds the affected speed. A complete observation still requires fresh instance and identity checks before any future control action.
+When the [collector limits](monitoring-overload.md) are exceeded, the directory reports `Unavailable` and then `Connecting` while it rebuilds. Instance status can stay live. Treat `complete: false` or a missing flag as unsafe for control. If a final byte count is missing, the directory shows **Incomplete**. It keeps the known open count and withholds the affected speed. A complete observation still requires fresh instance and identity checks before a Disconnect.
 
 `rates` gives approximate client upload and download bytes per second, including final increments where available. `null` means a trusted interval is unavailable. `last_activity` includes timestamps observed since FastAPI started and can advance from background SSM samples during a native outage. The directory read also includes timestamps persisted before startup. `traffic_after_revocation` lists users with bytes observed during their current revocation on the current connection subscription.
 
 FastAPI tracks open IDs, authenticated names and byte baselines in memory. It discards destination, address and process data. Only aggregates reach the browser. See [upstream retention](phase1.md) for sing-box's own buffers. These observations never change Usage, quota or Access.
+
+### Disconnect user
+
+[Phase 3 testing](upgrade.md#test-manual-disconnect) is opt-in. In the expanded directory row, **Disconnect user** asks you to confirm the username and observed count. It leaves Access, credentials, settings, Usage and quota unchanged. An authorized user can reconnect immediately. Admin-marked users are protected. An unambiguous SSM-only user is eligible.
+
+Use the Admin credential and the dashboard origin for browser actions. Basic automation can omit Origin. Read the username and `identity_ref` from the directory and the corresponding count and single-use `disconnect_tokens[identity_ref]` from the same live, complete `GET /ssm/status` observation. The map is empty when control is disabled. Send only these three JSON fields to `POST /ssm/disconnect`. The response uses `Cache-Control: no-store`.
+
+```json
+{"username":"alice","identity_ref":"ref1","token":"opaque-confirmation"}
+```
+
+The worker rejects changed identities, changed targets, replays and observations six seconds old or older. It admits one operation at a time without a waiting list, with at most eight concurrent closes. Each unary native call has two seconds. Initial checks and verification each have up to five seconds within ten seconds total.
+
+| Result | Meaning |
+| --- | --- |
+| `no_targets` | No open connections were observed for this user. |
+| `gone` | All original targets were absent at verification. |
+| `partial` or `failed` | Some or all original targets remained open. |
+| `unverified` | A close was attempted but the worker could not verify the outcome. |
+| `unavailable` (503) | Control is disabled or unreachable. |
+| `stale` (409), `protected` (403), `busy` (429) | The worker rejected the action. |
+
+`targets` counts the original set. `remaining` counts original connections still observed and `new` counts other connections observed for that identity. Both are null without verification. No automatic retry follows a manual action. Check the latest observation and confirm again to target a new set.
 
 ### Traffic stats
 

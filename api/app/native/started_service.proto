@@ -1,4 +1,4 @@
-// Read-only subset of sing-box v1.14.2 (API 4).
+// Monitoring and targeted control subset of sing-box v1.14.2 (API 4).
 // https://github.com/SagerNet/sing-box/blob/v1.14.2/daemon/started_service.proto
 // Regenerate with sh scripts/generate-status.sh from the repository root.
 syntax = "proto3";
@@ -12,6 +12,7 @@ service StartedService {
   rpc GetVersion(google.protobuf.Empty) returns(Version) {}
   rpc SubscribeStatus(SubscribeStatusRequest) returns(stream Status) {}
   rpc SubscribeConnections(SubscribeConnectionsRequest) returns(stream ConnectionEvents) {}
+  rpc CloseConnection(CloseConnectionRequest) returns(google.protobuf.Empty) {}
   rpc GetStartedAt(google.protobuf.Empty) returns(StartedAt) {}
 }
 
@@ -38,6 +39,10 @@ message Status {
 
 message StartedAt {
   int64 startedAt = 1;
+}
+
+message CloseConnectionRequest {
+  string id = 1;
 }
 
 message SubscribeConnectionsRequest {

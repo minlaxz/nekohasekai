@@ -3,7 +3,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
-from app import connections, identity, lifecycle, store, usage
+from app import connections, disconnect, identity, lifecycle, store, usage
 from app.activity import LastActivity
 from app.auth import check_browser_request, require_admin, same_origin
 from app.status import Snapshot
@@ -185,7 +185,7 @@ async def proxy_server_users(request: Request, response: Response):
             request, "users.html",
             {"users": stats, "entries": by_name, "counter_names": seen, "overview": overview(stats),
              "as_of": now, "directory_ref": identity.directory_ref(stats), "show_connections": connections.enabled(),
-             "show_activity": show_activity},
+             "show_activity": show_activity, "show_disconnect": connections.enabled() and disconnect.enabled()},
             headers={"Cache-Control": "no-store"},
         )
     return {"users": stats}
@@ -208,6 +208,22 @@ async def instance_status(request: Request, response: Response) -> Snapshot:
     if activity:
         users = replace(users, last_activity=activity.snapshot())
     return replace(request.app.state.status.view(), user_connections=users)
+
+
+class DisconnectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: str = Field(min_length=1, max_length=256)
+    identity_ref: str = Field(min_length=1, max_length=64)
+    token: str = Field(min_length=1, max_length=64)
+
+
+@router.post("/disconnect", summary="Disconnect one Managed user's observed connections")
+async def disconnect_user(request: Request, response: Response, action: DisconnectRequest):
+    require_same_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    result = await request.app.state.connections.control.run(action.username, action.identity_ref, action.token)
+    response.status_code = {"unavailable": 503, "busy": 429, "stale": 409, "protected": 403}.get(result.result, 200)
+    return result
 
 
 @router.post("/reset-usage", summary="Reset one live Managed user's upload and download usage")
