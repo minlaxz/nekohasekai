@@ -191,10 +191,10 @@ def read_root(request: Request):
     return templates.TemplateResponse(request, "index.html")
 
 
-def verify_user(username: str, psk: str, *, prepared: dict | None = None, mark_fetch: bool = False) -> dict:
+def verify_user(username: str, psk: str, *, delivery: lifecycle.ProfileDelivery | None = None) -> dict:
     try:
         return anyio.from_thread.run(
-            lifecycle.profile_record, username, psk, utils.APP_DEFAULT_QUOTA_IN_BYTES, prepared, mark_fetch,
+            lifecycle.profile_record, username, psk, utils.APP_DEFAULT_QUOTA_IN_BYTES, delivery,
         )
     except (lifecycle.UserNotFound, lifecycle.IdentityMismatch, lifecycle.StaleIdentity, ValueError, SsmUnavailable):
         raise HTTPException(status_code=400, detail="User verification failed or quota exceeded.") from None
@@ -204,14 +204,15 @@ def verify_user(username: str, psk: str, *, prepared: dict | None = None, mark_f
 def authorized_profile(username: str, psk: str, *, mark_fetch: bool = False) -> Iterator[dict]:
     """Recheck after rendering without holding the membership lock across rule downloads."""
     user = verify_user(username, psk)
+    ref = user.get("identity_ref")
     try:
         yield user
     except HTTPException:
         # A validation error can disclose saved Mesh settings too.
-        verify_user(username, psk, prepared=user)
+        verify_user(username, psk, delivery=lifecycle.ProfileDelivery(ref, mark_fetch=False))
         raise
     else:
-        verify_user(username, psk, prepared=user, mark_fetch=mark_fetch)
+        verify_user(username, psk, delivery=lifecycle.ProfileDelivery(ref, mark_fetch=mark_fetch))
 
 
 @app.get(
@@ -259,7 +260,7 @@ def read_config(
     ts_exit_node_allow_lan_access: bool = Query(False, alias="ts.exit_node_allow_lan_access"),
     ts_advertise_routes: list[str] = Query(default=[], alias="ts.advertise_routes"),
     ts_advertise_exit_node: bool = Query(False, alias="ts.advertise_exit_node"),
-) -> dict[str, Any]:
+) -> JSONResponse:
 
     # Nothing to check if `j` and `k` aren't provided.
     if not j or not k:
@@ -330,7 +331,7 @@ def read_config(
     logging.info(f"Received request: {j}-{real_ip}")
 
     with authorized_profile(j, k, mark_fetch=True) as user:
-        return build_profile(
+        config = build_profile(
             load_template(),
             user,
             username=j,  # Required
@@ -349,6 +350,7 @@ def read_config(
             mesh_options=mesh_options,
             via=via,
         )
+        return JSONResponse(config)
 
 
 @app.get(

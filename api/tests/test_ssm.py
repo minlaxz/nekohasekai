@@ -24,6 +24,7 @@ from app.utils import MeshValidationError, ssm_key  # noqa: E402
 ADMIN = {"Authorization": "Basic " + base64.b64encode(b"admin:secret").decode()}
 JSON = {**ADMIN, "Accept": "application/json"}
 HTML = {**ADMIN, "Accept": "text/html,*/*;q=0.8"}
+ALICE_PROFILE = {"j": "alice", "k": "a" * 20 + "==", "dp": "/q"}
 
 
 @pytest.fixture
@@ -222,11 +223,10 @@ def test_reset_usage(mesh_client, monkeypatch, frozen, kind):
     alice.update(uplinkBytes=20, downlinkBytes=80, tcpSessions=3)
     _live(client, "bob")
     client.ssm.stats_rows = [alice, {"username": "bob", "downlinkBytes": 9}]
-    params = {"j": "alice", "k": "a" * 20 + "==", "dp": "/q"}
     action = "/ssm/reset-usage"
     form = {"username": "alice"}
 
-    assert client.get("/help", params=params).status_code == 404
+    assert client.get("/help", params=ALICE_PROFILE).status_code == 404
     assert client.post(action, data=form).status_code == 401
     assert "Reset usage for alice?" in client.get("/ssm/server/v1/users", headers=HTML).text
     response = client.post(action, data=form, headers=HTML, follow_redirects=False)
@@ -242,14 +242,14 @@ def test_reset_usage(mesh_client, monkeypatch, frozen, kind):
     alice.update(uplinkBytes=22, downlinkBytes=88)
     row = client.get(page, headers=JSON).json()["users"][1]
     assert (row["uplinkBytes"], row["downlinkBytes"]) == (2, 8)
-    assert client.get("/help", params=params).status_code == 200
-    assert client.get("/c", params=params).status_code == 200
+    assert client.get("/help", params=ALICE_PROFILE).status_code == 200
+    assert client.get("/c", params=ALICE_PROFILE).status_code == 200
     monkeypatch.setattr(lifecycle, "now", lambda: frozen + timedelta(seconds=1))
     alice["uplinkBytes"] += 1
-    _assert_profile_denied(client, params)
+    _assert_profile_denied(client, ALICE_PROFILE)
     assert activity_row(client)["last_fetch"] == (None if kind == "ssm-only" else frozen.isoformat())
     assert client.post(action, data=form, headers=JSON).json() == form
-    assert client.get("/help", params=params).status_code == 200
+    assert client.get("/help", params=ALICE_PROFILE).status_code == 200
 
 
 def test_reset_all_usage_includes_admins_and_live_users_awaiting_import(client, frozen):
@@ -324,7 +324,6 @@ def test_reset_requires_live_user_and_new_counters_after_enable(client):
 
 def test_last_fetch_kept_in_user_record(mesh_client, frozen):
     client = mesh_client
-    params = {"j": "alice", "k": "a" * 20 + "==", "dp": "/q"}
     client.ssm.stats_rows = [{"username": "alice", "downlinkBytes": 0}]
     assert not hasattr(ssm, "LAST_FETCH")
 
@@ -332,9 +331,9 @@ def test_last_fetch_kept_in_user_record(mesh_client, frozen):
         return store.get("alice")["last_fetch"]
 
     assert client.get("/c?j=alice&k=bad&dp=/q").status_code == 400
-    assert client.get("/i", params=params).status_code == 200
+    assert client.get("/i", params=ALICE_PROFILE).status_code == 200
     assert last_fetch() is None
-    assert client.get("/c", params=params).status_code == 200
+    assert client.get("/c", params=ALICE_PROFILE).status_code == 200
     assert last_fetch() == frozen.isoformat()
     assert ssm._ago(frozen.isoformat()) == "just now" and ssm._ago(None) == "never"
 
@@ -418,7 +417,7 @@ def test_background_activity_appears_on_dashboard_and_survives_worker_restart(me
 
         # Only the profile delivery timestamp changes on a profile request.
         clock.tick(browser)
-        browser.get("/c", params={"j": "alice", "k": "a" * 20 + "==", "dp": "/q"}).raise_for_status()
+        browser.get("/c", params=ALICE_PROFILE).raise_for_status()
         row = activity_row(browser)
         assert row["last_fetch"] == clock.at.isoformat() and row["last_activity"] == observed
         assert store.get("alice")["last_activity"] == observed
@@ -1705,19 +1704,18 @@ def _assert_profile_denied(client, params):
 
 def test_expiry_before_sweep_and_renewal_of_admin_profile(mesh_client, monkeypatch, frozen):
     client = mesh_client
-    params = {"j": "alice", "k": "a" * 20 + "==", "dp": "/q"}
     expiry = frozen + timedelta(seconds=1)
     store.update("alice", admin=True, expires_at=expiry.isoformat(), ts_auth_key="private-mesh")
-    client.get("/c", params=params).raise_for_status()
+    client.get("/c", params=ALICE_PROFILE).raise_for_status()
     monkeypatch.setattr(lifecycle, "now", lambda: expiry)
-    _assert_profile_denied(client, params)
+    _assert_profile_denied(client, ALICE_PROFILE)
     row = activity_row(client)
     assert row["identity"] == "Matched" and row["expired"] and row["last_fetch"] == frozen.isoformat()
 
     client.post("/ssm/renew", data={"username": "alice", "months": 1}, headers=JSON).raise_for_status()
-    client.get("/help", params=params).raise_for_status()
+    client.get("/help", params=ALICE_PROFILE).raise_for_status()
     assert activity_row(client)["last_fetch"] == frozen.isoformat()
-    profile = client.get("/c", params=params).raise_for_status()
+    profile = client.get("/c", params=ALICE_PROFILE).raise_for_status()
     assert "private-mesh" in profile.text and '"Full"' in profile.text
     assert activity_row(client)["last_fetch"] == expiry.isoformat()
 
@@ -1725,7 +1723,6 @@ def test_expiry_before_sweep_and_renewal_of_admin_profile(mesh_client, monkeypat
 def test_failed_ssm_removal_and_renewal_leave_disabled_profile_blocked(mesh_client, monkeypatch, frozen):
     client = mesh_client
     form = {"username": "alice"}
-    params = {"j": "alice", "k": "a" * 20 + "==", "dp": "/q"}
 
     async def fail_removal(username):
         raise ssm_api.SsmUnavailable("removal failed")
@@ -1733,17 +1730,17 @@ def test_failed_ssm_removal_and_renewal_leave_disabled_profile_blocked(mesh_clie
     with monkeypatch.context() as patch:
         patch.setattr(client.ssm, "remove_user", fail_removal)
         assert client.post("/ssm/disable", data=form, headers=JSON).status_code == 502
-        _assert_profile_denied(client, params)
+        _assert_profile_denied(client, ALICE_PROFILE)
         row = activity_row(client)
         assert row["identity"] == "Matched" and row["disabled"] and row["last_fetch"] is None
     client.post("/ssm/renew", data={**form, "months": 1}, headers=JSON).raise_for_status()
-    _assert_profile_denied(client, params)
+    _assert_profile_denied(client, ALICE_PROFILE)
     assert activity_row(client)["disabled"]
 
 
 def test_ssm_outage_denies_both_responses_without_stamping_fetch(mesh_client):
     mesh_client.ssm.down = True
-    _assert_profile_denied(mesh_client, {"j": "alice", "k": "a" * 20 + "==", "dp": "/q"})
+    _assert_profile_denied(mesh_client, ALICE_PROFILE)
     mesh_client.ssm.down = False
     assert activity_row(mesh_client)["last_fetch"] is None
 
@@ -1765,7 +1762,7 @@ def test_ssm_only_profile_uses_stored_settings_only_after_matching_import(mesh_c
 @pytest.mark.parametrize("options", [{}, {"ts.via": ALIASES[0]}], ids=["profile", "mesh-validation-error"])
 def test_profile_in_progress_cannot_outlive_same_key_reimport(mesh_client, monkeypatch, frozen, options):
     client = mesh_client
-    psk = "a" * 20 + "=="
+    psk = ALICE_PROFILE["k"]
     store.update("alice", ts_auth_key="old-mesh-key")
 
     def download_rules(url):
@@ -1774,14 +1771,25 @@ def test_profile_in_progress_cannot_outlive_same_key_reimport(mesh_client, monke
         return {"domain_suffix": ["example.org"]}
 
     monkeypatch.setattr(main, "build_profile", partial(main.build_profile, fetch_rules=download_rules))
-    params = {"j": "alice", "k": psk, "dp": "/q"}
-    response = client.get("/c", params={**params, **options, "r4": "https://raw.githubusercontent.com/rules.json"})
+    response = client.get("/c", params={**ALICE_PROFILE, **options, "r4": "https://raw.githubusercontent.com/rules.json"})
     assert response.status_code == 400
     assert response.json() == {"detail": "User verification failed or quota exceeded."}
     assert activity_row(client)["last_fetch"] is None
-    fresh = client.get("/c", params=params)
+    fresh = client.get("/c", params=ALICE_PROFILE)
     assert fresh.status_code == 200 and "old-mesh-key" not in fresh.text
     assert activity_row(client)["last_fetch"] == frozen.isoformat()
+
+
+def test_unrenderable_profile_does_not_advance_last_fetch(mesh_client, monkeypatch):
+    # A remote rule set can contain an escaped surrogate that JSON loads but UTF-8 cannot encode.
+    def download_rules(url):
+        return {"domain_suffix": ["\ud800"]}
+
+    monkeypatch.setattr(main, "build_profile", partial(main.build_profile, fetch_rules=download_rules))
+    params = {**ALICE_PROFILE, "r4": "https://raw.githubusercontent.com/rules.json"}
+    response = TestClient(app, raise_server_exceptions=False).get("/c", params=params)
+    assert response.status_code == 500
+    assert activity_row(mesh_client)["last_fetch"] is None
 
 
 def test_help_expires_while_rendering(client, monkeypatch, frozen):
@@ -1896,9 +1904,8 @@ def test_failed_ssm_check_does_not_lose_disable_policy(mesh_client):
     form = {"username": "alice"}
     assert mesh_client.post("/ssm/disable", headers=JSON, data=form).status_code == 502
     mesh_client.ssm.down = False
-    params = {"j": "alice", "k": "a" * 20 + "==", "dp": "/q"}
-    assert mesh_client.get("/c", params=params).status_code == 400
-    assert mesh_client.get("/help", params=params).status_code == 404
+    assert mesh_client.get("/c", params=ALICE_PROFILE).status_code == 400
+    assert mesh_client.get("/help", params=ALICE_PROFILE).status_code == 404
     assert mesh_client.get("/ssm/server/v1/users", headers=JSON).json()["users"][0]["disabled"]
 
 

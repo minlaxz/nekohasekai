@@ -11,6 +11,7 @@ import re
 import secrets
 import string
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -200,9 +201,13 @@ async def _checked_live(username: str, entry: dict | None, ref: str | None = Non
     return live
 
 
-async def profile_record(
-    username: str, psk: str, quota: int, prepared: dict | None = None, mark_fetch: bool = False,
-) -> dict:
+@dataclass(frozen=True)
+class ProfileDelivery:
+    identity_ref: str | None  # None for a profile prepared without a stored record.
+    mark_fetch: bool
+
+
+async def profile_record(username: str, psk: str, quota: int, delivery: ProfileDelivery | None = None) -> dict:
     """Return only the settings verified with the live credential. SSM-only users have none."""
     async with _target(username, None) as entry:
         live = await _checked_live(username, entry)
@@ -212,13 +217,13 @@ async def profile_record(
             raise UserNotFound(username)
         if usage.used_bytes(live) > quota:
             raise UserNotFound(username)
-        if prepared is not None:
+        if delivery is not None:
             # Rule downloads run outside the lock. Even a same-key reimport
             # must not receive a profile built for the previous User record.
-            if prepared.get("identity_ref") != (entry or {}).get("identity_ref"):
+            if delivery.identity_ref != (entry or {}).get("identity_ref"):
                 raise StaleIdentity()
-            if mark_fetch:
-                record_fetch(prepared)
+            if delivery.mark_fetch and entry:
+                record_fetch(entry)
         return entry or {}
 
 
