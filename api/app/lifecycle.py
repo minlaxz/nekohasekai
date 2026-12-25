@@ -154,7 +154,6 @@ async def _exists(username: str) -> bool:
         return True
     boot = usage.confirmed_boot()
     if username in await _ssm_usernames():
-        identity.cancel_deletion(username)
         return True
     if identity.observe(username, None, boot) or identity.uncertain_owner(boot):
         store.reconcile_ambiguity({username}, boot)
@@ -353,11 +352,18 @@ async def delete(username: str, ref: str | None = None) -> Deletion:
         assert original is not None
         # Check ownership before retiring the name. Its ambiguity marker protects
         # future owners, but does not by itself authorize any close.
-        trusted = bool(live and live.get("uPSK")) or bool(entry and is_out(entry, now()))
+        original_key = live.get("uPSK") if live else None
+        trusted = bool(original_key) or bool(entry and is_out(entry, now()))
         attributable = trusted and username not in store.reconcile_ambiguity(set(), boot)
         if live:
             await _remove_live(username)
-            if await ssm_api.client.get_user(username) is not None:
+            remaining = await ssm_api.client.get_user(username)
+            if remaining is not None:
+                if remaining.get("uPSK") != original_key:
+                    if not entry:
+                        identity.observe(username, remaining, boot)
+                    store.reconcile_ambiguity({username}, usage.confirmed_boot())
+                    raise IdentityMismatch()
                 raise RemovalPending()
         # A boot during removal can leave flows from the newer instance too.
         # Mark that boot ambiguous but keep the attempt pinned to the original.
@@ -741,7 +747,12 @@ def record_fetch(entry: dict) -> None:
 
 
 async def _ssm_usernames() -> set[str]:
-    return {u["username"] for u in await ssm_api.client.list_users()}
+    names = {u["username"] for u in await ssm_api.client.list_users()}
+    # Creation reads the whole directory without resolving it. Even a brief
+    # reappearance of another name invalidates its pending deletion.
+    for name in names:
+        identity.cancel_deletion(name)
+    return names
 
 
 async def reconcile(*, startup: bool = False) -> list[Revocation]:

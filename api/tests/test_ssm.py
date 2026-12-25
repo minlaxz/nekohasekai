@@ -150,6 +150,27 @@ def test_delete(client):
     assert "alice" not in client.ssm.users and _store_names(client) == []
 
 
+@pytest.mark.parametrize("stored", [True, False])
+def test_delete_marks_a_changed_credential_during_removal_as_disputed(client, monkeypatch, stored):
+    if not stored:
+        store.delete("alice")
+    original = activity_row(client)["identity_ref"]
+
+    async def replace(name):
+        client.ssm.users[name] = {"username": name, "uPSK": "x" * 24}
+
+    monkeypatch.setattr(client.ssm, "remove_user", replace)
+    form = {"username": "alice", "identity_ref": original}
+    reply = client.post("/ssm/delete", headers=JSON, data=form)
+    assert reply.status_code == 409 and reply.json()["authentication"] == "mismatch"
+    assert reply.json()["deleted"] is None and reply.json()["termination"]["result"] == "not_attempted"
+    assert client.ssm.users["alice"]["uPSK"] == "x" * 24
+    _live(client, "alice")
+    row = activity_row(client)
+    assert row["ambiguous"]
+    assert (row["identity_ref"] == original) is stored
+
+
 def test_delete_unknown_is_404(client):
     assert client.post("/ssm/delete", data={"username": "ghost"}, headers=JSON).status_code == 404
 

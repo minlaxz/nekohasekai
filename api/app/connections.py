@@ -50,6 +50,9 @@ class ConnectionWindow:
         self.previous_refs: set[str] = set()
         self.revoked_transfers: dict[str, datetime] = {}
 
+    def open_ids(self, name: str) -> frozenset[str]:
+        return frozenset(key for key, flow in self.flows.items() if flow.name == name)
+
     def apply(self, batch: pb.ConnectionEvents) -> None:
         try:
             self._apply(batch)

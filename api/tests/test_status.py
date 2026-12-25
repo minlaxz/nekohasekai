@@ -1468,7 +1468,7 @@ def test_delete_verifies_only_original_connections_without_a_viewer(
         assert value not in reply.text + caplog.text
 
 
-@pytest.mark.parametrize("reuse", ["create", "import", "ssm", "restart"])
+@pytest.mark.parametrize("reuse", ["create", "import", "ssm", "other_create", "restart"])
 def test_delete_retry_cannot_cross_name_reuse_or_restart(control, browser, fake_ssm, monkeypatch, reuse):
     monkeypatch.setattr("app.disconnect.RETRY_SECONDS", (0.5,))
     monkeypatch.setattr("app.native.CONNECTION_INTERVAL", 1)
@@ -1484,9 +1484,12 @@ def test_delete_retry_cannot_cross_name_reuse_or_restart(control, browser, fake_
     elif reuse == "import":
         csv = f"name,password,admin,expires_at,disabled,warp_key,warp_ipv6\nbob,{'b' * 20}==,true,,false,,\n"
         browser.post("/ssm/import", auth=ADMIN, files={"file": ("users.csv", csv)}).raise_for_status()
-    elif reuse == "ssm":
+    elif reuse in ("ssm", "other_create"):
         fake_ssm.users["bob"] = {"username": "bob", "uPSK": "x" * 24}
-        assert "bob" in directory(browser)
+        if reuse == "ssm":
+            assert "bob" in directory(browser)
+        else:
+            browser.post("/ssm/create", auth=ADMIN, data={"username": "carol"}).raise_for_status()
         del fake_ssm.users["bob"]
         assert "bob" not in directory(browser)
     else:
@@ -1565,3 +1568,23 @@ def test_delete_preserves_success_during_native_outage_and_never_recovers_by_nam
         assert "bob" not in directory(client)
         assert wait_for_users(client)["counts"] == {}
         assert control.closes.empty()
+
+
+def test_delete_retry_only_closes_original_ids_after_a_gap(control, browser, fake_ssm, monkeypatch):
+    monkeypatch.setattr("app.disconnect.RETRY_SECONDS", (0.4,))
+    monkeypatch.setattr("app.native.CONNECTION_INTERVAL", 1)
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("original", "bob")]))
+    reply = browser.post("/ssm/delete", auth=ADMIN, data={"username": "bob"}).raise_for_status()
+    assert reply.json()["termination"]["result"] == "failed"
+    assert control.closes.get(timeout=1) == "original"
+    assert control.connections_closed.wait(1)
+    control.connections_closed.clear()
+
+    # SSM can admit and remove another owner between observations. Its new flow
+    # can survive alongside the original even though the directory is empty.
+    assert "bob" not in fake_ssm.users
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[
+        opened("original", "bob"), opened("later", "bob"), opened("unrelated"),
+    ]))
+    assert control.connections_closed.wait(3)
+    assert control.closes.get(timeout=1) == "original" and control.closes.empty()

@@ -57,8 +57,13 @@ class Result:
 class AutomaticAttempt:
     decision: Decision
     started: int | None = None
+    original: Confirmation | None = None
 
     def retryable(self, boot: int) -> bool:
+        # A deleted identity has no record to revalidate. Without an initial
+        # snapshot a delayed lookup by name could pick up a replacement.
+        if isinstance(self.decision, lifecycle.Deletion) and self.original is None:
+            return False
         # Without a boot checkpoint or native start time we cannot pin a later attempt.
         return (not self.decision.cancelled.is_set() and self.decision.boot == boot
                 and (boot >= 0 or self.started is not None))
@@ -245,7 +250,9 @@ class ConnectionControl:
         work.started = stream.started
         ref = work.decision.ref
         if self._current(stream):
-            if offer := self._observation(ref, work.decision):
+            if offer := work.original or self._observation(ref, work.decision):
+                if isinstance(work.decision, lifecycle.Deletion):
+                    work.original = offer
                 return await self._attempt(offer, stream, work.decision)
             if self.feed.view(viewer=False).counts.get(ref) is None:
                 return Result("stale"), "ambiguous"
@@ -260,8 +267,7 @@ class ConnectionControl:
         # decision can attribute these flows, until the first reuse of the name.
         if self.window is None or decision.cancelled.is_set():
             return None
-        ids = frozenset(key for key, flow in self.window.flows.items() if flow.name == decision.name)
-        return Confirmation(decision.name, ref, ids, monotonic())
+        return Confirmation(decision.name, ref, self.window.open_ids(decision.name), monotonic())
 
     def _current(self, stream: native.ConnectionStream) -> bool:
         sample = self.feed.view(viewer=False)
@@ -293,10 +299,12 @@ class ConnectionControl:
                         await self._recheck(offer, stream, decision)
                         if self.window is None:
                             return Result("unavailable"), "unavailable"
-                        current = frozenset(k for k, flow in self.window.flows.items() if flow.name == offer.name)
+                        current = self.window.open_ids(offer.name)
                         if decision:
-                            # Revocation targets all current survivors, including changes during the probe.
-                            # Manual Disconnect must match exactly what the administrator confirmed.
+                            # A stored revocation can include new survivors. For a
+                            # deleted user, only the original IDs remain attributable.
+                            if isinstance(decision, lifecycle.Deletion):
+                                current &= offer.ids
                             offer = Confirmation(offer.name, offer.ref, current, monotonic())
                             count = len(current)
                         elif (monotonic() - offer.received >= STALE_SECONDS or current != offer.ids
