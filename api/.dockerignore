@@ -1,0 +1,12 @@
+# Only ship the service, its assets and database migrations.
+*
+!requirements.txt
+!alembic.ini
+!migrations/
+!app/
+!static/
+!templates/
+**/__pycache__/
+**/*.pyc
+**/*.pyi
+**/*.proto

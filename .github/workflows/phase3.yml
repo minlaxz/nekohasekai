@@ -1,12 +1,20 @@
 name: Qualify connection control
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [master]
+    paths:
+      - api/requirements.txt
+      - api/Dockerfile
+      - api/.dockerignore
+      - scaffolds/Dockerfile
 
 permissions:
   contents: read
 
 jobs:
   qualify:
+    if: github.event_name == 'workflow_dispatch' || (github.head_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository)
     strategy:
       fail-fast: false
       matrix:

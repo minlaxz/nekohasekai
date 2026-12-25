@@ -22,7 +22,6 @@ from phase1 import (
     profiles_for,
     proxy_client,
     sample,
-    seed,
     test_network,
 )
 from phase2 import (
@@ -33,6 +32,7 @@ from phase2 import (
     measure,
     restore_backup,
     save_backup,
+    seed_upgrade,
     status,
     verify_users,
     wait_until,
@@ -113,19 +113,19 @@ async def expire_without_viewer(root, server, admin):
             survivor.close()
 
 
-async def upgrade(root, gateway, order):
-    seed(root, 3, gateway, api_image=PHASE2[API])
-    db = root / "data/users.db"
-    with closing(sqlite3.connect(db)) as conn, conn:
-        conn.execute("UPDATE users SET last_fetch='2026-01-01T12:00:00+00:00' WHERE name='user0'")
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0008",)
-    # Back up a gracefully stopped, initialized deployment, including the native credential.
-    secret = root / "volume/sing-box-api.secret"
+async def verify_phase2(root, gateway, label):
     with (container(PHASE2[SERVER], root, gateway, True, check_runtime=True) as (server, _),
           container(PHASE2[API], root, gateway, False, activity=None) as (api, _)):
         async with httpx.AsyncClient(base_url=f"http://{api}:8000", auth=ADMIN, trust_env=False) as admin:
             await verify_users(admin, server)
-            await wait_until(lambda: status(admin), lambda s: counted(s, 0), "Phase 2 native observations")
+            await wait_until(lambda: status(admin), lambda s: counted(s, 0), label)
+
+
+async def upgrade(root, gateway, order):
+    db = seed_upgrade(root, gateway, PHASE2[API], "0008")
+    # Back up a gracefully stopped, initialized deployment, including the native credential.
+    secret = root / "volume/sing-box-api.secret"
+    await verify_phase2(root, gateway, "Phase 2 native observations")
     credential = secret.read_bytes()
     original = database_state(db)
     save_backup(root, db)
@@ -175,11 +175,7 @@ async def upgrade(root, gateway, order):
         assert database_state(db) == original
 
     restore_backup(root, db)
-    with (container(PHASE2[SERVER], root, gateway, True, check_runtime=True) as (server, _),
-          container(PHASE2[API], root, gateway, False, activity=None) as (api, _)):
-        async with httpx.AsyncClient(base_url=f"http://{api}:8000", auth=ADMIN, trust_env=False) as admin:
-            await verify_users(admin, server)
-            await wait_until(lambda: status(admin), lambda s: counted(s, 0), "restored Phase 2 native observations")
+    await verify_phase2(root, gateway, "restored Phase 2 native observations")
     assert database_state(db) == original and secret.read_bytes() == credential
     print("verified", "server-first" if order[0] == SERVER else "API-first", "upgrade, downgrade and backup restore")
 

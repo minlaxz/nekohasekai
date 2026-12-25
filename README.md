@@ -90,7 +90,7 @@ No Docker needed for the fast loop:
 ```sh
 # API
 cd api && APP_INTERNAL_DB_PATH=/tmp/users.db uv run --with-requirements requirements.txt \
-  sh -c 'alembic upgrade head && fastapi dev app/main.py'
+  sh -c 'alembic upgrade head && uvicorn app.main:app --reload'
 
 # Entrypoint, against a scratch dir with a stubbed sing-box
 SING_BOX_ROOT=/path/to/scratch SHADOWSOCKS_PORT=1 SHADOWSOCKS_PASSWORD=$(openssl rand -base64 16) SHADOWTLS_PORT=2 \
@@ -100,7 +100,7 @@ SING_BOX_ROOT=/path/to/scratch SHADOWSOCKS_PORT=1 SHADOWSOCKS_PASSWORD=$(openssl
 # Init tests. Omit SING_BOX to use a stub if sing-box is unavailable.
 SING_BOX=/path/to/sing-box sh scaffolds/entrypoint.test.sh
 # Native authentication, fallback, profile delivery, TCP and UDP (sing-box 1.14.2, uv, jq, curl, openssl)
-SING_BOX=/path/to/sing-box uv run scaffolds/isolation.test.py
+SING_BOX=/path/to/sing-box uv run --with-requirements api/requirements.txt scaffolds/isolation.test.py
 # Add --with playwright before pytest to include dashboard tests with chromium on PATH.
 cd api && uv run --with-requirements requirements.txt --with pytest pytest -q tests
 ```

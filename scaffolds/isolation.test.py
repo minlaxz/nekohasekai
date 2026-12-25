@@ -1,6 +1,3 @@
-# /// script
-# dependencies = ["grpcio==1.78.0", "protobuf==6.33.5", "fastapi[standard]", "httpx", "apscheduler", "sqlmodel", "alembic"]
-# ///
 """Offline ShadowTLS and native API smoke test. Requires sing-box, jq, curl and openssl."""
 
 import base64

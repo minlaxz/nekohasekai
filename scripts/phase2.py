@@ -124,12 +124,17 @@ def restore_backup(root, db):
     shutil.copy2(backup / "users.db", db)
 
 
-async def upgrade(root, gateway, order):
-    seed(root, 3, gateway, api_image=PHASE1[API])
+def seed_upgrade(root, gateway, api_image, revision):
+    seed(root, 3, gateway, api_image=api_image)
     db = root / "data/users.db"
     with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("UPDATE users SET last_fetch='2026-01-01T12:00:00+00:00' WHERE name='user0'")
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0006",)
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == (revision,)
+    return db
+
+
+async def upgrade(root, gateway, order):
+    db = seed_upgrade(root, gateway, PHASE1[API], "0006")
     original = database_state(db)
     save_backup(root, db)
 

@@ -37,7 +37,7 @@ Inspect the rotated FastAPI log for UTC time, username, reason, aggregate counts
 
 ## Reproduce the checks
 
-Run [Qualify connection control](../.github/workflows/phase3.yml) on a candidate commit. Each native Ubuntu 24.04 architecture runs two jobs on disposable hosts.
+Run [Qualify connection control](../.github/workflows/phase3.yml) on a candidate commit. Release PRs from this repository's `dev` to `master` also run the checks when either Dockerfile, the API requirements or the API build exclusions change. Each native Ubuntu 24.04 architecture runs two jobs on disposable hosts.
 
 - The upgrade job uses the extracted binary for [Init](../scaffolds/entrypoint.test.sh) and [transport](../scaffolds/isolation.test.py) checks. It exercises TCP and UDP-over-TCP in separate two-user trials, confirms an unchanged peer and authorized reconnect, tests smux before and after restriction, verifies Admin protection, disable, past Expiry, deletion, immediate reuse, SSM-only import and audit privacy, and exercises opt-out, fallback and credential rotation.
 - The [container drill](../scripts/phase3.py) starts with the retained Phase 2 pair from `5e5192d`. It verifies profiles, SSM-only access, credentials, Last fetch, Mesh, WARP, raw counters and Usage baselines in both upgrade orders. With no status reader, a future Expiry denies profile and help before the next sweep interrupts the transfer. The other socket must still exchange data.
