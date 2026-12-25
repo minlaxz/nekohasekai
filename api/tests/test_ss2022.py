@@ -155,15 +155,15 @@ def test_verify_compares_derived_key(fake_ssm, user_store):
 
 
 @pytest.mark.parametrize("held", [K, "nj75pm4nlaslo8xm8xtKnj76", ""])
-def test_verify_rejects_other_keys(fake_ssm, held):
+def test_verify_rejects_other_keys(fake_ssm, user_store, held):
     assert _help_status(fake_ssm, held) == 404
 
 
-def test_verify_rejects_a_user_ssm_api_does_not_hold(fake_ssm):
+def test_verify_rejects_a_user_ssm_api_does_not_hold(fake_ssm, user_store):
     assert _help_status(fake_ssm) == 404
 
 
-def test_verify_rejects_while_ssm_api_is_down(fake_ssm):
+def test_verify_rejects_while_ssm_api_is_down(fake_ssm, user_store):
     fake_ssm.down = True
     assert _help_status(fake_ssm, ssm_key(K)) == 404
 

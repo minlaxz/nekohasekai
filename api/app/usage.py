@@ -3,13 +3,15 @@
 import asyncio
 import hashlib
 import json
+import os
+import re
 from pathlib import Path
 
-from app import ssm_api, store
+from app import identity, ssm_api, store
 
 # Serialize live counter snapshots with resets and changes to sing-box membership.
 counter_lock = asyncio.Lock()
-SSM_CACHE = Path("/sing-box/cache/ssm-cache.json")
+SSM_CACHE = Path(os.getenv("APP_INTERNAL_SSM_CACHE_PATH", "/sing-box/cache/ssm-cache.json"))
 
 
 def boot_log_size() -> int:
@@ -17,6 +19,20 @@ def boot_log_size() -> int:
         return SSM_CACHE.with_name("ssm-boots").stat().st_size
     except FileNotFoundError:
         return 0
+
+
+def confirmed_boot() -> int:
+    """Init appends one SHA-256 checkpoint line per sing-box boot (ADR 0007).
+    Sample before a successful SSM read. Ignore absent or incomplete evidence."""
+    try:
+        with SSM_CACHE.with_name("ssm-boots").open("rb") as boots:
+            size = boots.seek(0, 2)
+            if not size or size % 65:
+                return -1
+            boots.seek(-65, 2)
+            return size if re.fullmatch(rb"[a-f0-9]{64}\n", boots.read(65)) else -1
+    except OSError:
+        return -1
 
 
 def _next_boot(offset: int) -> str:
@@ -71,23 +87,27 @@ def _adjust(row: dict, baseline: store.UsageBaseline | None) -> dict:
     return {**row, "uplinkBytes": up - baseline.uplink, "downlinkBytes": down - baseline.downlink}
 
 
-async def get_user(username: str) -> dict | None:
-    async with counter_lock:
-        row = await ssm_api.client.get_user(username)
-        if row is None:
-            return None
-        return _adjust(row, store.usage_baseline(username))
+def used_bytes(live: dict) -> int:
+    row = _adjust(live, store.usage_baseline(live["username"]))
+    return row.get("uplinkBytes", 0) + row.get("downlinkBytes", 0)
 
 
 async def stats() -> list[dict]:
     async with counter_lock:
+        boot = confirmed_boot()
         rows, users = await asyncio.gather(ssm_api.client.stats(), ssm_api.client.list_users())
         baselines = store.usage_baselines()
-        keys = {u["username"]: u.get("uPSK") for u in users}
+        live = {u["username"]: u for u in users}
+        records = {u["name"]: u for u in store.records()}
+        counters = {r["username"]: r for r in rows}
+        identities = identity.resolve(records, live, boot)
         result = []
-        for row in rows:
-            name = row["username"]
-            if name in keys:
-                row["uPSK"] = keys[name]
-            result.append(_adjust(row, baselines.get(name)))
+        for name in dict.fromkeys([*counters, *identities]):
+            if name not in identities:
+                continue
+            info = identities[name]
+            if identity.has_live_identity(info):
+                row = _adjust(counters[name], baselines.get(name)) if name in counters else {}
+                info = {**row, **info, "uPSK": live[name].get("uPSK"), "has_counters": name in counters}
+            result.append(info)
         return result

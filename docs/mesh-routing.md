@@ -283,11 +283,11 @@ For a single-host check, append
 `&ts.accept_routes=true&ts.via=2,192.168.0.101,10.254.2.101` on A.
 Try the service on both IPv4 addresses, then withdraw the downstairs
 route and check that only the alias fails. The [generated-profile smoke
-check](research/4via6-alias-lab/README.md#smoke-check-with-a-generated-profile)
-reproduces this sequence in a disposable Linux VM.
+check](https://github.com/minlaxz/nekohasekai/blob/19d951cb78263d6ae194f2ebabe59c671f49b112/docs/research/4via6-alias-lab/README.md#smoke-check-with-a-generated-profile)
+reproduced this sequence in a disposable Linux VM.
 
 For both sites, use the [two-site URL](#override-aliases-for-one-fetch).
-The [three-service check](research/4via6-alias-lab/README.md#three-services-in-one-generated-profile)
+The [three-service check](https://github.com/minlaxz/nekohasekai/blob/19d951cb78263d6ae194f2ebabe59c671f49b112/docs/research/4via6-alias-lab/README.md#three-services-in-one-generated-profile)
 verifies that the original address returns `upstairs`, `10.254.2.101` returns
 `site2` and `10.254.3.101` returns `site3`. It also checks that site 3 keeps
 answering while site 2's route is withdrawn.

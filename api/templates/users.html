@@ -10,10 +10,45 @@
   <div><div class="eyebrow">Workspace / Overview</div><h1>Network overview</h1><p>Usage and access across your managed users.</p></div>
   <a class="button primary" href="/ssm/form">+ Create user</a>
 </header>
+<section class="panel instance" aria-labelledby="instance-title">
+  <header>
+    <h2 id="instance-title">sing-box status</h2>
+    <div class="row">
+      <span class="pill disabled" role="status"><i class="dot"></i><span id="availability">Connecting</span></span>
+      <time id="observed-at" title="Last observation in local time"></time>
+    </div>
+    <noscript>Enable JavaScript for live status.</noscript>
+  </header>
+  <dl>
+    <div><dt>Open connections</dt><dd id="connections">—</dd><small>Inbound, including packet flows</small></div>
+    <div><dt>Process RSS</dt><dd id="memory">—</dd><small>Resident memory</small></div>
+    <div><dt>Service uptime</dt><dd id="uptime">—</dd><small>Since attachment</small></div>
+  </dl>
+  <div id="bandwidth" hidden>
+    <div class="toolbar">
+      <h3>Last 60 seconds</h3>
+      <button type="button" id="pause-status">Pause updates</button>
+    </div>
+    <div class="rates">
+      <span class="down">Download <b id="download-rate">—</b></span>
+      <span class="up">Upload <b id="upload-rate">—</b></span>
+    </div>
+    <div class="traffic-plot">
+      <div class="axis"><span id="rate-peak">—</span><span>0 B/s</span></div>
+      <svg viewBox="0 0 600 100" preserveAspectRatio="none" role="img"
+           aria-label="Client download (solid) and upload (dashed) per second. Gaps indicate missing observations.">
+        <path class="down" id="download-line"/>
+        <path class="up" id="upload-line"/>
+      </svg>
+      <div class="time-scale"><span>60s ago</span><span>Latest</span></div>
+    </div>
+  </div>
+</section>
+<script defer src="/ssm/assets/status.js"></script>
 <section class="metrics" aria-label="Network totals">
   <article class="panel metric contours"><h2>{{ metric_icon('m3 8 9-5 9 5-9 5-9-5zm0 5 9 5 9-5m-18 5 9 5 9-5') }} Total traffic</h2>{% set amount, unit = (overview.total|bytes).split() %}<strong>{{ amount }} <em>{{ unit }}</em></strong><small>Download + upload since reset</small></article>
   <article class="panel metric"><h2>{{ metric_icon('M15 21v-2a5 5 0 0 0-10 0v2m9-17a4 4 0 0 1 0 8m4 3a5 5 0 0 1 3 5 M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0') }} Managed users</h2><strong>{{ users|length }}</strong><small><i class="dot"></i> {{ overview.access.Active }} with active access</small></article>
-  <article class="panel metric"><h2>{{ metric_icon('M2 13h4l3-8 5 14 3-8 2 2h3') }} Sessions</h2><strong>{{ "{:,}".format(overview.tcp + overview.udp) }}</strong><small>{{ overview.tcp }} TCP &middot; {{ overview.udp }} UDP</small></article>
+  <article class="panel metric"><h2>{{ metric_icon('M2 13h4l3-8 5 14 3-8 2 2h3') }} Cumulative sessions</h2><strong>{{ "{:,}".format(overview.tcp + overview.udp) }}</strong><small>{{ overview.tcp }} TCP &middot; {{ overview.udp }} UDP</small></article>
 </section>
 <div class="charts">
   <section class="panel">
@@ -42,24 +77,56 @@
 </div>
 <section class="panel directory">
   <header class="directory-heading">
-    <div><div class="eyebrow">Directory</div><h2>Managed users</h2></div>
+    <div>
+      <div class="eyebrow">Directory</div><h2>Managed users</h2>
+      {% if show_connections %}
+        <div class="row user-observation">
+          User observations
+          <span class="pill disabled" role="status"><i class="dot"></i><span id="users-availability">Connecting</span></span>
+          <time id="users-observed-at" title="Last verified in local time"></time>
+        </div>
+        <small>Connections can be idle. A dash means the observation is unavailable or ownership is uncertain.</small>
+      {% endif %}
+      {% if show_activity %}<small class="activity-note">Current speed and Last activity are approximate. Automatic checks count. Short flows can be missed. Traffic that bypasses the VPS is invisible.</small>{% endif %}
+    </div>
     <div class="toolbar">
       <a class="button" href="/ssm/form#renew">Renew user</a>
       <form method="post" action="/ssm/reset-all-usage"
             onsubmit="return confirm('Reset upload and download usage for all live users, including admins? This cannot be undone.')">
+        <input type="hidden" name="directory_ref" value="{{ directory_ref }}">
         <button class="danger">Reset all usage</button>
       </form>
     </div>
   </header>
   <details class="transfer"><summary>Import or export CSV</summary>
-    <p>CSV files contain PSKs and WARP keys in plain text. Exports omit Mesh settings and Last fetch.
+    <p>CSV files contain PSKs and WARP keys in plain text. Exports omit Mesh settings, Last fetch and Last activity.
       Remove all Mesh columns from older files before importing. Then expand each user to set their Mesh key and routing.</p>
     <div class="toolbar"><form method="post" action="/ssm/import" enctype="multipart/form-data" class="toolbar">
       <label>Import users (add-only)<input type="file" name="file" accept=".csv,text/csv" required></label><button>Import CSV</button>
     </form><a href="/ssm/export" class="button">Export users (CSV)</a></div>
   </details>
   {% if users %}
-    <div class="user-grid col-labels" aria-hidden="true"><span>User</span><span>Access</span><span>Download</span><span>Upload</span><span>Last fetch</span></div>
+    {% if show_connections or show_activity %}
+    <div class="directory-view" id="directory-view" hidden>
+      <label>Filter users <select id="user-filter">
+        <option value="all">All users</option>
+        {% if show_connections %}<option value="open">Open connections</option><option value="transferring">Currently transferring</option><option value="revoked">Traffic after revocation</option>{% endif %}
+      </select></label>
+      <label>Sort users <select id="user-sort">
+        <option value="default">Default order</option>
+        {% if show_connections %}<option value="upload">Current upload</option><option value="download">Current download</option>{% endif %}
+        {% if show_activity %}<option value="activity">Last activity</option>{% endif %}
+      </select></label>
+      <button type="button" id="apply-directory">Apply directory view</button>
+      <small>Apply again to use the latest observations. Unknown or disputed observations are excluded from activity filters.</small>
+    </div>
+    {% endif %}
+    <div class="user-grid col-labels" aria-hidden="true"><span>User</span><span>Access</span>
+      {% if show_connections %}<span>Open connections</span><span>Current speed</span>{% endif %}
+      <span>Download</span><span>Upload</span><span>Last fetch</span>
+      {% if show_activity %}<span>Last activity</span>{% endif %}</div>
+    <p class="directory-empty" id="directory-empty" role="status" hidden></p>
+    <div id="directory-users">
     {% for user in users %}
       {% set entry = entries.get(user.username) %}
       {% set routes = entry.ts_advertise_routes.split(',') if entry and entry.ts_advertise_routes else [] %}
@@ -69,15 +136,36 @@
             <i class="avatar tone-{{ loop.index0 % 4 }}">{{ user.username[:2]|upper }}</i><b>{{ user.username }}</b>
           </span>
           <span class="statuses">
+            {% if user.identity not in ("Matched", "Inactive") %}<span class="pill disabled">{{ user.identity }}</span>{% endif %}
+            {% if user.ambiguous and user.identity != "Identity mismatch" %}<span class="pill disabled">Username reused</span>{% endif %}
             {% if entry and entry.admin %}<span class="pill admin">Admin</span>{% endif %}
             {% for state, enabled in [('Active', not user.disabled and not user.expired), ('Expired', user.expired), ('Disabled', user.disabled)] if enabled %}
               <span class="pill {{ state|lower }}"><i class="dot"></i>{{ state }}</span>
             {% endfor %}
+            {% if show_connections and not user.ambiguous %}
+              <span class="pill disabled" data-revocation-for="{{ user.identity_ref }}" hidden>Traffic after revocation</span>
+            {% endif %}
           </span>
           <span class="user-stats">
-            <span class="cell"><small>Download</small>{{ user.downlinkBytesHuman or "0 B" }}</span>
-            <span class="cell"><small>Upload</small>{{ user.uplinkBytesHuman or "0 B" }}</span>
+            {% if show_connections %}
+              <span class="cell"><small>Open connections</small><span{% if not user.ambiguous %} data-connections-for="{{ user.identity_ref }}"{% endif %}>—</span></span>
+              <span class="cell"><small>Current speed</small>
+                <span class="user-speed"{% if not user.ambiguous %} data-speed-for="{{ user.identity_ref }}"{% endif %}>
+                  <span><span role="img" aria-label="Upload" title="Upload">↑</span> <span data-upload-rate>—</span></span>
+                  <span><span role="img" aria-label="Download" title="Download">↓</span> <span data-download-rate>—</span></span>
+                </span>
+              </span>
+            {% endif %}
+            <span class="cell"><small>Download</small>{{ user.downlinkBytesHuman or ("—" if user.identity == "Identity mismatch" else "0 B") }}</span>
+            <span class="cell"><small>Upload</small>{{ user.uplinkBytesHuman or ("—" if user.identity == "Identity mismatch" else "0 B") }}</span>
             <span class="cell" title="{{ user.last_fetch or '' }}"><small>Last fetch</small>{{ user.last_fetch|ago }}</span>
+            {% if show_activity %}
+              <span class="cell" title="{{ user.last_activity or 'No observed traffic' }}"><small>Last activity</small>
+                <span{% if user.identity != "Identity mismatch" and not (user.ambiguous and user.identity == "SSM-only") %} data-activity-for="{{ user.identity_ref }}"{% endif %}>
+                  {% if user.last_activity %}<time datetime="{{ user.last_activity }}">{{ user.last_activity|ago }}</time>{% else %}<time>—</time>{% endif %}
+                </span>
+              </span>
+            {% endif %}
           </span>
           <button type="button" class="copy-link" aria-label="Copy import link for {{ user.username }}"
             {% if entry and entry.import_url %}title="Copy import link" data-import-url="{{ entry.import_url }}"
@@ -88,22 +176,33 @@
             </svg>
           </button>
           <span class="chevron" aria-hidden="true">&#x203a;</span>
-          {{ mesh.summary(entry, routes) }}
+          {% if user.identity != "Identity mismatch" %}{{ mesh.summary(entry, routes) }}{% endif %}
         </summary>
-        <div class="user-detail">{% include "admin/user-detail.html" %}</div>
+        <div class="user-detail">
+          {% if user.identity == "Identity mismatch" %}
+            <p>The stored and live credentials disagree. Verify the account before changing access.</p>
+          {% else %}
+            {% include "admin/user-detail.html" %}
+          {% endif %}
+        </div>
       </details>
     {% endfor %}
+    </div>
   {% else %}<p class="empty">No managed users yet. Create a user or import a CSV to get started.</p>{% endif %}
 </section>
 <span class="copy-status" role="status"></span>
 <script>
+  function revealLinkedUser(record) {
+    if (record.hidden) { document.getElementById("user-filter").value = "all"; document.getElementById("apply-directory").click(); }
+    record.open = true;
+  }
   function openLinkedUser() {
     const record = document.getElementById(location.hash.slice(1));
-    if (record?.matches("details.user")) record.open = true;
+    if (record?.matches("details.user")) revealLinkedUser(record);
   }
   window.addEventListener("hashchange", openLinkedUser);
   document.querySelectorAll(".bar").forEach(link => link.addEventListener("click", () => {
-    document.getElementById(link.hash.slice(1)).open = true;
+    revealLinkedUser(document.getElementById(link.hash.slice(1)));
   }));
   const copyStatus = document.querySelector(".copy-status");
   document.querySelectorAll("[data-import-url]").forEach(button => {

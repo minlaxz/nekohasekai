@@ -2,7 +2,7 @@
 
 Each User record holds `name`, `password` (the PSK), `admin`, and optional Expiry, Disabled flag, Mesh key, Mesh routing defaults and WARP key. [Back up the SQLite store](upgrade.md#csv-compatibility-and-backups) at `./data/users.db` to preserve all settings.
 
-**Import or export CSV** transfers [seven fields](api.md#user-export), including PSKs and WARP keys in plain text. It excludes Mesh settings and Last fetch. Remove Mesh columns from older files before import. After import, expand each user and use **Set Mesh key** and **Save Mesh routing** to restore their Mesh settings.
+**Import or export CSV** transfers [seven fields](api.md#user-export), including PSKs and WARP keys in plain text. It excludes Mesh settings, Last fetch and Last activity. Remove Mesh columns from older files before import. After import, expand each user and use **Set Mesh key** and **Save Mesh routing** to restore their Mesh settings.
 
 Every admin route (create, renew, Expiry, Mesh key, Mesh routing, WARP key, Admin flag, disable, enable, delete, User export, User import, Reset usage, Reset all usage, stats) is in [api.md](api.md). Sign in at `/ssm/server/v1/users` with `APP_ADMIN_USER` and `APP_ADMIN_PASSWORD`. API clients use those same credentials with HTTP Basic. Every change made through the dashboard or `/ssm/*` takes effect immediately. No restart needed.
 
@@ -18,6 +18,16 @@ The button works for expired and disabled users, who can fetch their profile onc
 
 Expand a user and choose **Make admin** or **Remove admin**. The **Admin** badge marks users who receive Full mode on their next profile fetch. They cannot be disabled or deleted while the flag is set. Enable a disabled user before making them an admin. Dashboard sign-in always uses the separate Admin credential, even if no user has the Admin flag.
 
+## Last activity
+
+Last activity defaults to on. The directory shows the approximate time FastAPI last observed an increase in a user's proxy upload or download bytes. It uses live observations while the dashboard is open and compares raw SSM counters every minute even when the dashboard is closed. Background connectivity checks count. Last fetch records profile delivery separately. An idle connection or a Usage reset alone leaves Last activity unchanged. Traffic that bypasses the VPS is invisible. [Phase 2 configuration](phase2.md#activate-and-verify)
+
+**Current speed** shows estimated upload and download per second in the same row. A dash means a trustworthy speed is unavailable. The stream can miss short flows. **Traffic after revocation** appears when the current subscription has observed new bytes from a reliably attributed disabled or expired user. The observation window must start after revocation, so the warning can lag a transfer.
+
+A missed observation, counter decrease, sing-box restart or account change starts a fresh comparison. FastAPI uses the Init boot log to confirm that counters belong to the same sing-box instance. One UTC timestamp per User record is saved in SQLite in a batch roughly once a minute. A crash can lose the latest unflushed minute. Renewal, disable, enable and Usage resets preserve the timestamp. Deletion removes it. SSM-only activity lasts in memory until the identity disappears or FastAPI restarts.
+
+Use the updated proxy image to track `SIGHUP` reloads in the boot log. On an older proxy image, restart the container to reload sing-box and establish a new baseline.
+
 ## Reset usage
 
 Choose **Reset usage** in one user’s row or **Reset all usage** beside **Renew user**. Confirm to start a fresh upload and download count for the dashboard and quota. The bulk action includes all live users with counters, including admins and users awaiting import. It skips disabled and expired users. Connections stay open, and the next bytes transferred count toward the new allowance. Expiry stays the same.
@@ -26,9 +36,13 @@ Choose **Reset usage** in one user’s row or **Reset all usage** beside **Renew
 
 Passwords must be unique per user; a shared one makes sing-box treat the entries as one user.
 
-Expiry (`expires_at`, ISO 8601, no zone = UTC): past it the user is removed from ssm-api within a minute and can no longer connect or fetch a profile; the record, name and password stay. No Expiry means never. Created users get the months chosen at create plus a 3-day Trial period; `/ssm/renew` pushes it forward.
+At Expiry (`expires_at`, ISO 8601, no zone = UTC), the API immediately refuses profile and help requests. It keeps the record, name and password. No Expiry means never. Created users get the months chosen at create plus a 3-day Trial period. Renewal extends Expiry and keeps the same link.
 
-Disabled: the user is kept out of ssm-api like an expired one, whatever the Expiry; `/ssm/enable` clears it.
+Disabling a user blocks both requests regardless of Expiry. Renewal leaves a disabled user disabled. Use `/ssm/enable` to restore access once the user has a valid Expiry or no Expiry.
+
+Expiry applies at the saved instant, including for users with the Admin flag. A cached profile can still authenticate until ssm-api removes the user. FastAPI reconciles access at startup and every 60 seconds. Disabling a user or setting Expiry to the present or past triggers an immediate check. FastAPI or SSM outages can delay removal beyond the next sweep. Existing transfers can survive removal, especially when native control is unavailable. Revoking Shadowsocks access leaves Mesh enrollment intact. Revoke enrolled devices separately in Headscale.
+
+After **Disable user** or setting an Expiry that has already arrived, check stored access, Shadowsocks authentication and connection termination separately. **Retry enforcement** checks that the decision still applies to the original account. With [Phase 3 control enabled](upgrade.md#test-manual-disconnect), FastAPI attempts to close attributable connections after verifying SSM removal. It can retry after about 5, 15 and 60 seconds while the same decision, user and sing-box instance still apply. After a FastAPI restart, it checks stored Disabled and Expired users again, including those already absent from SSM. These checks share an observation even with the dashboard closed. Ordinary sweeps do not restart exhausted retries. Manual Disconnect remains a single attempt. Even a verified result describes only the connections observed at that time.
 
 Use the eye icon inside a Mesh or WARP key field to reveal or hide just that key.
 

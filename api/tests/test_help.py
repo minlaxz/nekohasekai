@@ -32,7 +32,7 @@ def test_help_is_404_without_valid_user(monkeypatch):
 
 
 def test_help_renders_for_valid_user(monkeypatch, user_store):
-    monkeypatch.setattr(main, "verify_user", lambda j, k: None)
+    monkeypatch.setattr(main, "verify_user", lambda j, k, **_: {})
     r = TestClient(main.app).get("/help?j=alice&k=a%2Bb==")
     assert r.status_code == 200
     assert "j=alice&amp;k=a%2Bb%3D%3D" in r.text
@@ -47,7 +47,7 @@ def test_schema_is_off():
 
 
 def test_help_shows_two_site_replacement_and_clearing_urls(monkeypatch, user_store):
-    monkeypatch.setattr(main, "verify_user", lambda j, k: None)
+    monkeypatch.setattr(main, "verify_user", lambda j, k, **_: {})
     response = TestClient(main.app).get("/help?j=alice&k=a%2Bb==")
     assert response.status_code == 200
     url = "/c?j=alice&amp;k=a%2Bb%3D%3D"

@@ -27,7 +27,7 @@ Client profiles keep the `shadowsocks-uot` outbound for Shadowsocks over ShadowT
 
 ## Deploy
 
-Prerequisites: Docker with the Compose plugin. Swap is strongly recommended on a 512 MB VPS (see below).
+Install Docker with the Compose plugin. The default limits target a VPS with 2 GB of RAM and 2 GB of host swap. FastAPI can use up to 256 MiB of RAM and sing-box up to 512 MiB, leaving room for the OS, Docker and Caddy. Each container can also use up to its RAM limit in swap when the host supports swap accounting. Compose does not create host swap.
 
 ```sh
 git clone https://github.com/minlaxz/nekohasekai.git && cd nekohasekai
@@ -45,6 +45,12 @@ Edit `.env`:
 | `SHADOWTLS_SNI` | yes | Domain the handshake imitates, e.g. `mozilla.org` |
 | `SHADOWTLS_PASSWORD` | yes | Shared handshake password |
 | `PUBLIC_IP` | no | Skips auto-detection |
+| `SING_BOX_LOG_LEVEL` | no | Server logging defaults to `warn`. See [troubleshooting](docs/upgrade.md#server-configuration-and-logging) |
+| `SING_BOX_API_ENABLED` | no | [Live status](docs/upgrade.md#private-native-api) defaults to on. Set `false` to opt out. See [measurements](docs/phase1.md) |
+| `SING_BOX_API_PORT` | no | Private gRPC port, default `9091`. Leave it unpublished |
+| `SING_BOX_USER_ACTIVITY_ENABLED` | no | Per-user activity defaults to on. Set `false` to opt out. [Phase 2 guide](docs/phase2.md) |
+| `SING_BOX_CONTROL_ENABLED` | no | [Disconnect and automatic termination](docs/phase3.md) default to on with both monitoring features and the restricted proxy. Set `false` to opt out |
+| `SING_BOX_DISABLE_MULTIPLEX` | no | Defaults to `true`. [Check custom clients before upgrading](docs/phase3.md#before-upgrading). Setting `false` restores the saved setting and prevents control |
 | `APP_HOST` | yes | Public hostname of the API, used in import links and Caddy |
 | `APP_ADMIN_PASSWORD` | yes | Admin password for dashboard sign-in and HTTP Basic. Unset disables admin access |
 | `APP_ADMIN_USER` | no | Admin username, default `admin` |
@@ -71,7 +77,7 @@ Expect `configured ports ...` on first start and `public ip x.x.x.x` on every st
 
 The user store starts empty. Add users with the create form at `/ssm/form`, or import a CSV on the stats page (see [User import](docs/api.md#user-import)). `example-users.csv` shows the format.
 
-To upgrade, run `docker compose pull && docker compose up -d`. One-time migrations and config volume rebuilds: [docs/upgrade.md](docs/upgrade.md).
+Before upgrading, [save the exact image pair and a consistent backup](docs/rollback.md). See the [upgrade guide](docs/upgrade.md) for image updates and one-time migrations.
 
 ## Users
 
@@ -83,20 +89,23 @@ No Docker needed for the fast loop:
 
 ```sh
 # API
-cd api && APP_INTERNAL_DB_PATH=/tmp/users.db uv run --with 'fastapi[standard]' --with httpx --with apscheduler --with sqlmodel --with alembic \
-  sh -c 'alembic upgrade head && fastapi dev app/main.py'
+cd api && APP_INTERNAL_DB_PATH=/tmp/users.db uv run --with-requirements requirements.txt \
+  sh -c 'alembic upgrade head && uvicorn app.main:app --reload'
 
 # Entrypoint, against a scratch dir with a stubbed sing-box
 SING_BOX_ROOT=/path/to/scratch SHADOWSOCKS_PORT=1 SHADOWSOCKS_PASSWORD=$(openssl rand -base64 16) SHADOWTLS_PORT=2 \
   SHADOWTLS_SNI=x SHADOWTLS_PASSWORD=y \
   PUBLIC_IP=1.2.3.4 sh scaffolds/entrypoint.sh
 
-# Tests. SING_BOX is optional; it adds `sing-box check` on the generated Server config.
+# Init tests. Omit SING_BOX to use a stub if sing-box is unavailable.
 SING_BOX=/path/to/sing-box sh scaffolds/entrypoint.test.sh
-cd api && uv run --with 'fastapi[standard]' --with httpx --with apscheduler --with sqlmodel --with alembic --with pytest pytest -q tests
+# Native authentication, fallback, profile delivery, TCP and UDP (sing-box 1.14.2, uv, jq, curl, openssl)
+SING_BOX=/path/to/sing-box uv run --with-requirements api/requirements.txt scaffolds/isolation.test.py
+# Add --with playwright before pytest to include dashboard tests with chromium on PATH.
+cd api && uv run --with-requirements requirements.txt --with pytest pytest -q tests
 ```
 
-Validate a config inside the image: `sing-box check -C /sing-box/server`.
+Validate the persistent Server config inside the image with `sing-box check -C /sing-box/server`. Init also checks the [temporary configuration](docs/upgrade.md#server-configuration-and-logging) used by the running proxy.
 
 ### Pull request flows
 

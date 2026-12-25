@@ -41,11 +41,11 @@ def same_origin(request: Request, public_host: str) -> bool:
     ) not in {"cross-site", "same-site"}
 
 
-def check_browser_post(request: Request) -> None:
+def check_browser_request(request: Request) -> None:
     if not same_origin(request, os.getenv("APP_HOST", "")) or (
         not request.headers.get("origin") and request.headers.get("sec-fetch-site") != "same-origin"
     ):
-        raise HTTPException(403, "Admin forms require a same-origin request")
+        raise HTTPException(403, "Admin sessions require a same-origin request")
 
 
 def destination_for(path: str) -> str:
@@ -66,7 +66,7 @@ def require_admin(request: Request, creds: HTTPBasicCredentials | None = Depends
     token = request.cookies.get(COOKIE)
     if not creds and token and os.getenv("APP_ADMIN_PASSWORD") and store.session_valid(session_id(token), int(time.time())):
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
-            check_browser_post(request)
+            check_browser_request(request)
         request.state.browser_session = True
         return
     if "text/html" in request.headers.get("accept", ""):
@@ -90,7 +90,7 @@ def login(request: Request):
 @router.post("/login", include_in_schema=False)
 def sign_in(request: Request, username: Annotated[str, Form()], password: Annotated[str, Form()],
             destination: Annotated[str, Form()] = OVERVIEW):
-    check_browser_post(request)
+    check_browser_request(request)
     target = destination_for(destination)
     if not valid_credentials(username, password):
         return login_page(request, target, 401, "Username or password is incorrect.", username)
@@ -105,7 +105,7 @@ def sign_in(request: Request, username: Annotated[str, Form()], password: Annota
 
 @router.post("/logout", include_in_schema=False)
 def sign_out(request: Request):
-    check_browser_post(request)
+    check_browser_request(request)
     token = request.cookies.get(COOKIE)
     if token:
         store.end_session(session_id(token))

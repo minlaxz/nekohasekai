@@ -31,12 +31,27 @@ class HttpSsm:
         return r
 
     async def list_users(self) -> List[Dict[str, Any]]:
-        return (await self._request("GET", "users")).json().get("users", [])
+        try:
+            users = (await self._request("GET", "users")).json()["users"]
+        except (ValueError, KeyError, TypeError):
+            raise SsmUnavailable("Invalid SSM directory") from None
+        if not isinstance(users, list) or any(not isinstance(u, dict) or not isinstance(u.get("username"), str)
+                                              for u in users):
+            raise SsmUnavailable("Invalid SSM directory")
+        return users
 
     async def get_user(self, username: str) -> Optional[Dict[str, Any]]:
         """The user, or None if ssm-api does not hold them."""
         r = await self._request("GET", f"users/{username}", ok_404=True)
-        return None if r.status_code == 404 else r.json()
+        if r.status_code == 404:
+            return None
+        try:
+            user = r.json()
+        except ValueError:
+            raise SsmUnavailable("Invalid SSM user") from None
+        if not isinstance(user, dict) or user.get("username") != username:
+            raise SsmUnavailable("Invalid SSM user")
+        return user
 
     async def add_user(self, username: str, upsk: str) -> None:
         await self._request("POST", "users", json={"username": username, "uPSK": upsk})

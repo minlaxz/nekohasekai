@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import lifecycle, ssm_api, store  # noqa: E402
+from app import identity, lifecycle, ssm_api, store  # noqa: E402
 
 NOW = datetime(2026, 10, 5, 12, 0, tzinfo=timezone.utc)
 
@@ -53,6 +53,11 @@ class InMemorySsm:
 @pytest.fixture(autouse=True)
 def fake_ssm(monkeypatch):
     """Every test talks to an in-memory ssm-api, never the network."""
+    monkeypatch.setattr(identity, "_transient", {})
+    monkeypatch.setattr(identity, "_pending", {})
+    monkeypatch.setattr(identity, "_gap_boot", None)
+    monkeypatch.setattr(identity, "_counter_generations", {})
+    monkeypatch.setattr(identity, "counter_revision", 0)
     fake = InMemorySsm()
     monkeypatch.setattr(ssm_api, "client", fake)
     return fake
@@ -71,3 +76,12 @@ def user_store(monkeypatch, tmp_path):
     command.upgrade(cfg, "head")
     monkeypatch.setattr(store, "engine", create_engine(url))
     return store
+
+
+@pytest.fixture
+def restricted_proxy(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    monkeypatch.setattr("app.usage.SSM_CACHE", cache / "ssm-cache.json")
+    cache.mkdir()
+    (cache / "ssm-boots").write_text("a" * 64 + "\n")
+    (cache / "ssm-control-boot").write_text("65\n")

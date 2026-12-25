@@ -2,41 +2,49 @@ import inspect
 import logging
 import os
 import urllib.parse
-from contextlib import asynccontextmanager
+from collections.abc import Iterator
+from contextlib import asynccontextmanager, contextmanager
+from datetime import UTC, datetime
 from typing import Any, Callable, Dict, Type, Union
 
+import anyio
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.requests import Request
 from fastapi.responses import JSONResponse, Response, HTMLResponse
-
-# from pydantic import BaseModel
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import auth, lifecycle
+from . import activity, auth, disconnect, lifecycle, utils
+from .connections import LiveConnections
 from .routes.ssm import router as ssm_router
 from .ssm_api import SsmUnavailable
+from .status import LiveStatus
 from .utils import (
     MeshOptions, MeshValidationError, build_profile, load_template, mesh_defaults, parse_host_aliases,
-    parse_mesh_exit_node, parse_mesh_routes, profile_url, user_entry, verify_user,
+    parse_mesh_exit_node, parse_mesh_routes, profile_url,
 )
-
-scheduler: AsyncIOScheduler = AsyncIOScheduler()
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(levelname)s - %(message)s",
     handlers=[logging.StreamHandler()],
 )
+# Use only aggregate audit logs for connection control. Uvicorn includes
+# the client address and query string, and HTTPX logs upstream SSM URLs.
+CONTROL_PATHS = ("/ssm/disconnect", "/ssm/disable", "/ssm/expiry", "/ssm/delete")
+logging.getLogger("uvicorn.access").addFilter(lambda record: not any(p in record.getMessage() for p in CONTROL_PATHS))
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 async def not_found(request: Request, exc: Any) -> Response:
     logging.info(f"404 Error: {exc}")
     return JSONResponse(
         status_code=404,
+        headers={"Cache-Control": "no-store"},
         content={"message": "The resource you are looking for is not found."},
     )
 
@@ -47,6 +55,18 @@ async def internal_error(request: Request, exc: Exception) -> Response:
         status_code=500,
         content={"message": "Nice! server error occurred."},
     )
+
+
+async def request_error(request: Request, exc: RequestValidationError | HTTPException) -> Response:
+    if request.url.path in CONTROL_PATHS:
+        # Never echo or log submitted tokens or rejected connection details.
+        if isinstance(exc, RequestValidationError):
+            action = request.url.path.rsplit("/", 1)[-1]
+            exc = HTTPException(400, f"Invalid {action} request")
+        exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
+    if isinstance(exc, HTTPException):
+        return await http_exception_handler(request, exc)
+    return await validation_error(request, exc)
 
 
 async def validation_error(request: Request, exc: RequestValidationError) -> Response:
@@ -77,7 +97,7 @@ def _detail_handler(status: int, detail: Callable[[Any], Any]) -> Callable[[Requ
     """A handler answering `{"detail": detail(exc)}` with `status`."""
 
     async def handler(request: Request, exc: Exception) -> Response:
-        return JSONResponse(status_code=status, content={"detail": detail(exc)})
+        return JSONResponse(status_code=status, content={"detail": detail(exc)}, headers={"Cache-Control": "no-store"})
 
     return handler
 
@@ -86,10 +106,13 @@ exceptions: Dict[Union[int, Type[Exception]], Callable[[Request, Any], Any]] = {
     auth.BrowserSignInRequired: auth.sign_in_required,
     404: not_found,
     Exception: internal_error,
-    RequestValidationError: validation_error,
+    RequestValidationError: request_error,
+    HTTPException: request_error,
     SsmUnavailable: ssm_unavailable,
     # Lifecycle domain errors (app/lifecycle.py), with the bodies HTTPException gave before.
     lifecycle.UserNotFound: not_found,
+    lifecycle.StaleIdentity: _detail_handler(409, str),
+    lifecycle.IdentityMismatch: _detail_handler(409, str),
     lifecycle.UserExists: _detail_handler(409, str),
     lifecycle.AdminEntry: _detail_handler(403, str),
     lifecycle.InvalidField: invalid_field,
@@ -97,23 +120,43 @@ exceptions: Dict[Union[int, Type[Exception]], Callable[[Request, Any], Any]] = {
 }
 
 
+SWEEP_SECONDS = 60
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Run once at startup
     if not os.getenv("APP_ADMIN_PASSWORD"):
         logging.critical("APP_ADMIN_PASSWORD is not set: every /ssm request will be refused")
-    try:
-        await lifecycle.reconcile()
-    except Exception as exc:  # ssm-api not up yet
-        logging.warning(f"reconcile skipped: {exc}")
+    observer = activity.LastActivity(lifecycle.now) if activity.enabled() else None
+    app.state.activity = observer
+    app.state.status = LiveStatus()
+    live = app.state.connections = LiveConnections(observer)
+
+    async def sweep(*, startup: bool = False) -> None:
+        try:
+            decisions = await lifecycle.reconcile(startup=startup)
+            live.control.recover(decisions, control_enabled=disconnect.enabled())
+        except Exception:
+            logging.getLogger(__name__).warning("Reconciliation incomplete: could not check stored access")
+
+    await sweep(startup=True)
     # Expiry enforcement (ADR 0003): ssm-api mirrors the User records every minute.
-    scheduler.add_job(lifecycle.reconcile, "interval", seconds=60)  # type: ignore
+    scheduler = AsyncIOScheduler()
+    if observer:
+        scheduler.add_job(observer.observe, "interval", seconds=activity.INTERVAL, next_run_time=datetime.now(UTC))  # type: ignore
+    scheduler.add_job(sweep, "interval", seconds=SWEEP_SECONDS)  # type: ignore
     scheduler.start()  # type: ignore
 
-    yield  # App runs here
-
-    # App tearsdown: cleanup logic on shutdown and so on
-    scheduler.shutdown()  # type: ignore
+    try:
+        yield
+    finally:
+        scheduler.shutdown()  # type: ignore
+        await app.state.connections.close()
+        await app.state.status.close()
+        if observer:
+            observer.flush()
+        del app.state.activity
 
 
 app = FastAPI(
@@ -174,6 +217,30 @@ def read_root(request: Request):
     return templates.TemplateResponse(request, "index.html")
 
 
+def verify_user(username: str, psk: str, *, delivery: lifecycle.ProfileDelivery | None = None) -> dict:
+    try:
+        return anyio.from_thread.run(
+            lifecycle.profile_record, username, psk, utils.APP_DEFAULT_QUOTA_IN_BYTES, delivery,
+        )
+    except (lifecycle.UserNotFound, lifecycle.IdentityMismatch, lifecycle.StaleIdentity, ValueError, SsmUnavailable):
+        raise HTTPException(status_code=400, detail="User verification failed or quota exceeded.") from None
+
+
+@contextmanager
+def authorized_profile(username: str, psk: str, *, mark_fetch: bool = False) -> Iterator[dict]:
+    """Recheck after rendering without holding the membership lock across rule downloads."""
+    user = verify_user(username, psk)
+    ref = user.get("identity_ref")
+    try:
+        yield user
+    except HTTPException:
+        # A validation error can disclose saved Mesh settings too.
+        verify_user(username, psk, delivery=lifecycle.ProfileDelivery(ref, mark_fetch=False))
+        raise
+    else:
+        verify_user(username, psk, delivery=lifecycle.ProfileDelivery(ref, mark_fetch=mark_fetch))
+
+
 @app.get(
     "/c",
     response_class=JSONResponse,
@@ -219,7 +286,7 @@ def read_config(
     ts_exit_node_allow_lan_access: bool = Query(False, alias="ts.exit_node_allow_lan_access"),
     ts_advertise_routes: list[str] = Query(default=[], alias="ts.advertise_routes"),
     ts_advertise_exit_node: bool = Query(False, alias="ts.advertise_exit_node"),
-) -> dict[str, Any]:
+) -> JSONResponse:
 
     # Nothing to check if `j` and `k` aren't provided.
     if not j or not k:
@@ -289,28 +356,27 @@ def read_config(
     )
     logging.info(f"Received request: {j}-{real_ip}")
 
-    verify_user(j, k)
-    config = build_profile(
-        load_template(),
-        user_entry(j),
-        username=j,  # Required
-        psk=k,  # Required
-        log_level=ll,
-        dns_host=dh,
-        dns_sni=dn,
-        dns_path=dp,
-        dns_detour=dd,
-        dns_final=df,
-        dns_resolver=dr,
-        rules_url=r4,
-        rules_detour=rd,
-        rules_v6_url=r6,
-        user_ips=",".join(rr_ip_cidr),
-        mesh_options=mesh_options,
-        via=via,
-    )
-    lifecycle.record_fetch(j)
-    return config
+    with authorized_profile(j, k, mark_fetch=True) as user:
+        config = build_profile(
+            load_template(),
+            user,
+            username=j,  # Required
+            psk=k,  # Required
+            log_level=ll,
+            dns_host=dh,
+            dns_sni=dn,
+            dns_path=dp,
+            dns_detour=dd,
+            dns_final=df,
+            dns_resolver=dr,
+            rules_url=r4,
+            rules_detour=rd,
+            rules_v6_url=r6,
+            user_ips=",".join(rr_ip_cidr),
+            mesh_options=mesh_options,
+            via=via,
+        )
+        return JSONResponse(config)
 
 
 @app.get(
@@ -332,18 +398,17 @@ def read_user(request: Request, j: str = "", k: str = ""):
 def read_help(request: Request, j: str = "", k: str = ""):
     """Help page: every `/c` param with its meaning and default. Valid `j`/`k`
     only; anyone else gets the same 404 as an unknown path."""
-    try:
-        verify_user(j, k)
-    except HTTPException:
-        raise HTTPException(status_code=404)
     defaults = {
         name: p.default
         for name, p in inspect.signature(read_config).parameters.items()
         if name not in ("request", "j", "k")
     }
     config_url = f"https://{APP_HOST}/c?" + urllib.parse.urlencode({"j": j, "k": k})
-    user = user_entry(j)
-    return templates.TemplateResponse(request, "help.html", {
-        "defaults": defaults, "mesh": mesh_defaults(user), "config_url": config_url,
-        "via": user.get("ts_via", []), "has_mesh_key": bool(user.get("ts_auth_key")),
-    })
+    try:
+        with authorized_profile(j, k) as user:
+            return templates.TemplateResponse(request, "help.html", {
+                "defaults": defaults, "mesh": mesh_defaults(user), "config_url": config_url,
+                "via": user.get("ts_via", []), "has_mesh_key": bool(user.get("ts_auth_key")),
+            })
+    except HTTPException:
+        raise HTTPException(status_code=404) from None

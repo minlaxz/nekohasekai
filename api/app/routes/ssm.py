@@ -1,13 +1,18 @@
 import os
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
-from app import lifecycle, store, usage
-from app.auth import require_admin, same_origin
+from app import disconnect, identity, lifecycle, store, usage
+from app.activity import LastActivity
+from app.activity import enabled as activity_enabled
+from app.auth import check_browser_request, require_admin, same_origin
+from app.ssm_api import SsmUnavailable
+from app.status import Snapshot
 from app.utils import MeshValidationError, mesh_defaults, profile_url
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.requests import Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -42,6 +47,7 @@ templates.env.filters["utc_input"] = utc_input
 
 # Invalid names and months fail request validation and surface through main.py's 400 handler.
 Username = Annotated[str, Form(pattern=lifecycle.USERNAME_PATTERN)]
+IdentityRef = Annotated[str | None, Form()]
 Months = Annotated[int, Form(ge=lifecycle.CREATE_MONTHS[0], le=lifecycle.CREATE_MONTHS[1])]
 RenewMonths = Annotated[int, Form(ge=lifecycle.RENEW_MONTHS[0], le=lifecycle.RENEW_MONTHS[1])]
 
@@ -65,12 +71,23 @@ class ExpirySet(BaseModel):
 
 
 class DeletedUser(BaseModel):
-    deleted: str
+    deleted: str | None
+    superseded: bool = False
+    authentication: lifecycle.Authentication
+    termination: disconnect.Result
 
 
 class DisabledSet(BaseModel):
     username: str
     disabled: bool
+
+
+class RevocationReport(DisabledSet):
+    expires_at: str | None = None
+    authentication: lifecycle.Authentication
+    termination: disconnect.Result
+    superseded: bool = False
+    retry: str | None = None
 
 
 class Stats(BaseModel):
@@ -147,41 +164,41 @@ async def get_stats() -> List[Dict[str, Any]]:
     summary="Per-user traffic stats",
     description=(
         "HTML table for browsers; JSON with `Accept: application/json`. Every row carries "
-        "`expires_at` (null = never), `expired`, `disabled` and `last_fetch` (null = never fetched); Expired and Disabled users are listed from "
+        "`expires_at` (null = never), `expired`, `disabled`, `last_fetch` and `last_activity` (null = no observation); Expired and Disabled users are listed from "
         "their User records with no traffic."
     ),
 )
-async def proxy_server_users(request: Request):
+async def proxy_server_users(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
     stats: List[Dict[str, Any]] = await get_stats()
     now = lifecycle.now()
     by_name = {u["name"]: u for u in store.records()}
+    activity: LastActivity | None = getattr(request.app.state, "activity", None)
+    show_activity = activity is not None and same_origin(request, APP_HOST)
+    seen = set()
     for row in stats:
-        entry = by_name.get(row["username"], {})
+        name = row["username"]
+        entry = by_name.get(name, {})
+        if row.pop("has_counters", False):
+            seen.add(name)
+        if row["identity"] == "Identity mismatch":
+            by_name[name] = {"admin": entry["admin"]}
+        elif row["identity"] == "Missing from SSM" and lifecycle.is_out(entry, now):
+            row.update(identity="Inactive", uPSK=entry["password"])
         row["expires_at"] = entry.get("expires_at")
         row["expired"] = lifecycle.is_expired(entry, now)
         row["disabled"] = bool(entry.get("disabled"))
         row["last_fetch"] = entry.get("last_fetch")
-    seen = {row["username"] for row in stats}
-    html = wants_html(request)
-    stats += [
-        {
-            "username": u["name"],
-            "uPSK": u["password"],
-            "expires_at": u.get("expires_at"),
-            "expired": lifecycle.is_expired(u, now),
-            "disabled": bool(u.get("disabled")),
-            "last_fetch": u.get("last_fetch"),
-        }
-        for u in by_name.values()
-        if u["name"] not in seen and (html or lifecycle.is_out(u, now))
-    ]
-    if html:
+        row["last_activity"] = activity.view(row, entry) if activity and show_activity else None
+    if wants_html(request):
         for name, entry in by_name.items():
-            if APP_HOST and entry["password"]:
+            if APP_HOST and entry.get("password"):
                 entry["import_url"] = profile_url(APP_HOST, "/i", name, entry["password"])
         return templates.TemplateResponse(
             request, "users.html",
-            {"users": stats, "entries": by_name, "counter_names": seen, "overview": overview(stats), "as_of": now},
+            {"users": stats, "entries": by_name, "counter_names": seen, "overview": overview(stats),
+             "as_of": now, "directory_ref": identity.directory_ref(stats), "show_connections": activity_enabled(),
+             "show_activity": show_activity, "show_disconnect": disconnect.enabled()},
             headers={"Cache-Control": "no-store"},
         )
     return {"users": stats}
@@ -192,19 +209,56 @@ def require_same_origin(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Admin actions require a same-origin request")
 
 
-@router.post("/reset-usage", summary="Reset one live Managed user's upload and download usage")
-async def reset_usage(request: Request, username: Annotated[str, Form(min_length=1)]):
+@router.get("/status", summary="Live sing-box status")
+async def instance_status(request: Request, response: Response) -> Snapshot:
+    if getattr(request.state, "browser_session", False):
+        check_browser_request(request)
+    else:
+        require_same_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    users = request.app.state.connections.view()
+    if users.disconnect_tokens and not disconnect.enabled():
+        users = replace(users, disconnect_tokens={})
+    activity: LastActivity | None = request.app.state.activity
+    if activity:
+        users = replace(users, last_activity=activity.snapshot())
+    return replace(request.app.state.status.view(), user_connections=users)
+
+
+class DisconnectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: str = Field(min_length=1, max_length=256)
+    identity_ref: str = Field(min_length=1, max_length=64)
+    token: str = Field(min_length=1, max_length=64)
+
+
+@router.post("/disconnect", summary="Disconnect one Managed user's observed connections")
+async def disconnect_user(request: Request, response: Response, action: DisconnectRequest):
     require_same_origin(request)
-    await lifecycle.reset_usage(username)
+    if request.query_params:
+        raise HTTPException(400, "Invalid disconnect request")
+    response.headers["Cache-Control"] = "no-store"
+    result = await request.app.state.connections.control.run(action.username, action.identity_ref, action.token)
+    response.status_code = {
+        "no_targets": 200, "gone": 200, "partial": 200, "failed": 200, "unverified": 200,
+        "unavailable": 503, "busy": 429, "stale": 409, "protected": 403,
+    }[result.result]
+    return result
+
+
+@router.post("/reset-usage", summary="Reset one live Managed user's upload and download usage")
+async def reset_usage(request: Request, username: Annotated[str, Form(min_length=1)], identity_ref: IdentityRef = None):
+    require_same_origin(request)
+    await lifecycle.reset_usage(username, identity_ref)
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return {"username": username}
 
 
 @router.post("/reset-all-usage", summary="Reset upload and download usage for all live users")
-async def reset_all_usage(request: Request):
+async def reset_all_usage(request: Request, directory_ref: IdentityRef = None):
     require_same_origin(request)
-    count = await lifecycle.reset_all_usage()
+    count = await lifecycle.reset_all_usage(directory_ref)
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return {"reset": count}
@@ -221,7 +275,7 @@ async def reset_all_usage(request: Request):
     summary="User export",
     description=(
         f"One row per user with columns `{','.join(lifecycle.CSV_FIELDS)}`. "
-        "Contains PSKs and WARP keys in plain text. Excludes Mesh settings and Last fetch."
+        "Contains PSKs and WARP keys in plain text. Excludes Mesh settings, Last fetch and Last activity."
     ),
 )
 async def export_users():
@@ -269,7 +323,10 @@ async def import_users(request: Request, file: UploadFile):
 
 @router.get("/form", include_in_schema=False)
 async def get_form(request: Request):
-    return templates.TemplateResponse(request, "form.html", {"pattern": lifecycle.USERNAME_PATTERN})
+    return templates.TemplateResponse(
+        request, "form.html", {"pattern": lifecycle.USERNAME_PATTERN, "records": store.records()},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post(
@@ -312,8 +369,18 @@ async def create_user(request: Request, username: Username, months: Months = 0):
     ),
     responses={400: {"description": "Invalid username or months"}, 404: {"description": "Unknown username"}},
 )
-async def renew_user(request: Request, username: Username, months: RenewMonths):
-    entry = await lifecycle.renew(username, months)
+async def renew_user(
+    request: Request, months: RenewMonths,
+    username: Annotated[str | None, Form(pattern=lifecycle.USERNAME_PATTERN)] = None,
+    identity_ref: IdentityRef = None,
+):
+    if not username:
+        if not identity_ref:
+            raise lifecycle.InvalidField("username", "required")
+        username = next((u["name"] for u in store.records() if u["identity_ref"] == identity_ref), "")
+        if not username:
+            raise lifecycle.StaleIdentity()
+    entry = await lifecycle.renew(username, months, identity_ref)
     if wants_html(request):
         return templates.TemplateResponse(
             request, "form.html", {"renewed": {"username": username, "expires_at": entry["expires_at"]}}
@@ -323,17 +390,21 @@ async def renew_user(request: Request, username: Username, months: RenewMonths):
 
 @router.post(
     "/expiry",
-    response_model=ExpirySet,
+    response_model=RevocationReport | ExpirySet,
+    response_model_exclude_unset=True,
     summary="Set a Managed user's Expiry",
-    description=(
-        "Form-encoded `username` and `expires_at`: an ISO 8601 instant (no zone = UTC), or empty to never expire. "
-        "Takes effect at once: a past instant removes the user from ssm-api, a future one or empty puts them back "
-        "with the same PSK. Browser form submits are redirected to the stats page. 404 if the user has no User record."
-    ),
-    responses={400: {"description": "Invalid username or expires_at"}, 404: {"description": "Unknown username"}},
+    description="Set an ISO 8601 instant (UTC by default) or clear it. Report enforcement when already expired.",
+    responses={400: {"description": "Invalid username or expires_at"}, 404: {"description": "Unknown username"},
+               409: {"description": "Identity or policy changed"}, 502: {"model": RevocationReport}},
 )
-async def set_expiry(request: Request, username: Username, expires_at: Annotated[str, Form()] = ""):
-    entry = await lifecycle.set_expiry(username, expires_at)
+async def set_expiry(request: Request, response: Response, username: Username,
+                     expires_at: Annotated[str, Form()] = "", identity_ref: IdentityRef = None,
+                     retry: Annotated[str | None, Form()] = None):
+    require_same_origin(request)
+    entry = await lifecycle.set_expiry(username, expires_at, identity_ref, retry)
+    if isinstance(entry, lifecycle.Revocation):
+        return await _revocation_report(request, response, entry)
+    response.headers["Cache-Control"] = "no-store"
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return ExpirySet(username=username, expires_at=entry["expires_at"])
@@ -362,8 +433,9 @@ async def set_warp(
     username: Username,
     warp_key: Annotated[str, Form()] = "",
     warp_ipv6: Annotated[str, Form()] = "",
+    identity_ref: IdentityRef = None,
 ):
-    entry = lifecycle.set_warp_key(username, warp_key, warp_ipv6)
+    entry = lifecycle.set_warp_key(username, warp_key, warp_ipv6, identity_ref)
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return WarpSet(username=username, warp_key=entry["warp_key"], warp_ipv6=entry["warp_ipv6"])
@@ -385,8 +457,8 @@ class MeshSet(BaseModel):
     ),
     responses={400: {"description": "Invalid username or key"}, 404: {"description": "Unknown username"}},
 )
-async def set_mesh(request: Request, username: Username, ts_auth_key: Annotated[str, Form()] = ""):
-    entry = lifecycle.set_mesh_key(username, ts_auth_key)
+async def set_mesh(request: Request, username: Username, ts_auth_key: Annotated[str, Form()] = "", identity_ref: IdentityRef = None):
+    entry = lifecycle.set_mesh_key(username, ts_auth_key, identity_ref)
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return MeshSet(username=username, ts_auth_key=entry["ts_auth_key"])
@@ -395,6 +467,7 @@ async def set_mesh(request: Request, username: Username, ts_auth_key: Annotated[
 class MeshRoutingForm(lifecycle.MeshRouting):
     # A misspelled option must not silently clear the user's saved defaults.
     model_config = ConfigDict(extra="forbid", alias_generator=lambda field: f"ts.{field}")
+    identity_ref: str | None = Field(None, alias="identity_ref")
     username: str = Field(alias="username", pattern=lifecycle.USERNAME_PATTERN)
 
 
@@ -419,11 +492,11 @@ async def set_mesh_routing(request: Request):
             fields[name] = values if name in {"ts.advertise_routes", "ts.via"} or len(values) > 1 else values[0]
     try:
         form = MeshRoutingForm.model_validate(fields)
-        entry = lifecycle.set_mesh_routing(form.username, form)
+        entry = lifecycle.set_mesh_routing(form.username, form, form.identity_ref)
     except ValidationError as exc:
         error = exc.errors(include_input=False)[0]
         field, *location = error["loc"]
-        row = location[0] + 1 if field == "ts.via" and location else None
+        row = location[0] + 1 if field == "ts.via" and location and isinstance(location[0], int) else None
         return JSONResponse(status_code=400, content={"message": f"{field}: {error['msg']}", "field": field, "row": row})
     except MeshValidationError as exc:
         return JSONResponse(
@@ -433,16 +506,16 @@ async def set_mesh_routing(request: Request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     result = {"username": form.username, **mesh_defaults(entry), "via": entry["ts_via"]}
     if request.headers.get("X-Mesh-Fragments") == "1":
-        mesh = templates.get_template("admin/mesh-saved.html").module
+        mesh: Any = templates.get_template("admin/mesh-saved.html").module
         result["summary_html"] = mesh.summary(entry, result["advertise_routes"])
         result["saved_html"] = mesh.saved(entry, result["advertise_routes"])
     return result
 
 
 @router.post("/admin", summary="Set or clear a Managed user's admin flag")
-async def set_admin(request: Request, username: Username, admin: Annotated[Literal["true", "false"], Form()]):
+async def set_admin(request: Request, username: Username, admin: Annotated[Literal["true", "false"], Form()], identity_ref: IdentityRef = None):
     require_same_origin(request)
-    entry = await lifecycle.set_admin(username, admin == "true")
+    entry = await lifecycle.set_admin(username, admin == "true", identity_ref)
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return {"username": username, "admin": entry["admin"]}
@@ -456,18 +529,48 @@ def _disabled_set(request: Request, entry: Dict[str, Any]):
 
 @router.post(
     "/disable",
-    response_model=DisabledSet,
+    response_model=RevocationReport,
+    response_model_exclude_unset=True,
     summary="Disable a Managed user",
-    description=(
-        "Form-encoded `username`. Removes the user from ssm-api and keeps them out until enabled; "
-        "the User record, PSK and Expiry are kept. Renewal does not enable. Repeat calls are no-ops. "
-        "Browser form submits are redirected to the stats page. 404 if the user has no User record, "
-        "403 for an admin entry."
-    ),
-    responses={403: {"description": "Admin entry"}, 404: {"description": "Unknown username"}},
+    description="Save disabled access, check Shadowsocks authentication and report surviving connections separately.",
+    responses={403: {"description": "Admin entry"}, 404: {"description": "Unknown username"},
+               409: {"description": "Identity or policy changed"}, 502: {"model": RevocationReport}},
 )
-async def disable_user(request: Request, username: Username):
-    return _disabled_set(request, await lifecycle.disable(username))
+async def disable_user(request: Request, response: Response, username: Username, identity_ref: IdentityRef = None,
+                       retry: Annotated[str | None, Form()] = None):
+    require_same_origin(request)
+    decision = await lifecycle.disable(username, identity_ref, retry)
+    return await _revocation_report(request, response, decision)
+
+
+async def _terminate(request: Request, decision: disconnect.Decision, control_enabled: bool) -> disconnect.Result:
+    if result := disconnect.skipped(decision, control_enabled):
+        return result
+    termination, = await request.app.state.connections.control.terminate([decision])
+    return termination
+
+
+async def _revocation_report(request: Request, response: Response, decision: lifecycle.Revocation):
+    username = decision.name
+    control_enabled = disconnect.enabled()
+    termination = await _terminate(request, decision, control_enabled)
+    report = RevocationReport(username=username, disabled=decision.disabled,
+                              authentication=decision.authentication, termination=termination)
+    if decision.reason == "expiry":
+        report.expires_at = decision.expires_at
+    response.headers["Cache-Control"] = "no-store"
+    response.status_code = {"removed": 200, "mismatch": 409}.get(decision.authentication, 502)
+    if decision.cancelled.is_set():
+        report.superseded = True
+    elif decision.authentication in ("pending", "uncertain") or (termination.needs_retry() and control_enabled):
+        report.retry = decision.token
+    if wants_html(request):
+        return templates.TemplateResponse(
+            request, "admin/revoked.html",
+            {"decision": decision, "termination": termination, "report": report},
+            status_code=response.status_code, headers={"Cache-Control": "no-store"},
+        )
+    return report
 
 
 @router.post(
@@ -481,22 +584,44 @@ async def disable_user(request: Request, username: Username):
     ),
     responses={404: {"description": "Unknown username"}},
 )
-async def enable_user(request: Request, username: Username):
-    return _disabled_set(request, await lifecycle.enable(username))
+async def enable_user(request: Request, username: Username, identity_ref: IdentityRef = None):
+    return _disabled_set(request, await lifecycle.enable(username, identity_ref))
 
 
 @router.post(
     "/delete",
     response_model=DeletedUser,
+    response_model_exclude_unset=True,
     summary="Delete a Managed user",
-    description=(
-        "Form-encoded `username`. Removes the user from ssm-api and deletes the User record; the PSK is gone. "
-        "Browser form submits are redirected to the stats page. 404 if the user is unknown, 403 for an admin entry."
-    ),
-    responses={403: {"description": "Admin entry"}, 404: {"description": "Unknown username"}},
+    description="Verify removal from SSM before deleting a User record. Report connection termination separately.",
+    responses={403: {"description": "Admin entry"}, 404: {"description": "Unknown username"},
+               409: {"description": "Identity changed or disputed"}, 502: {"model": DeletedUser}},
 )
-async def delete_user(request: Request, username: Username):
-    await lifecycle.delete(username)
+async def delete_user(request: Request, response: Response, username: Username, identity_ref: IdentityRef = None):
+    require_same_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    decision = None
+    try:
+        decision = await lifecycle.delete(username, identity_ref)
+    except (SsmUnavailable, lifecycle.IdentityMismatch, lifecycle.RemovalPending) as exc:
+        mismatch = isinstance(exc, lifecycle.IdentityMismatch)
+        response.status_code = 409 if mismatch else 502
+        pending = isinstance(exc, lifecycle.RemovalPending)
+        report = DeletedUser(deleted=None, authentication="pending" if pending else "mismatch" if mismatch else "uncertain",
+                             termination=disconnect.Result("not_attempted"))
+        disconnect.audit(username if pending else None, "delete", report.termination, report.authentication)
+    else:
+        if activity := getattr(request.app.state, "activity", None):
+            activity.forget(decision.ref)
+        termination = await _terminate(request, decision, disconnect.enabled())
+        report = DeletedUser(deleted=username, authentication="removed", termination=termination)
+        if decision.cancelled.is_set():
+            report.superseded = True
+        response.status_code = 200
     if wants_html(request):
-        return RedirectResponse("/ssm/server/v1/users", status_code=303)
-    return {"deleted": username}
+        return templates.TemplateResponse(
+            request, "admin/revoked.html",
+            {"deleting": username, "decision": decision, "termination": report.termination, "report": report},
+            status_code=response.status_code, headers={"Cache-Control": "no-store"},
+        )
+    return report

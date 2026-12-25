@@ -1,11 +1,14 @@
+import asyncio
 import base64
 import json
 import os
 import subprocess
 import sys
+from datetime import timedelta
 from functools import partial
 from html import unescape
 from pathlib import Path
+from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -21,6 +24,7 @@ from app.utils import MeshValidationError, ssm_key  # noqa: E402
 ADMIN = {"Authorization": "Basic " + base64.b64encode(b"admin:secret").decode()}
 JSON = {**ADMIN, "Accept": "application/json"}
 HTML = {**ADMIN, "Accept": "text/html,*/*;q=0.8"}
+ALICE_PROFILE = {"j": "alice", "k": "a" * 20 + "==", "dp": "/q"}
 
 
 @pytest.fixture
@@ -46,6 +50,11 @@ def mesh_client(client, monkeypatch):
 
 
 ALIASES = ["7,192.168.0.101,10.254.7.101", "4,192.168.0.101,10.254.4.101"]
+
+
+def _live(client, *names):
+    for name in names:
+        client.ssm.users[name] = {"username": name, "uPSK": name[0] * 24}
 
 
 def _store_names(client):
@@ -134,8 +143,32 @@ def test_create_with_ssm_api_down_is_502(client, monkeypatch):
 def test_delete(client):
     r = client.post("/ssm/delete", data={"username": "alice"}, headers=JSON)
     assert r.status_code == 200
-    assert r.json() == {"deleted": "alice"}
+    assert r.json() == {
+        "deleted": "alice", "authentication": "removed",
+        "termination": {"result": "unavailable", "targets": 0, "remaining": None, "new": None},
+    }
     assert "alice" not in client.ssm.users and _store_names(client) == []
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_delete_marks_a_changed_credential_during_removal_as_disputed(client, monkeypatch, stored):
+    if not stored:
+        store.delete("alice")
+    original = activity_row(client)["identity_ref"]
+
+    async def replace(name):
+        client.ssm.users[name] = {"username": name, "uPSK": "x" * 24}
+
+    monkeypatch.setattr(client.ssm, "remove_user", replace)
+    form = {"username": "alice", "identity_ref": original}
+    reply = client.post("/ssm/delete", headers=JSON, data=form)
+    assert reply.status_code == 409 and reply.json()["authentication"] == "mismatch"
+    assert reply.json()["deleted"] is None and reply.json()["termination"]["result"] == "not_attempted"
+    assert client.ssm.users["alice"]["uPSK"] == "x" * 24
+    _live(client, "alice")
+    row = activity_row(client)
+    assert row["ambiguous"]
+    assert (row["identity_ref"] == original) is stored
 
 
 def test_delete_unknown_is_404(client):
@@ -148,9 +181,11 @@ def test_delete_unknown_is_404(client):
 def test_stats_json(client, monkeypatch):
     client.ssm.stats_rows = [{"username": "alice", "downlinkBytes": 1}]
     r = client.get("/ssm/server/v1/users", headers=JSON)
-    assert r.json() == {"users": [{
-        "username": "alice", "downlinkBytes": 1, "uPSK": ssm_key("a" * 20 + "=="), "downlinkBytesHuman": "1 B",
-        "expires_at": None, "expired": False, "disabled": False, "last_fetch": None,
+    result = r.json()
+    assert result["users"][0].pop("identity_ref")
+    assert result == {"users": [{
+        "username": "alice", "identity": "Matched", "ambiguous": False, "downlinkBytes": 1, "uPSK": ssm_key("a" * 20 + "=="), "downlinkBytesHuman": "1 B",
+        "expires_at": None, "expired": False, "disabled": False, "last_fetch": None, "last_activity": None,
     }]}
     r = client.get("/ssm/server/v1/users", headers=HTML)
     assert r.headers["content-type"].startswith("text/html")
@@ -160,6 +195,7 @@ def test_dashboard_import_links_use_stored_psks(client, frozen):
     store.update("alice", admin=True)
     _add_entry(client, "old", expires_at="2026-01-01T00:00:00+00:00")
     _add_entry(client, "bob", disabled=True)
+    _live(client, "live-only")
     client.ssm.stats_rows = [{"username": "alice"}, {"username": "live-only", "uPSK": "live-key"}]
     response = client.get("/ssm/server/v1/users", headers=HTML)
     assert response.headers["cache-control"] == "no-store"
@@ -180,6 +216,7 @@ def test_dashboard_import_link_preserves_base64_characters(client, monkeypatch):
     monkeypatch.setattr(main, "APP_HOST", "vpn.example")
     psk = "+/" * 10 + "=="
     store.update("alice", password=psk)
+    client.ssm.users["alice"]["uPSK"] = ssm_key(psk)
     html = client.get("/ssm/server/v1/users", headers=HTML).text
     link = unescape(html.split('data-import-url="')[1].split('"')[0])
     page = client.get(link)
@@ -197,9 +234,10 @@ def test_dashboard_does_not_copy_without_public_host(client, monkeypatch):
 
 
 @pytest.mark.parametrize("kind", ["regular", "admin", "ssm-only"])
-def test_reset_usage(client, monkeypatch, kind):
+def test_reset_usage(mesh_client, monkeypatch, frozen, kind):
     from app import utils
 
+    client = mesh_client
     if kind == "admin":
         store.update("alice", admin=True)
     elif kind == "ssm-only":
@@ -207,12 +245,12 @@ def test_reset_usage(client, monkeypatch, kind):
     monkeypatch.setattr(utils, "APP_DEFAULT_QUOTA_IN_BYTES", 10)
     alice = client.ssm.users["alice"]
     alice.update(uplinkBytes=20, downlinkBytes=80, tcpSessions=3)
+    _live(client, "bob")
     client.ssm.stats_rows = [alice, {"username": "bob", "downlinkBytes": 9}]
-    params = {"j": "alice", "k": "a" * 20 + "=="}
     action = "/ssm/reset-usage"
     form = {"username": "alice"}
 
-    assert client.get("/help", params=params).status_code == 404
+    assert client.get("/help", params=ALICE_PROFILE).status_code == 404
     assert client.post(action, data=form).status_code == 401
     assert "Reset usage for alice?" in client.get("/ssm/server/v1/users", headers=HTML).text
     response = client.post(action, data=form, headers=HTML, follow_redirects=False)
@@ -228,11 +266,14 @@ def test_reset_usage(client, monkeypatch, kind):
     alice.update(uplinkBytes=22, downlinkBytes=88)
     row = client.get(page, headers=JSON).json()["users"][1]
     assert (row["uplinkBytes"], row["downlinkBytes"]) == (2, 8)
-    assert client.get("/help", params=params).status_code == 200
+    assert client.get("/help", params=ALICE_PROFILE).status_code == 200
+    assert client.get("/c", params=ALICE_PROFILE).status_code == 200
+    monkeypatch.setattr(lifecycle, "now", lambda: frozen + timedelta(seconds=1))
     alice["uplinkBytes"] += 1
-    assert client.get("/help", params=params).status_code == 404
+    _assert_profile_denied(client, ALICE_PROFILE)
+    assert activity_row(client)["last_fetch"] == (None if kind == "ssm-only" else frozen.isoformat())
     assert client.post(action, data=form, headers=JSON).json() == form
-    assert client.get("/help", params=params).status_code == 200
+    assert client.get("/help", params=ALICE_PROFILE).status_code == 200
 
 
 def test_reset_all_usage_includes_admins_and_live_users_awaiting_import(client, frozen):
@@ -242,6 +283,7 @@ def test_reset_all_usage_includes_admins_and_live_users_awaiting_import(client, 
     _add_entry(client, "waiting")
     alice = client.ssm.users["alice"]
     alice.update(uplinkBytes=20, downlinkBytes=30, tcpSessions=2)
+    _live(client, "root", "live", "old", "bob")
     client.ssm.stats_rows = [
         alice, {"username": "root", "uplinkBytes": 25}, {"username": "live", "downlinkBytes": 10},
         {"username": "old", "downlinkBytes": 50}, {"username": "bob", "downlinkBytes": 15},
@@ -275,6 +317,7 @@ def test_reset_all_usage_empty_and_unavailable(client):
 def test_bulk_reset_rolls_back_on_write_failure(client):
     from sqlalchemy.exc import IntegrityError
 
+    _live(client, "bob")
     client.ssm.stats_rows = [{"username": "alice", "downlinkBytes": 5}, {"username": "bob", "uplinkBytes": 3}]
     with store.engine.begin() as db:
         db.exec_driver_sql("""
@@ -303,27 +346,18 @@ def test_reset_requires_live_user_and_new_counters_after_enable(client):
     assert (row["uplinkBytes"], row["downlinkBytes"]) == (21, 5)
 
 
-def test_last_fetch_kept_in_user_record(client, monkeypatch, frozen):
-    import app.main as main
-    from fastapi import HTTPException
-
-    def verify_user(username, psk):
-        if psk != "good":
-            raise HTTPException(status_code=403, detail="bad PSK")
-
-    monkeypatch.setattr(main, "verify_user", verify_user)
-    monkeypatch.setattr(main, "load_template", dict)
-    monkeypatch.setattr(main, "build_profile", lambda template, user, **_: {})
+def test_last_fetch_kept_in_user_record(mesh_client, frozen):
+    client = mesh_client
     client.ssm.stats_rows = [{"username": "alice", "downlinkBytes": 0}]
     assert not hasattr(ssm, "LAST_FETCH")
 
     def last_fetch():
         return store.get("alice")["last_fetch"]
 
-    assert client.get("/c?j=alice&k=bad&dp=/q").status_code == 403
-    assert client.get("/i?j=alice&k=good").status_code == 200
+    assert client.get("/c?j=alice&k=bad&dp=/q").status_code == 400
+    assert client.get("/i", params=ALICE_PROFILE).status_code == 200
     assert last_fetch() is None
-    assert client.get("/c?j=alice&k=good&dp=/q").status_code == 200
+    assert client.get("/c", params=ALICE_PROFILE).status_code == 200
     assert last_fetch() == frozen.isoformat()
     assert ssm._ago(frozen.isoformat()) == "just now" and ssm._ago(None) == "never"
 
@@ -334,6 +368,277 @@ def test_last_fetch_kept_in_user_record(client, monkeypatch, frozen):
     assert client.post("/ssm/delete", data={"username": "alice"}, headers=JSON).status_code == 200
     assert client.post("/ssm/create", data={"username": "alice"}, headers=JSON).status_code == 200
     assert last_fetch() is None
+
+
+@pytest.fixture
+def activity_clock(monkeypatch, tmp_path, frozen):
+    from app import usage
+
+    monkeypatch.setattr(usage, "SSM_CACHE", tmp_path / "ssm-cache.json")
+    monkeypatch.delenv("SING_BOX_USER_ACTIVITY_ENABLED", raising=False)
+    monkeypatch.setenv("SING_BOX_API_ENABLED", "false")
+    boots = tmp_path / "ssm-boots"
+    boots.write_text("a" * 64 + "\n")
+
+    class MinuteScheduler:
+        def __init__(self):
+            self.jobs = []
+
+        def add_job(self, job, trigger, *, seconds, next_run_time=None):
+            assert trigger == "interval" and seconds == 60
+            self.jobs.append(job)
+
+        def start(self):
+            clock.jobs = self.jobs
+
+        def shutdown(self):
+            pass
+
+    class Clock:
+        at = frozen
+
+        def tick(self, browser, *, ssm_down=False):
+            self.at += timedelta(minutes=1)
+            for job in self.jobs:
+                try:
+                    browser.portal.call(job)
+                except ssm_api.SsmUnavailable:
+                    if not ssm_down:
+                        raise
+
+    clock = Clock()
+    monkeypatch.setattr(main, "AsyncIOScheduler", MinuteScheduler)
+    monkeypatch.setattr(lifecycle, "now", lambda: clock.at)
+    return clock, boots
+
+
+def activity_row(browser, username="alice"):
+    response = browser.get("/ssm/server/v1/users", headers=JSON)
+    response.raise_for_status()
+    return next(row for row in response.json()["users"] if row["username"] == username)
+
+
+def test_background_activity_appears_on_dashboard_and_survives_worker_restart(mesh_client, activity_clock):
+    clock, _ = activity_clock
+    counters = {"username": "alice", "uplinkBytes": 100, "downlinkBytes": 200}
+    mesh_client.ssm.stats_rows = [counters]
+    with mesh_client as browser:
+        clock.tick(browser)  # Baseline with no dashboard request or native connection subscription.
+        counters["downlinkBytes"] += 1
+        clock.tick(browser)
+        observed = clock.at.isoformat()
+        row = activity_row(browser)
+        assert row["last_activity"] == observed
+        status = browser.get("/ssm/status", headers=ADMIN).raise_for_status().json()["user_connections"]
+        assert status["availability"] == "Disabled"
+        assert status["last_activity"] == {row["identity_ref"]: observed}
+        page = browser.get("/ssm/server/v1/users", headers=HTML)
+        assert f'<time datetime="{observed}">just now</time>' in page.text
+        assert "Last activity" in page.text and "Last fetch" in page.text
+        assert store.get("alice")["last_activity"] is None
+        cross_origin = browser.get("/ssm/server/v1/users", headers={**JSON, "Origin": "https://elsewhere.example"})
+        assert cross_origin.json()["users"][0]["last_activity"] is None
+
+        # Only the profile delivery timestamp changes on a profile request.
+        clock.tick(browser)
+        browser.get("/c", params=ALICE_PROFILE).raise_for_status()
+        row = activity_row(browser)
+        assert row["last_fetch"] == clock.at.isoformat() and row["last_activity"] == observed
+        assert store.get("alice")["last_activity"] == observed
+
+        counters["downlinkBytes"] += 1
+        clock.tick(browser)
+        observed = clock.at.isoformat()
+        assert activity_row(browser)["last_activity"] == observed
+
+    counters["uplinkBytes"] += 100  # Bytes across a worker restart establish a new baseline.
+    with mesh_client as browser:
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == observed
+        assert activity_row(browser)["uplinkBytes"] == 200
+
+
+@pytest.mark.parametrize("gap", ["outage", "missed minute", "restart", "counter drop", "missing stats", "disappearance"])
+def test_activity_requires_consecutive_trustworthy_samples(client, activity_clock, gap):
+    clock, boots = activity_clock
+    counters = {"username": "alice", "uplinkBytes": 100, "downlinkBytes": 200, "tcpSessions": 1}
+    client.ssm.stats_rows = [counters]
+    with client as browser:
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] is None
+        counters["uplinkBytes"] += 1
+        clock.tick(browser)
+        first = clock.at.isoformat()
+        assert activity_row(browser)["last_activity"] == first
+
+        if gap == "outage":
+            client.ssm.down = True
+            clock.tick(browser, ssm_down=True)
+            client.ssm.down = False
+        elif gap == "missed minute":
+            clock.at += timedelta(minutes=1)
+        elif gap == "restart":
+            with boots.open("a") as log:
+                log.write("b" * 64 + "\n")
+        elif gap == "counter drop":
+            counters["downlinkBytes"] = 100
+        elif gap == "missing stats":
+            client.ssm.stats_rows = []
+            clock.tick(browser)
+            client.ssm.stats_rows = [counters]
+        elif gap == "disappearance":
+            del client.ssm.users["alice"]
+            clock.tick(browser)  # Reconcile re-adds the still-active User record.
+
+        counters["uplinkBytes"] += 500
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == first
+        counters["tcpSessions"] += 1
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == first
+        counters["downlinkBytes"] += 1
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == clock.at.isoformat()
+
+
+def test_activity_survives_access_changes_and_usage_resets(client, activity_clock):
+    clock, _ = activity_clock
+    client.ssm.stats_rows = [counters := {"username": "alice", "uplinkBytes": 100, "downlinkBytes": 1}]
+    with client as browser:
+        clock.tick(browser)
+        counters["uplinkBytes"] += 10
+        clock.tick(browser)
+        observed = clock.at.isoformat()
+        browser.post("/ssm/reset-usage", data={"username": "alice"}, headers=JSON).raise_for_status()
+        clock.tick(browser)
+        row = activity_row(browser)
+        assert row["last_activity"] == observed and row["uplinkBytes"] == 0
+        for action, fields in [("disable", {}), ("renew", {"months": 1}), ("enable", {})]:
+            browser.post(f"/ssm/{action}", data={"username": "alice", **fields}, headers=JSON).raise_for_status()
+            assert activity_row(browser)["last_activity"] == observed
+
+        # The re-added identity may surpass its old counters before the next tick.
+        counters["uplinkBytes"] += 500
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == observed
+        counters["uplinkBytes"] += 1
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == clock.at.isoformat()
+
+
+def test_activity_stays_with_its_identity_and_out_of_csv(client, activity_clock):
+    clock, _ = activity_clock
+    _live(client, "guest")
+    alice = {"username": "alice", "uplinkBytes": 10, "downlinkBytes": 100}
+    guest = {"username": "guest", "uplinkBytes": 1, "downlinkBytes": 10}
+    client.ssm.stats_rows = [alice, guest]
+    with client as browser:
+        clock.tick(browser)
+        alice["uplinkBytes"] += 1
+        guest["downlinkBytes"] += 5
+        clock.tick(browser)
+        observed = clock.at.isoformat()
+        assert activity_row(browser, "alice")["last_activity"] == observed
+        assert activity_row(browser, "guest")["last_activity"] == observed
+
+        csv = browser.get("/ssm/export", headers=ADMIN).text
+        assert "guest" not in csv and "last_activity" not in csv and observed not in csv
+        browser.post("/ssm/delete", data={"username": "alice"}, headers=JSON).raise_for_status()
+        # Re-import the same username and PSK while an observation awaits its scheduled write.
+        browser.post("/ssm/import", headers=JSON, files={"file": ("users.csv", csv)}).raise_for_status()
+        alice["uplinkBytes"] += 1000
+        clock.tick(browser)
+        assert activity_row(browser, "alice")["last_activity"] is None
+
+    with client as browser:
+        assert activity_row(browser, "alice")["last_activity"] is None
+        assert activity_row(browser, "guest")["last_activity"] is None
+
+
+def test_disputed_raw_counters_do_not_update_last_activity(client, activity_clock):
+    clock, boots = activity_clock
+    client.ssm.stats_rows = [counters := {"username": "alice", "uplinkBytes": 10, "downlinkBytes": 100}]
+    key = client.ssm.users["alice"]["uPSK"]
+    with client as browser:
+        clock.tick(browser)
+        counters["uplinkBytes"] += 1
+        clock.tick(browser)
+        observed = clock.at.isoformat()
+        client.ssm.users["alice"]["uPSK"] = "b" * 24
+        counters["uplinkBytes"] += 1000
+        clock.tick(browser)
+        disputed = activity_row(browser)
+        assert disputed["identity"] == "Identity mismatch" and disputed["last_activity"] is None
+
+        client.ssm.users["alice"]["uPSK"] = key
+        counters["uplinkBytes"] += 1000
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == observed
+        boots.write_text(boots.read_text() + "b" * 64 + "\n")
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == observed
+        counters["uplinkBytes"] += 1
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] == clock.at.isoformat()
+
+
+def test_credential_change_during_a_raw_sample_does_not_stamp_the_old_identity(client, activity_clock, monkeypatch):
+    clock, _ = activity_clock
+    client.ssm.stats_rows = [counters := {"username": "alice", "uplinkBytes": 10, "downlinkBytes": 100}]
+    with client as browser:
+        clock.tick(browser)
+        stats = client.ssm.stats
+
+        async def replacement_stats():
+            client.ssm.users["alice"]["uPSK"] = "b" * 24
+            counters["uplinkBytes"] += 100
+            return await stats()
+
+        monkeypatch.setattr(client.ssm, "stats", replacement_stats)
+        clock.tick(browser)
+        monkeypatch.setattr(client.ssm, "stats", stats)
+        assert activity_row(browser)["identity"] == "Identity mismatch"
+    assert store.get("alice")["last_activity"] is None
+
+
+def test_slow_background_stats_leave_profile_delivery_available(mesh_client, activity_clock, monkeypatch):
+    clock, _ = activity_clock
+    with mesh_client as browser:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        stats = mesh_client.ssm.stats
+
+        async def slow_stats():
+            started.set()
+            await release.wait()
+            return await stats()
+
+        monkeypatch.setattr(mesh_client.ssm, "stats", slow_stats)
+        tick = Thread(target=clock.tick, args=(browser,))
+        tick.start()
+        try:
+            browser.portal.start_task_soon(started.wait).result(timeout=2)
+            delivery = browser.portal.start_task_soon(
+                lifecycle.profile_record, "alice", "a" * 20 + "==", 1000,
+            )
+            assert delivery.result(timeout=2)["name"] == "alice"
+        finally:
+            browser.portal.call(release.set)
+            tick.join(timeout=5)
+        assert not tick.is_alive()
+
+
+def test_background_activity_respects_opt_out(client, activity_clock, monkeypatch):
+    clock, _ = activity_clock
+    monkeypatch.setenv("SING_BOX_USER_ACTIVITY_ENABLED", "false")
+    client.ssm.stats_rows = [counters := {"username": "alice", "uplinkBytes": 10, "downlinkBytes": 100}]
+    with client as browser:
+        clock.tick(browser)
+        counters["uplinkBytes"] += 1
+        clock.tick(browser)
+        assert activity_row(browser)["last_activity"] is None
+        assert "activity-note" not in browser.get("/ssm/server/v1/users", headers=HTML).text
+    assert store.get("alice")["last_activity"] is None
 
 
 # --- expiry -----------------------------------------------------------------
@@ -387,11 +692,13 @@ def test_stats_lists_expired_users(client, monkeypatch, frozen):
 
     client.ssm.stats_rows = [{"username": "alice", "downlinkBytes": 1}]
     rows = client.get("/ssm/server/v1/users", headers=JSON).json()["users"]
+    for row in rows:
+        assert row.pop("identity_ref")
     assert rows == [
-        {"username": "alice", "downlinkBytes": 1, "uPSK": ssm_key("a" * 20 + "=="), "downlinkBytesHuman": "1 B",
-         "expires_at": "2026-12-01T00:00:00+00:00", "expired": False, "disabled": False, "last_fetch": None},
-        {"username": "old", "uPSK": "o" * 20 + "==", "expires_at": "2026-01-01T00:00:00+00:00", "expired": True,
-         "disabled": False, "last_fetch": None},
+        {"username": "alice", "identity": "Matched", "ambiguous": False, "downlinkBytes": 1, "uPSK": ssm_key("a" * 20 + "=="), "downlinkBytesHuman": "1 B",
+         "expires_at": "2026-12-01T00:00:00+00:00", "expired": False, "disabled": False, "last_fetch": None, "last_activity": None},
+        {"username": "old", "identity": "Inactive", "ambiguous": False, "uPSK": "o" * 20 + "==", "expires_at": "2026-01-01T00:00:00+00:00", "expired": True,
+         "disabled": False, "last_fetch": None, "last_activity": None},
     ]
     html = client.get("/ssm/server/v1/users", headers=HTML).text
     assert "old" in html and html.count('class="pill expired"') == 1
@@ -413,7 +720,11 @@ def test_store_refuses_duplicate_psk(client):
 def test_set_expiry_json(client, frozen):
     r = client.post("/ssm/expiry", data={"username": "alice", "expires_at": "2026-01-01T00:00"}, headers=JSON)
     assert r.status_code == 200, r.text
-    assert r.json() == {"username": "alice", "expires_at": "2026-01-01T00:00:00+00:00"}
+    assert r.json() == {
+        "username": "alice", "expires_at": "2026-01-01T00:00:00+00:00", "disabled": False,
+        "authentication": "removed",
+        "termination": {"result": "unavailable", "targets": 0, "remaining": None, "new": None},
+    }
 
 
 def test_set_expiry_html_redirects_to_stats(client, frozen):
@@ -474,7 +785,14 @@ def test_admin_flag_requires_an_enabled_record_and_explicit_state(client):
 def test_disable_enable_json(client, frozen, path, disabled):
     r = client.post(path, data={"username": "alice"}, headers=JSON)
     assert r.status_code == 200, r.text
-    assert r.json() == {"username": "alice", "disabled": disabled}
+    if disabled:
+        assert r.headers["cache-control"] == "no-store"
+        assert r.json() == {
+            "username": "alice", "disabled": True, "authentication": "removed",
+            "termination": {"result": "unavailable", "targets": 0, "remaining": None, "new": None},
+        }
+    else:
+        assert r.json() == {"username": "alice", "disabled": False}
 
 
 @pytest.mark.parametrize("path", ["/ssm/disable", "/ssm/delete"])
@@ -485,9 +803,48 @@ def test_admin_entry_is_403(client, path):
     assert "root" in client.ssm.users and "root" in _store_names(client)
 
 
-@pytest.mark.parametrize("path", ["/ssm/disable", "/ssm/enable", "/ssm/delete"])
-def test_disable_enable_delete_html_redirects_to_stats(client, frozen, path):
-    r = client.post(path, data={"username": "alice"}, headers=HTML, follow_redirects=False)
+def test_disable_html_reports_saved_policy_and_rejects_retry_after_enable(client, frozen):
+    form = {"username": "alice"}
+    client.ssm.down = True
+    reply = client.post("/ssm/disable", data=form, headers=HTML)
+    assert reply.status_code == 502 and reply.headers["cache-control"] == "no-store"
+    assert "Disabled" in reply.text and "Could not verify" in reply.text
+    assert "Termination" in reply.text and "No attempt" in reply.text
+    assert "Mesh enrollment" in reply.text
+    assert "Retry enforcement" in reply.text
+    retry = reply.text.split('name="retry" value="')[1].split('"')[0]
+    client.ssm.down = False
+    client.post("/ssm/enable", data=form, headers=JSON).raise_for_status()
+    assert client.post("/ssm/disable", data={**form, "retry": retry}, headers=JSON).status_code == 409
+    assert not activity_row(client)["disabled"] and "alice" in client.ssm.users
+
+
+def test_delete_html_keeps_the_outcome_after_the_row_disappears(client):
+    reply = client.post("/ssm/delete", data={"username": "alice"}, headers=HTML).raise_for_status()
+    assert reply.headers["cache-control"] == "no-store"
+    assert "Deleted alice" in reply.text and "Removal verified in SSM" in reply.text
+    assert "Connection control unavailable" in reply.text and "Retry enforcement" not in reply.text
+    assert "alice" not in _store_names(client)
+
+
+@pytest.mark.parametrize("outcome", ["error", "still_present"])
+def test_delete_requires_verified_removal_and_sanitizes_failure(client, monkeypatch, caplog, outcome):
+    async def unsuccessful(name):
+        if outcome == "error":
+            raise ssm_api.SsmUnavailable("private-ssm-error")
+
+    monkeypatch.setattr(client.ssm, "remove_user", unsuccessful)
+    reply = client.post("/ssm/delete", data={"username": "alice"}, headers=JSON)
+    assert reply.status_code == 502 and reply.headers["cache-control"] == "no-store"
+    assert reply.json()["deleted"] is None
+    assert reply.json()["authentication"] == ("pending" if outcome == "still_present" else "uncertain")
+    assert reply.json()["termination"]["result"] == "not_attempted"
+    assert "private-ssm-error" not in reply.text + caplog.text
+    assert "alice" in _store_names(client) and "alice" in client.ssm.users
+
+
+def test_enable_html_redirects_to_stats(client, frozen):
+    r = client.post("/ssm/enable", data={"username": "alice"}, headers=HTML, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/ssm/server/v1/users"
 
 
@@ -495,6 +852,7 @@ def test_stats_lists_disabled_users_with_buttons(client, monkeypatch, frozen):
     _add_entry(client, "bob", disabled=True)
     _add_entry(client, "root", admin=True)
 
+    _live(client, "root", "stranger")
     client.ssm.stats_rows = [{"username": "alice"}, {"username": "root"}, {"username": "stranger"}]
     rows = client.get("/ssm/server/v1/users", headers=JSON).json()["users"]
     assert [(r["username"], r["disabled"]) for r in rows] == [
@@ -782,6 +1140,7 @@ def test_stats_page_shows_prefilled_warp_form(client, monkeypatch):
     store.update("alice", warp_key=WG_KEY, warp_ipv6="2606:4700::1/128")
     _add_entry(client, "bob")
 
+    _live(client, "bob", "stranger")
     client.ssm.stats_rows = [{"username": "alice"}, {"username": "bob"}, {"username": "stranger"}]
     json_rows = client.get("/ssm/server/v1/users", headers=JSON).json()["users"]
     assert all("warp_key" not in r for r in json_rows)  # stats JSON unchanged
@@ -844,6 +1203,7 @@ def test_stats_page_shows_mesh_form_above_warp_form(client, monkeypatch):
     store.update("alice", ts_auth_key="test-mesh-key")
     _add_entry(client, "bob")
 
+    _live(client, "bob", "stranger")
     client.ssm.stats_rows = [{"username": "alice"}, {"username": "bob"}, {"username": "stranger"}]
     json_rows = client.get("/ssm/server/v1/users", headers=JSON).json()["users"]
     assert all("ts_auth_key" not in r for r in json_rows)  # stats JSON unchanged
@@ -867,6 +1227,7 @@ def _dashboard_users(client):
 
 def test_collapsed_mesh_summary_distinguishes_saved_settings_from_live_only_users(mesh_client):
     client = mesh_client
+    _live(client, "live-only")
     client.ssm.stats_rows = [{"username": "live-only"}]
     _add_entry(client, "bob")
     assert _set_mesh(client, "private-alice-key").status_code == 200
@@ -1250,6 +1611,7 @@ def test_mesh_editor_reloads_alias_rows_and_warns_before_inheriting_without_a_ke
 def test_reset_live_name_and_browser_origin(client, monkeypatch):
     monkeypatch.setattr(ssm, "APP_HOST", "")
     name = "alice.smith"
+    _live(client, "alice.smith")
     client.ssm.stats_rows = [{"username": name, "uplinkBytes": 10, "downlinkBytes": 30}]
     form = {"username": name}
     page = client.get("/ssm/server/v1/users", headers=HTML)
@@ -1356,6 +1718,7 @@ def test_session_lifetime_and_credential_rotation(client, monkeypatch):
 
 
 def test_overview_summarizes_and_links_to_highest_total_user(client):
+    _live(client, "bob")
     client.ssm.stats_rows = [
         {"username": "alice", "downlinkBytes": 400, "tcpSessions": 3},
         {"username": "bob", "uplinkBytes": 750, "udpSessions": 2},
@@ -1370,4 +1733,340 @@ def test_overview_summarizes_and_links_to_highest_total_user(client):
     assert "alice" in no_traffic and "Traffic will appear here" in no_traffic
     assert "/ssm/reset-usage" not in no_traffic
     store.delete("alice")
+    client.ssm.users.clear()
     assert "No managed users yet" in client.get("/ssm/server/v1/users", headers=HTML).text
+
+
+def test_conflicting_import_warns_without_credentials_or_traffic(client, frozen):
+    live = ssm_key("x" * 20 + "==")
+    client.ssm.users["bob"] = {"username": "bob", "uPSK": live}
+    client.ssm.stats_rows = [{"username": "bob", "downlinkBytes": 555, "uPSK": live}]
+    assert _import(client, HEADER, BOB).status_code == 200
+    page = "/ssm/server/v1/users"
+    for headers in (HTML, JSON):
+        response = client.get(page, headers=headers)
+        assert "Identity mismatch" in response.text
+        assert all(secret not in response.text for secret in (live, "b" * 20 + "==", ssm_key("b" * 20 + "==")))
+        assert "555 B" not in response.text
+    bob = next(row for row in response.json()["users"] if row["username"] == "bob")
+    assert "downlinkBytes" not in bob and "uPSK" not in bob
+    assert client.ssm.users["bob"]["uPSK"] == live
+
+
+def test_directory_uses_exact_live_names_even_without_stats(client, frozen):
+    client.ssm.users["Alice"] = {"username": "Alice", "uPSK": "legacy-key"}
+    _add_entry(client, "missing")
+    _add_entry(client, "inactive", disabled=True)
+    rows = client.get("/ssm/server/v1/users", headers=JSON).json()["users"]
+    assert {u["username"]: u["identity"] for u in rows} == {
+        "alice": "Matched", "Alice": "SSM-only", "missing": "Missing from SSM", "inactive": "Inactive",
+    }
+    users = _dashboard_users(client)
+    assert "SSM-only" in users["Alice"][0] and "Missing from SSM" in users["missing"][0]
+    assert "SSM-only" not in users["inactive"][0]
+    assert "Alice," not in client.get("/ssm/export", headers=ADMIN).text
+
+
+def _assert_profile_denied(client, params):
+    profile = client.get("/c", params=params)
+    assert profile.status_code == 400
+    assert profile.json() == {"detail": "User verification failed or quota exceeded."}
+    help_page = client.get("/help", params=params)
+    assert help_page.status_code == 404
+    assert help_page.json() == client.get("/no-such-page").json()
+
+
+def test_expiry_before_sweep_and_renewal_of_admin_profile(mesh_client, monkeypatch, frozen):
+    client = mesh_client
+    expiry = frozen + timedelta(seconds=1)
+    store.update("alice", admin=True, expires_at=expiry.isoformat(), ts_auth_key="private-mesh")
+    client.get("/c", params=ALICE_PROFILE).raise_for_status()
+    monkeypatch.setattr(lifecycle, "now", lambda: expiry)
+    _assert_profile_denied(client, ALICE_PROFILE)
+    row = activity_row(client)
+    assert row["identity"] == "Matched" and row["expired"] and row["last_fetch"] == frozen.isoformat()
+
+    client.post("/ssm/renew", data={"username": "alice", "months": 1}, headers=JSON).raise_for_status()
+    client.get("/help", params=ALICE_PROFILE).raise_for_status()
+    assert activity_row(client)["last_fetch"] == frozen.isoformat()
+    profile = client.get("/c", params=ALICE_PROFILE).raise_for_status()
+    assert "private-mesh" in profile.text and '"Full"' in profile.text
+    assert activity_row(client)["last_fetch"] == expiry.isoformat()
+
+
+def test_failed_ssm_removal_and_renewal_leave_disabled_profile_blocked(mesh_client, monkeypatch, frozen):
+    client = mesh_client
+    form = {"username": "alice"}
+
+    async def fail_removal(username):
+        raise ssm_api.SsmUnavailable("removal failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(client.ssm, "remove_user", fail_removal)
+        reply = client.post("/ssm/disable", data=form, headers=JSON)
+        assert reply.status_code == 502
+        assert reply.json()["disabled"] and reply.json()["authentication"] == "pending"
+        assert reply.json()["termination"]["result"] == "not_attempted"
+        _assert_profile_denied(client, ALICE_PROFILE)
+        row = activity_row(client)
+        assert row["identity"] == "Matched" and row["disabled"] and row["last_fetch"] is None
+    client.post("/ssm/renew", data={**form, "months": 1}, headers=JSON).raise_for_status()
+    _assert_profile_denied(client, ALICE_PROFILE)
+    assert activity_row(client)["disabled"]
+
+
+def test_ssm_outage_denies_both_responses_without_stamping_fetch(mesh_client):
+    mesh_client.ssm.down = True
+    _assert_profile_denied(mesh_client, ALICE_PROFILE)
+    mesh_client.ssm.down = False
+    assert activity_row(mesh_client)["last_fetch"] is None
+
+
+def test_ssm_only_profile_uses_stored_settings_only_after_matching_import(mesh_client, frozen):
+    client = mesh_client
+    _live(client, "bob")
+    params = {"j": "bob", "k": "b" * 20 + "==", "dp": "/q"}
+    client.get("/help", params=params).raise_for_status()
+    profile = client.get("/c", params=params).raise_for_status()
+    assert all(value not in profile.text for value in ('"Full"', "ts-ep", "warp-ep"))
+    row = activity_row(client, "bob")
+    assert row["identity"] == "SSM-only" and row["last_fetch"] is None
+    _import(client, HEADER, f"bob,{params['k']},true,,false,,").raise_for_status()
+    assert '"Full"' in client.get("/c", params=params).raise_for_status().text
+    assert activity_row(client, "bob")["last_fetch"] == frozen.isoformat()
+
+
+@pytest.mark.parametrize("options", [{}, {"ts.via": ALIASES[0]}], ids=["profile", "mesh-validation-error"])
+def test_profile_in_progress_cannot_outlive_same_key_reimport(mesh_client, monkeypatch, frozen, options):
+    client = mesh_client
+    psk = ALICE_PROFILE["k"]
+    store.update("alice", ts_auth_key="old-mesh-key")
+
+    def download_rules(url):
+        client.post("/ssm/delete", data={"username": "alice"}, headers=JSON).raise_for_status()
+        _import(client, HEADER, f"alice,{psk},false,,false,,").raise_for_status()
+        return {"domain_suffix": ["example.org"]}
+
+    monkeypatch.setattr(main, "build_profile", partial(main.build_profile, fetch_rules=download_rules))
+    response = client.get("/c", params={**ALICE_PROFILE, **options, "r4": "https://raw.githubusercontent.com/rules.json"})
+    assert response.status_code == 400
+    assert response.json() == {"detail": "User verification failed or quota exceeded."}
+    assert activity_row(client)["last_fetch"] is None
+    fresh = client.get("/c", params=ALICE_PROFILE)
+    assert fresh.status_code == 200 and "old-mesh-key" not in fresh.text
+    assert activity_row(client)["last_fetch"] == frozen.isoformat()
+
+
+def test_unrenderable_profile_does_not_advance_last_fetch(mesh_client, monkeypatch):
+    # A remote rule set can contain an escaped surrogate that JSON loads but UTF-8 cannot encode.
+    def download_rules(url):
+        return {"domain_suffix": ["\ud800"]}
+
+    monkeypatch.setattr(main, "build_profile", partial(main.build_profile, fetch_rules=download_rules))
+    params = {**ALICE_PROFILE, "r4": "https://raw.githubusercontent.com/rules.json"}
+    response = TestClient(app, raise_server_exceptions=False).get("/c", params=params)
+    assert response.status_code == 500
+    assert activity_row(mesh_client)["last_fetch"] is None
+
+
+def test_help_expires_while_rendering(client, monkeypatch, frozen):
+    from jinja2 import FunctionLoader
+
+    expiry = frozen + timedelta(seconds=1)
+    store.update("alice", expires_at=expiry.isoformat(), ts_exit_node="private-gateway")
+
+    def load_help(name):
+        monkeypatch.setattr(lifecycle, "now", lambda: expiry)
+        return Path("templates", name).read_text()
+
+    monkeypatch.setattr(main.templates.env, "loader", FunctionLoader(load_help))
+    monkeypatch.setattr(main.templates.env, "cache", None)
+    response = client.get("/help", params={"j": "alice", "k": "a" * 20 + "=="})
+    assert response.status_code == 404
+    assert response.json() == client.get("/no-such-page").json()
+
+
+def test_disputed_import_refuses_both_keys_without_revealing_settings(mesh_client):
+    client = mesh_client
+    _live(client, "bob")
+    stored = "x" * 20 + "=="
+    _import(client, HEADER, f"bob,{stored},true,,false,{WG_KEY},2606::1/128").raise_for_status()
+    store.update("bob", ts_auth_key="private-mesh", ts_exit_node="private-gateway")
+    for key in ("b" * 20 + "==", stored):
+        _assert_profile_denied(client, {"j": "bob", "k": key, "dp": "/q", "r6": "https://example.org/rules"})
+    row = activity_row(client, "bob")
+    assert row["identity"] == "Identity mismatch" and row["last_fetch"] is None
+
+
+def test_old_actions_rejected_after_same_key_reimport(client, frozen, monkeypatch):
+    page = "/ssm/server/v1/users"
+    form = {"username": "alice"}
+    original = client.get(page, headers=JSON).json()["users"][0]
+    stale = {**form, "identity_ref": original["identity_ref"]}
+    assert f'name="identity_ref" value="{stale["identity_ref"]}"' in _dashboard_users(client)["alice"][1]
+    assert client.post("/ssm/delete", data=stale, headers=JSON).status_code == 200
+    admin = f"alice,{'a' * 20}==,true,,false,,"
+    assert _import(client, HEADER, admin).status_code == 200
+    for action, fields in (("admin", {"admin": "false"}), ("expiry", {"expires_at": "2020-01-01"}),
+                           ("disable", {}), ("delete", {}), ("mesh", {"ts_auth_key": "stale"}),
+                           ("mesh-routing", {}), ("warp", {}), ("renew", {"months": 1}), ("reset-usage", {})):
+        result = client.post("/ssm/" + action, data={**stale, **fields}, headers=JSON)
+        assert result.status_code == 409, (action, result.text)
+    monkeypatch.setattr(lifecycle, "now", lambda: frozen.replace(year=2030))
+    replacement = client.get(page, headers=JSON).json()["users"][0]
+    assert replacement["identity_ref"] != stale["identity_ref"]
+    assert replacement["ambiguous"] is True
+    assert "Username reused" in _dashboard_users(client)["alice"][0]
+    assert admin in client.get("/ssm/export", headers=ADMIN).text
+    assert "alice" in client.ssm.users
+
+
+def test_dispute_remains_ambiguous_until_a_new_proxy_boot(client, tmp_path, monkeypatch):
+    from app import usage
+
+    monkeypatch.setattr(usage, "SSM_CACHE", tmp_path / "ssm-cache.json")
+    page = "/ssm/server/v1/users"
+    client.ssm.users["alice"]["uPSK"] = "x" * 24
+    row = client.get(page, headers=JSON).json()["users"][0]
+    assert row["ambiguous"] and row["identity"] == "Identity mismatch"
+    client.ssm.users["alice"]["uPSK"] = "a" * 24
+    row = TestClient(app).get(page, headers=JSON).json()["users"][0]
+    assert row["ambiguous"] and row["identity"] == "Matched"
+    boots = tmp_path / "ssm-boots"
+    boots.write_text("e" * 64 + "\n")  # First readable checkpoint may be from the same boot.
+    assert client.get(page, headers=JSON).json()["users"][0]["ambiguous"]
+    boots.write_text(boots.read_text() + "f" * 64 + "\n")
+    assert not client.get(page, headers=JSON).json()["users"][0]["ambiguous"]
+
+
+def test_ssm_only_form_cannot_delete_a_matching_import(client):
+    _live(client, "bob")
+    page = "/ssm/server/v1/users"
+    before = next(u for u in client.get(page, headers=JSON).json()["users"] if u["username"] == "bob")
+    assert _import(client, HEADER, BOB).status_code == 200
+    stale = {"username": "bob", "identity_ref": before["identity_ref"]}
+    assert client.post("/ssm/delete", headers=JSON, data=stale).status_code == 409
+    after = next(u for u in client.get(page, headers=JSON).json()["users"] if u["username"] == "bob")
+    assert after["identity"] == "Matched" and not after["ambiguous"]
+    assert client.get("/help", params={"j": "bob", "k": "b" * 20 + "=="}).status_code == 200
+
+
+def test_renewal_form_targets_the_displayed_record(client):
+    page = client.get("/ssm/form", headers=HTML)
+    ref = client.get("/ssm/server/v1/users", headers=JSON).json()["users"][0]["identity_ref"]
+    assert f'<option value="{ref}">alice</option>' in page.text
+    data = {"identity_ref": ref, "months": 1}
+    assert client.post("/ssm/renew", headers=HTML, data=data).status_code == 200
+    assert client.post("/ssm/delete", headers=JSON, data={"username": "alice"}).status_code == 200
+    assert client.post("/ssm/create", headers=JSON, data={"username": "alice"}).status_code == 200
+    assert client.post("/ssm/renew", headers=HTML, data=data).status_code == 409
+
+
+def test_bulk_reset_from_an_old_dashboard_does_not_reset_a_replacement(client):
+    import re
+
+    html = client.get("/ssm/server/v1/users", headers=HTML).text
+    ref = re.search(r'name="directory_ref" value="([^"]+)"', html)[1]
+    assert client.post("/ssm/reset-all-usage", headers=JSON, data={"directory_ref": ref}).status_code == 200
+    assert client.post("/ssm/delete", headers=JSON, data={"username": "alice"}).status_code == 200
+    assert client.post("/ssm/create", headers=JSON, data={"username": "alice"}).status_code == 200
+    client.ssm.stats_rows = [{"username": "alice", "downlinkBytes": 300}]
+    assert client.post("/ssm/reset-all-usage", headers=JSON, data={"directory_ref": ref}).status_code == 409
+    row = client.get("/ssm/server/v1/users", headers=JSON).json()["users"][0]
+    assert row["downlinkBytes"] == 300 and row["ambiguous"]
+
+
+def test_failed_ssm_check_does_not_lose_disable_policy(mesh_client):
+    mesh_client.ssm.down = True
+    form = {"username": "alice"}
+    reply = mesh_client.post("/ssm/disable", headers=JSON, data=form)
+    assert reply.status_code == 502
+    assert reply.json()["disabled"] and reply.json()["authentication"] == "uncertain"
+    assert reply.json()["termination"]["result"] == "not_attempted"
+    mesh_client.ssm.down = False
+    assert mesh_client.get("/c", params=ALICE_PROFILE).status_code == 400
+    assert mesh_client.get("/help", params=ALICE_PROFILE).status_code == 404
+    assert mesh_client.get("/ssm/server/v1/users", headers=JSON).json()["users"][0]["disabled"]
+
+
+def test_profile_check_alone_can_observe_a_dispute(client):
+    client.ssm.users["alice"]["uPSK"] = "x" * 24
+    assert client.get("/help", params={"j": "alice", "k": "a" * 20 + "=="}).status_code == 404
+    client.ssm.users["alice"]["uPSK"] = "a" * 24
+    row = client.get("/ssm/server/v1/users", headers=JSON).json()["users"][0]
+    assert row["identity"] == "Matched" and row["ambiguous"]
+
+
+def test_reset_refuses_a_restart_during_live_identity_check(client, monkeypatch, tmp_path):
+    from app import usage
+
+    monkeypatch.setattr(usage, "SSM_CACHE", tmp_path / "ssm-cache.json")
+    client.ssm.stats_rows = [{"username": "alice", "uplinkBytes": 80}]
+
+    async def restarted(name):
+        (tmp_path / "ssm-boots").write_text("a" * 64 + "\n")
+        return client.ssm.users[name]
+
+    monkeypatch.setattr(client.ssm, "get_user", restarted)
+    assert client.post("/ssm/reset-usage", headers=JSON, data={"username": "alice"}).status_code == 502
+    assert client.get("/ssm/server/v1/users", headers=JSON).json()["users"][0]["uplinkBytes"] == 80
+
+
+@pytest.mark.parametrize("intervening", ["changed", "absent"])
+def test_ssm_only_replacement_invalidates_even_a_returning_key(client, intervening):
+    page = "/ssm/server/v1/users"
+
+    def bob():
+        return next(row for row in client.get(page, headers=JSON).json()["users"] if row["username"] == "bob")
+
+    _live(client, "bob")
+    old = bob()["identity_ref"]
+    if intervening == "changed":
+        client.ssm.users["bob"]["uPSK"] = "x" * 24
+    else:
+        del client.ssm.users["bob"]
+    assert client.get(page, headers=JSON).status_code == 200
+    _live(client, "bob")
+    current = bob()
+    assert current["ambiguous"] and current["identity_ref"] != old
+    data = {"username": "bob", "identity_ref": old}
+    assert client.post("/ssm/delete", headers=JSON, data=data).status_code == 409
+    assert "bob" in client.ssm.users
+
+
+@pytest.mark.parametrize("body", [b"{}", b"null", b"not JSON"])
+def test_disable_needs_positive_ssm_absence_and_binds_json_retry(client, monkeypatch, body):
+    import httpx
+
+    def ssm(request):
+        return httpx.Response(200, content=body)
+
+    with monkeypatch.context() as patch:
+        real = httpx.AsyncClient
+        patch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(ssm), **kw))
+        patch.setattr(ssm_api, "client", ssm_api.HttpSsm("http://ssm"))
+        reply = client.post("/ssm/disable", headers=JSON, data={"username": "alice"})
+        assert reply.status_code == 502
+        assert reply.json()["disabled"] and reply.json()["authentication"] == "uncertain"
+        assert reply.json()["termination"]["result"] == "not_attempted"
+    form = {"username": "alice", "retry": reply.json()["retry"]}
+    assert client.post("/ssm/disable", headers=JSON, data=form).json()["authentication"] == "removed"
+    stale = client.post("/ssm/disable", headers=JSON, data=form)
+    assert stale.status_code == 409 and stale.headers["cache-control"] == "no-store"
+
+
+def test_expiry_report_preserves_policy_during_outage_and_rejects_cross_origin_retry(client, frozen):
+    form = {"username": "alice", "expires_at": "2020-01-01"}
+    client.ssm.down = True
+    reply = client.post("/ssm/expiry", data=form, headers=HTML)
+    assert reply.status_code == 502 and reply.headers["cache-control"] == "no-store"
+    assert "Expired" in reply.text and "Could not verify" in reply.text and "No attempt" in reply.text
+    assert 'action="/ssm/expiry"' in reply.text and "ssm-api is down" not in reply.text
+    retry = reply.text.split('name="retry" value="')[1].split('"')[0]
+    client.ssm.down = False
+    assert activity_row(client)["expired"]
+    data = {"username": "alice", "retry": retry}
+    assert client.post("/ssm/expiry", data=data, headers={**JSON, "Origin": "https://other.test"}).status_code == 403
+    result = client.post("/ssm/expiry", data=data, headers=JSON).raise_for_status().json()
+    assert result["authentication"] == "removed" and result["expires_at"] == "2020-01-01T00:00:00+00:00"
+    assert "alice" not in client.ssm.users

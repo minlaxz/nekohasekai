@@ -13,7 +13,7 @@ from app.utils import ssm_key
 def ssm(user_store, fake_ssm):
     """alice: a live Managed user, in the store and in ssm-api."""
     store.add(name="alice", password="a" * 20 + "==")
-    fake_ssm.users["alice"] = {"username": "alice"}
+    fake_ssm.users["alice"] = {"username": "alice", "uPSK": "a" * 24}
     return fake_ssm
 
 
@@ -45,7 +45,7 @@ def test_reconcile_removes_expired_and_adds_live(ssm, frozen):
 
 def test_reconcile_keeps_disabled_users_out(ssm, frozen):
     _add("bob", disabled=True)
-    ssm.users["bob"] = {"username": "bob"}
+    ssm.users["bob"] = {"username": "bob", "uPSK": "b" * 24}
     _add("carol", disabled=True, expires_at="2026-01-01T00:00:00+00:00")
     _add("dan", disabled=False)
     asyncio.run(lifecycle.reconcile())
@@ -91,12 +91,12 @@ def test_expired_and_out(frozen, fields, expired, out):
 
 
 def test_record_fetch_stores_now(ssm, frozen):
-    lifecycle.record_fetch("alice")
+    lifecycle.record_fetch(store.get("alice"))
     assert store.get("alice")["last_fetch"] == "2026-10-05T12:00:00+00:00"
 
 
 def test_record_fetch_for_a_user_with_no_record_is_a_no_op(ssm, frozen):
-    lifecycle.record_fetch("stranger")
+    lifecycle.record_fetch({})
     assert store.get("stranger") is None
 
 
@@ -257,11 +257,13 @@ def test_set_expiry_does_not_enable(ssm, frozen):
 
 def test_disable_takes_the_user_out_and_keeps_the_record(ssm, frozen):
     store.update("alice", expires_at="2026-12-01T00:00:00+00:00")
-    entry = asyncio.run(lifecycle.disable("alice"))
-    assert entry["disabled"] is True and store.get("alice") == entry
+    assert asyncio.run(lifecycle.disable("alice")).authentication == "removed"
+    entry = store.get("alice")
+    assert entry and entry["disabled"] is True
     assert (entry["password"], entry["expires_at"]) == ("a" * 20 + "==", "2026-12-01T00:00:00+00:00")
     assert "alice" not in ssm.users
-    assert asyncio.run(lifecycle.disable("alice")) == entry  # repeat: no-op
+    assert asyncio.run(lifecycle.disable("alice")).authentication == "removed"
+    assert store.get("alice") == entry
 
 
 def test_disable_admin_entry_raises_admin_entry(ssm):
@@ -384,7 +386,7 @@ KEY_CHANGES = [
 def test_key_change_allowed_on_admin_entries_and_leaves_ssm_api_alone(ssm, change):
     _add("root", admin=True)
     _add("bob", expires_at="2026-01-01T00:00:00+00:00")  # Expired, still in ssm-api: no Reconcile
-    ssm.users["bob"] = {"username": "bob"}
+    ssm.users["bob"] = {"username": "bob", "uPSK": "b" * 24}
     assert change("root")["name"] == "root"
     change("bob")
     assert set(ssm.users) == {"alice", "bob"}
@@ -547,6 +549,7 @@ def test_alias_migration_preserves_existing_mesh_settings(tmp_path, monkeypatch)
     command.upgrade(cfg, "0005")
     engine = create_engine(url)
     with engine.begin() as connection:
+        connection.exec_driver_sql("INSERT INTO usage_baselines VALUES ('alice', 42, 17, 0, 0, NULL, 0)")
         connection.exec_driver_sql("""
             INSERT INTO users (name, password, admin, disabled, ts_auth_key, ts_advertise_routes,
                                ts_accept_routes, ts_exit_node, ts_advertise_exit_node)
@@ -558,8 +561,116 @@ def test_alias_migration_preserves_existing_mesh_settings(tmp_path, monkeypatch)
     monkeypatch.setattr(store, "engine", engine)
     _add("carol")
     alice, bob, carol = store.records()
+    assert len({alice["identity_ref"], bob["identity_ref"], carol["identity_ref"]}) == 3
     assert alice["password"] == "psk" and alice["ts_auth_key"] == "key"
     assert alice["ts_advertise_routes"] == "192.168.1.0/24,fd00::/64"
     assert alice["ts_accept_routes"] and alice["ts_exit_node"] == "gateway"
     assert bob["ts_auth_key"] == "other-key" and bob["ts_advertise_exit_node"]
     assert alice["ts_via"] == bob["ts_via"] == carol["ts_via"] == []
+
+    command.downgrade(cfg, "0006")
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT name, uplink, downlink FROM usage_baselines").all() == [("alice", 42, 17)]
+        assert connection.exec_driver_sql(
+            "SELECT name, password, ts_auth_key FROM users ORDER BY name"
+        ).fetchall() == [("alice", "psk", "key"), ("bob", "other", "other-key"), ("carol", "c" * 20 + "==", None)]
+
+
+def test_last_activity_migration_round_trips_existing_user_and_usage_state(tmp_path):
+    from alembic import command
+    from alembic.config import Config
+    from sqlmodel import create_engine
+
+    url = f"sqlite:///{tmp_path / 'activity.db'}"
+    cfg = Config("alembic.ini")
+    cfg.set_main_option("sqlalchemy.url", url)
+    command.upgrade(cfg, "0007")
+    engine = create_engine(url)
+    with engine.begin() as connection:
+        connection.exec_driver_sql("""
+            INSERT INTO users (name, password, admin, disabled, expires_at, ts_auth_key,
+                               ts_advertise_routes, ts_accept_routes, ts_exit_node, ts_advertise_exit_node,
+                               ts_via, warp_key, warp_ipv6, last_fetch)
+            VALUES ('alice', 'aaaaaaaaaaaaaaaaaaaa==', 0, 1, '2027-01-01T00:00:00+00:00', 'mesh-key',
+                    '192.168.1.0/24', 1, NULL, 0, '["7,192.168.1.100,10.0.0.100"]',
+                    'warp-key', 'fd00::2', '2026-10-05T12:00:00+00:00')
+        """)
+        connection.exec_driver_sql("INSERT INTO usage_baselines VALUES ('alice', 42, 17, 20, 10, 'checkpoint', 65)")
+        connection.exec_driver_sql("INSERT INTO ambiguous_names VALUES ('alice', 65)")
+        original = {
+            table: connection.exec_driver_sql(f"SELECT * FROM {table}").all()
+            for table in ("users", "usage_baselines", "ambiguous_names")
+        }
+
+    command.upgrade(cfg, "head")
+    with engine.begin() as connection:
+        assert connection.exec_driver_sql("SELECT last_activity FROM users").scalar_one() is None
+        connection.exec_driver_sql("UPDATE users SET last_activity = '2026-10-05T13:00:00+00:00'")
+    command.downgrade(cfg, "0007")
+    with engine.connect() as connection:
+        for table, rows in original.items():
+            assert connection.exec_driver_sql(f"SELECT * FROM {table}").all() == rows
+    command.upgrade(cfg, "head")
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT last_activity FROM users").scalar_one() is None
+    engine.dispose()
+
+
+def test_conflicting_disabled_import_never_removes_or_rotates_live_key(ssm, frozen):
+    live = {"username": "bob", "uPSK": "x" * 24}
+    ssm.users["bob"] = live.copy()
+    assert _import(HEADER, BOB.replace(",,false", ",,true")) == ["bob"]
+    assert ssm.users["bob"] == live
+    asyncio.run(lifecycle.reconcile())
+    assert asyncio.run(lifecycle.disable("bob")).authentication == "mismatch"
+    assert ssm.users["bob"] == live
+    for change in (lifecycle.enable, lifecycle.delete, lambda name: lifecycle.renew(name, 1)):
+        with pytest.raises(lifecycle.IdentityMismatch):
+            asyncio.run(change("bob"))
+        assert ssm.users["bob"] == live
+    assert BOB.replace(",,false", ",,true") in lifecycle.export_csv()
+
+
+def test_delayed_fetch_cannot_stamp_a_reimport_even_with_identical_credentials(ssm, frozen):
+    original = asyncio.run(lifecycle.profile_record("alice", "a" * 20 + "==", 100))
+    csv = lifecycle.export_csv()
+    asyncio.run(lifecycle.delete("alice"))
+    asyncio.run(lifecycle.import_csv(csv))
+    lifecycle.record_fetch(original)
+    replacement = asyncio.run(lifecycle.profile_record("alice", "a" * 20 + "==", 100))
+    assert replacement["last_fetch"] is None
+
+
+def test_queued_action_cannot_demote_a_reimported_admin(ssm, monkeypatch):
+    from app import usage
+
+    async def race():
+        started, resume = asyncio.Event(), asyncio.Event()
+        remove = ssm.remove_user
+
+        async def delayed_remove(name):
+            started.set()
+            await resume.wait()
+            await remove(name)
+
+        monkeypatch.setattr(ssm, "remove_user", delayed_remove)
+        deleting = asyncio.create_task(lifecycle.delete("alice"))
+        await started.wait()
+        admin = f"alice,{'a' * 20}==,true,,false,,"
+        importing = asyncio.create_task(lifecycle.import_csv(f"{HEADER}\n{admin}\n"))
+        demoting = asyncio.create_task(lifecycle.set_admin("alice", False))
+        resetting = asyncio.create_task(lifecycle.reset_all_usage())
+        fetching = asyncio.create_task(lifecycle.profile_record("alice", "a" * 20 + "==", 100))
+        await asyncio.sleep(0)
+        resume.set()
+        await deleting
+        assert await importing == ["alice"]
+        results = await asyncio.gather(demoting, resetting, fetching, return_exceptions=True)
+        assert all(isinstance(result, lifecycle.StaleIdentity) for result in results)
+        with pytest.raises(lifecycle.AdminEntry):
+            await lifecycle.delete("alice")
+        assert admin in lifecycle.export_csv()
+        assert ssm.users["alice"]["uPSK"] == "a" * 24
+
+    monkeypatch.setattr(usage, "counter_lock", asyncio.Lock())
+    asyncio.run(race())

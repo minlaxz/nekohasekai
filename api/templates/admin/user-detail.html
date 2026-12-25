@@ -1,4 +1,7 @@
-{% macro username() %}<input type="hidden" name="username" value="{{ user.username }}">{% endmacro %}
+{% macro username() %}
+  <input type="hidden" name="username" value="{{ user.username }}">
+  <input type="hidden" name="identity_ref" value="{{ user.identity_ref }}">
+{% endmacro %}
 {% macro key_field(name, label, value, field_id) %}
   <div class="key-field">
     <label for="{{ field_id }}">{{ label }}</label>
@@ -94,6 +97,14 @@
     <div class="toolbar"><button class="primary">Save Mesh routing</button><small role="status"></small></div>
   </form>
 {% else %}<p>Keys &mdash; no stored user record.</p>{% endif %}
+{% if show_disconnect and not user.ambiguous and not (entry and entry.admin) %}
+  <div class="toolbar">
+    <button type="button" data-disconnect-for="{{ user.identity_ref }}" data-username="{{ user.username }}" disabled>Disconnect user</button>
+    <small role="status">Waiting for a complete observation.</small>
+  </div>
+{% endif %}
+<p class="muted">Cached profiles can still authenticate until SSM removes the user.
+  Revoking Shadowsocks access leaves Mesh enrollment intact. Revoke enrolled devices separately in Headscale.</p>
 <div class="toolbar">
   {% if user.username in counter_names and not user.expired and not user.disabled %}
     <form method="post" action="/ssm/reset-usage" onsubmit='return confirm({{ ("Reset usage for " ~ user.username ~ "?") | tojson }})'>
