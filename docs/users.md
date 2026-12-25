@@ -36,9 +36,11 @@ Choose **Reset usage** in one user’s row or **Reset all usage** beside **Renew
 
 Passwords must be unique per user; a shared one makes sing-box treat the entries as one user.
 
-Expiry (`expires_at`, ISO 8601, no zone = UTC): past it the user is removed from ssm-api within a minute and can no longer connect or fetch a profile; the record, name and password stay. No Expiry means never. Created users get the months chosen at create plus a 3-day Trial period; `/ssm/renew` pushes it forward.
+At Expiry (`expires_at`, ISO 8601, no zone = UTC), the API immediately refuses profile and help requests. It keeps the record, name and password. No Expiry means never. Created users get the months chosen at create plus a 3-day Trial period. Renewal extends Expiry and keeps the same link.
 
-Disabled: the user is kept out of ssm-api like an expired one, whatever the Expiry; `/ssm/enable` clears it.
+Disabling a user blocks both requests regardless of Expiry. Renewal leaves a disabled user disabled. Use `/ssm/enable` to restore access once the user has a valid Expiry or no Expiry.
+
+A cached profile can still authenticate to Shadowsocks until ssm-api removes the user. The API attempts removal on disable and checks for expired users at startup and every minute. Outages can delay removal, and existing connections may continue. Revoking Shadowsocks access leaves Mesh enrollment intact. Revoke enrolled devices separately in Headscale.
 
 Use the eye icon inside a Mesh or WARP key field to reveal or hide just that key.
 

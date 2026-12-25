@@ -24,7 +24,7 @@ def seen(monkeypatch, user_store):
         seen.update(kwargs)
         return {}
 
-    monkeypatch.setattr(main, "verify_user", lambda j, k: {})
+    monkeypatch.setattr(main, "verify_user", lambda j, k, **_: {})
     monkeypatch.setattr(main, "load_template", dict)
     monkeypatch.setattr(main, "build_profile", build_profile)
     return seen
@@ -83,8 +83,7 @@ def profile(monkeypatch):
     template = main.load_template(Path(__file__).resolve().parents[2] / "scaffolds/client")
     user = {"ts_auth_key": "tskey-test", "admin": True}
     monkeypatch.setattr(main, "load_template", lambda: template)
-    monkeypatch.setattr(main, "verify_user", lambda j, k: user)
-    monkeypatch.setattr(main.lifecycle, "record_fetch", lambda j: None)
+    monkeypatch.setattr(main, "verify_user", lambda j, k, **_: user)
     monkeypatch.setattr(main, "build_profile", partial(
         main.build_profile, control_url="https://hs.example",
         fetch_rules=lambda url: {"domain_suffix": ["example.org"]},

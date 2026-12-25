@@ -97,6 +97,8 @@
     <div class="toolbar"><button class="primary">Save Mesh routing</button><small role="status"></small></div>
   </form>
 {% else %}<p>Keys &mdash; no stored user record.</p>{% endif %}
+<p class="muted">Cached profiles can still authenticate until SSM removes the user.
+  Revoking Shadowsocks access leaves Mesh enrollment intact. Revoke enrolled devices separately in Headscale.</p>
 <div class="toolbar">
   {% if user.username in counter_names and not user.expired and not user.disabled %}
     <form method="post" action="/ssm/reset-usage" onsubmit='return confirm({{ ("Reset usage for " ~ user.username ~ "?") | tojson }})'>

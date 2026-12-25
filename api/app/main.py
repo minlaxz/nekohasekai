@@ -2,7 +2,8 @@ import inspect
 import logging
 import os
 import urllib.parse
-from contextlib import asynccontextmanager
+from collections.abc import Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from typing import Any, Callable, Dict, Type, Union
 
@@ -190,11 +191,27 @@ def read_root(request: Request):
     return templates.TemplateResponse(request, "index.html")
 
 
-def verify_user(username: str, psk: str) -> dict:
+def verify_user(username: str, psk: str, *, prepared: dict | None = None, mark_fetch: bool = False) -> dict:
     try:
-        return anyio.from_thread.run(lifecycle.profile_record, username, psk, utils.APP_DEFAULT_QUOTA_IN_BYTES)
+        return anyio.from_thread.run(
+            lifecycle.profile_record, username, psk, utils.APP_DEFAULT_QUOTA_IN_BYTES, prepared, mark_fetch,
+        )
     except (lifecycle.UserNotFound, lifecycle.IdentityMismatch, lifecycle.StaleIdentity, ValueError, SsmUnavailable):
         raise HTTPException(status_code=400, detail="User verification failed or quota exceeded.") from None
+
+
+@contextmanager
+def authorized_profile(username: str, psk: str, *, mark_fetch: bool = False) -> Iterator[dict]:
+    """Recheck after rendering without holding the membership lock across rule downloads."""
+    user = verify_user(username, psk)
+    try:
+        yield user
+    except HTTPException:
+        # A validation error can disclose saved Mesh settings too.
+        verify_user(username, psk, prepared=user)
+        raise
+    else:
+        verify_user(username, psk, prepared=user, mark_fetch=mark_fetch)
 
 
 @app.get(
@@ -312,28 +329,26 @@ def read_config(
     )
     logging.info(f"Received request: {j}-{real_ip}")
 
-    user = verify_user(j, k)
-    config = build_profile(
-        load_template(),
-        user,
-        username=j,  # Required
-        psk=k,  # Required
-        log_level=ll,
-        dns_host=dh,
-        dns_sni=dn,
-        dns_path=dp,
-        dns_detour=dd,
-        dns_final=df,
-        dns_resolver=dr,
-        rules_url=r4,
-        rules_detour=rd,
-        rules_v6_url=r6,
-        user_ips=",".join(rr_ip_cidr),
-        mesh_options=mesh_options,
-        via=via,
-    )
-    lifecycle.record_fetch(user)
-    return config
+    with authorized_profile(j, k, mark_fetch=True) as user:
+        return build_profile(
+            load_template(),
+            user,
+            username=j,  # Required
+            psk=k,  # Required
+            log_level=ll,
+            dns_host=dh,
+            dns_sni=dn,
+            dns_path=dp,
+            dns_detour=dd,
+            dns_final=df,
+            dns_resolver=dr,
+            rules_url=r4,
+            rules_detour=rd,
+            rules_v6_url=r6,
+            user_ips=",".join(rr_ip_cidr),
+            mesh_options=mesh_options,
+            via=via,
+        )
 
 
 @app.get(
@@ -355,17 +370,17 @@ def read_user(request: Request, j: str = "", k: str = ""):
 def read_help(request: Request, j: str = "", k: str = ""):
     """Help page: every `/c` param with its meaning and default. Valid `j`/`k`
     only; anyone else gets the same 404 as an unknown path."""
-    try:
-        user = verify_user(j, k)
-    except HTTPException:
-        raise HTTPException(status_code=404)
     defaults = {
         name: p.default
         for name, p in inspect.signature(read_config).parameters.items()
         if name not in ("request", "j", "k")
     }
     config_url = f"https://{APP_HOST}/c?" + urllib.parse.urlencode({"j": j, "k": k})
-    return templates.TemplateResponse(request, "help.html", {
-        "defaults": defaults, "mesh": mesh_defaults(user), "config_url": config_url,
-        "via": user.get("ts_via", []), "has_mesh_key": bool(user.get("ts_auth_key")),
-    })
+    try:
+        with authorized_profile(j, k) as user:
+            return templates.TemplateResponse(request, "help.html", {
+                "defaults": defaults, "mesh": mesh_defaults(user), "config_url": config_url,
+                "via": user.get("ts_via", []), "has_mesh_key": bool(user.get("ts_auth_key")),
+            })
+    except HTTPException:
+        raise HTTPException(status_code=404) from None

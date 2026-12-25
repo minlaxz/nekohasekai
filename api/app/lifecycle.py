@@ -200,7 +200,9 @@ async def _checked_live(username: str, entry: dict | None, ref: str | None = Non
     return live
 
 
-async def profile_record(username: str, psk: str, quota: int) -> dict:
+async def profile_record(
+    username: str, psk: str, quota: int, prepared: dict | None = None, mark_fetch: bool = False,
+) -> dict:
     """Return only the settings verified with the live credential. SSM-only users have none."""
     async with _target(username, None) as entry:
         live = await _checked_live(username, entry)
@@ -210,6 +212,13 @@ async def profile_record(username: str, psk: str, quota: int) -> dict:
             raise UserNotFound(username)
         if usage.used_bytes(live) > quota:
             raise UserNotFound(username)
+        if prepared is not None:
+            # Rule downloads run outside the lock. Even a same-key reimport
+            # must not receive a profile built for the previous User record.
+            if prepared.get("identity_ref") != (entry or {}).get("identity_ref"):
+                raise StaleIdentity()
+            if mark_fetch:
+                record_fetch(prepared)
         return entry or {}
 
 

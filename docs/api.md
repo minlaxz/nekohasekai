@@ -9,7 +9,7 @@ Two surfaces:
 | Profile | `GET /c`, `GET /i` | per-user: `j` username + `k` PSK |
 | Admin | `POST /ssm/create`, `POST /ssm/renew`, `POST /ssm/expiry`, `POST /ssm/mesh`, `POST /ssm/mesh-routing`, `POST /ssm/warp`, `POST /ssm/admin`, `POST /ssm/reset-usage`, `POST /ssm/reset-all-usage`, `POST /ssm/disable`, `POST /ssm/enable`, `POST /ssm/delete`, `GET /ssm/server/v1/users`, `GET /ssm/status` | HTTP Basic: `APP_ADMIN_USER` (default `admin`) / `APP_ADMIN_PASSWORD` |
 
-Terms (`CONTEXT.md`): a **Managed user** is one Shadowsocks identity; the **PSK** is their password; the **Admin credential** gates every admin route. The PSK is what users hold and what `k` carries; ssm-api itself holds the derived **SSM key** (so the raw ssm-api proxy and stats show `uPSK` in that form, not `k`). **Expiry** is when access ends, enforced by the API within a minute (ADR 0003).
+Terms (`CONTEXT.md`): a **Managed user** is one Shadowsocks identity; the **PSK** is their password; the **Admin credential** gates every admin route. The PSK is what users hold and what `k` carries; ssm-api itself holds the derived **SSM key** (so the raw ssm-api proxy and stats show `uPSK` in that form, not `k`). **Expiry** ends profile and help access immediately. [Shadowsocks enforcement can lag](users.md#password-expiry-disabled).
 
 ## Admin routes
 
@@ -307,11 +307,13 @@ For a delayed single-user action, send the row’s opaque `identity_ref` form fi
 
 Names can be reused immediately. A row with `ambiguous: true` may have tunnels belonging to a previous identity. Do not attribute those connections to the current user. The warning survives API restarts and elapsed time. A later sing-box boot recorded by Init and a successful SSM read clear the warning if credentials agree. Usage still comes from SSM counters.
 
-For stored users, `/c` and `/help` require matching credentials, enabled and unexpired access and sufficient quota, even while SSM removal is pending. SSM-only users can fetch without stored settings.
-
 ## Profile routes
 
 No admin credential. Identity is the `j`/`k` pair from the create response.
+
+Both `/c` and `/help` check the live SSM credential and Usage before rendering and again before delivery. Usage at the quota is allowed. Stored users must also have matching credentials in SQLite and be enabled and unexpired, even while SSM removal is pending. If the record changes ownership during rendering, retry with a fresh request. SSM-only users awaiting import can fetch without Mesh, WARP or Full mode.
+
+Failed authorization, including an SSM outage, returns a generic HTTP 400 for `/c` and the usual HTTP 404 for `/help`. Only a successful `/c` delivery updates Last fetch on a stored record.
 
 - `GET /c?j=<name>&k=<psk>` returns the full sing-box Profile config as JSON. The API checks `k` against ssm-api. Append optional settings to this URL.
 - `GET /i?j=<name>&k=<psk>` returns an HTML page with a `sing-box://import-remote-profile` link to `/c`. It forwards only `j` and `k` and links to `/help`.

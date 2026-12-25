@@ -209,9 +209,10 @@ def test_dashboard_does_not_copy_without_public_host(client, monkeypatch):
 
 
 @pytest.mark.parametrize("kind", ["regular", "admin", "ssm-only"])
-def test_reset_usage(client, monkeypatch, kind):
+def test_reset_usage(mesh_client, monkeypatch, frozen, kind):
     from app import utils
 
+    client = mesh_client
     if kind == "admin":
         store.update("alice", admin=True)
     elif kind == "ssm-only":
@@ -221,7 +222,7 @@ def test_reset_usage(client, monkeypatch, kind):
     alice.update(uplinkBytes=20, downlinkBytes=80, tcpSessions=3)
     _live(client, "bob")
     client.ssm.stats_rows = [alice, {"username": "bob", "downlinkBytes": 9}]
-    params = {"j": "alice", "k": "a" * 20 + "=="}
+    params = {"j": "alice", "k": "a" * 20 + "==", "dp": "/q"}
     action = "/ssm/reset-usage"
     form = {"username": "alice"}
 
@@ -242,8 +243,11 @@ def test_reset_usage(client, monkeypatch, kind):
     row = client.get(page, headers=JSON).json()["users"][1]
     assert (row["uplinkBytes"], row["downlinkBytes"]) == (2, 8)
     assert client.get("/help", params=params).status_code == 200
+    assert client.get("/c", params=params).status_code == 200
+    monkeypatch.setattr(lifecycle, "now", lambda: frozen + timedelta(seconds=1))
     alice["uplinkBytes"] += 1
-    assert client.get("/help", params=params).status_code == 404
+    _assert_profile_denied(client, params)
+    assert activity_row(client)["last_fetch"] == (None if kind == "ssm-only" else frozen.isoformat())
     assert client.post(action, data=form, headers=JSON).json() == form
     assert client.get("/help", params=params).status_code == 200
 
@@ -318,28 +322,19 @@ def test_reset_requires_live_user_and_new_counters_after_enable(client):
     assert (row["uplinkBytes"], row["downlinkBytes"]) == (21, 5)
 
 
-def test_last_fetch_kept_in_user_record(client, monkeypatch, frozen):
-    import app.main as main
-    from fastapi import HTTPException
-
-    def verify_user(username, psk):
-        if psk != "good":
-            raise HTTPException(status_code=403, detail="bad PSK")
-        return store.get(username)
-
-    monkeypatch.setattr(main, "verify_user", verify_user)
-    monkeypatch.setattr(main, "load_template", dict)
-    monkeypatch.setattr(main, "build_profile", lambda template, user, **_: {})
+def test_last_fetch_kept_in_user_record(mesh_client, frozen):
+    client = mesh_client
+    params = {"j": "alice", "k": "a" * 20 + "==", "dp": "/q"}
     client.ssm.stats_rows = [{"username": "alice", "downlinkBytes": 0}]
     assert not hasattr(ssm, "LAST_FETCH")
 
     def last_fetch():
         return store.get("alice")["last_fetch"]
 
-    assert client.get("/c?j=alice&k=bad&dp=/q").status_code == 403
-    assert client.get("/i?j=alice&k=good").status_code == 200
+    assert client.get("/c?j=alice&k=bad&dp=/q").status_code == 400
+    assert client.get("/i", params=params).status_code == 200
     assert last_fetch() is None
-    assert client.get("/c?j=alice&k=good&dp=/q").status_code == 200
+    assert client.get("/c", params=params).status_code == 200
     assert last_fetch() == frozen.isoformat()
     assert ssm._ago(frozen.isoformat()) == "just now" and ssm._ago(None) == "never"
 
@@ -1699,14 +1694,123 @@ def test_directory_uses_exact_live_names_even_without_stats(client, frozen):
     assert "Alice," not in client.get("/ssm/export", headers=ADMIN).text
 
 
-def test_disputed_profile_cannot_inherit_stored_settings(mesh_client):
-    store.update("alice", admin=True, ts_auth_key="private-mesh")
-    psk = "x" * 20 + "=="
-    mesh_client.ssm.users["alice"]["uPSK"] = ssm_key(psk)
-    for path, status in (("/c", 400), ("/help", 404)):
-        response = mesh_client.get(path, params={"j": "alice", "k": psk, "dp": "/q"})
-        assert response.status_code == status
-        assert "private-mesh" not in response.text and psk not in response.text
+def _assert_profile_denied(client, params):
+    profile = client.get("/c", params=params)
+    assert profile.status_code == 400
+    assert profile.json() == {"detail": "User verification failed or quota exceeded."}
+    help_page = client.get("/help", params=params)
+    assert help_page.status_code == 404
+    assert help_page.json() == client.get("/no-such-page").json()
+
+
+def test_expiry_before_sweep_and_renewal_of_admin_profile(mesh_client, monkeypatch, frozen):
+    client = mesh_client
+    params = {"j": "alice", "k": "a" * 20 + "==", "dp": "/q"}
+    expiry = frozen + timedelta(seconds=1)
+    store.update("alice", admin=True, expires_at=expiry.isoformat(), ts_auth_key="private-mesh")
+    client.get("/c", params=params).raise_for_status()
+    monkeypatch.setattr(lifecycle, "now", lambda: expiry)
+    _assert_profile_denied(client, params)
+    row = activity_row(client)
+    assert row["identity"] == "Matched" and row["expired"] and row["last_fetch"] == frozen.isoformat()
+
+    client.post("/ssm/renew", data={"username": "alice", "months": 1}, headers=JSON).raise_for_status()
+    client.get("/help", params=params).raise_for_status()
+    assert activity_row(client)["last_fetch"] == frozen.isoformat()
+    profile = client.get("/c", params=params).raise_for_status()
+    assert "private-mesh" in profile.text and '"Full"' in profile.text
+    assert activity_row(client)["last_fetch"] == expiry.isoformat()
+
+
+def test_failed_ssm_removal_and_renewal_leave_disabled_profile_blocked(mesh_client, monkeypatch, frozen):
+    client = mesh_client
+    form = {"username": "alice"}
+    params = {"j": "alice", "k": "a" * 20 + "==", "dp": "/q"}
+
+    async def fail_removal(username):
+        raise ssm_api.SsmUnavailable("removal failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(client.ssm, "remove_user", fail_removal)
+        assert client.post("/ssm/disable", data=form, headers=JSON).status_code == 502
+        _assert_profile_denied(client, params)
+        row = activity_row(client)
+        assert row["identity"] == "Matched" and row["disabled"] and row["last_fetch"] is None
+    client.post("/ssm/renew", data={**form, "months": 1}, headers=JSON).raise_for_status()
+    _assert_profile_denied(client, params)
+    assert activity_row(client)["disabled"]
+
+
+def test_ssm_outage_denies_both_responses_without_stamping_fetch(mesh_client):
+    mesh_client.ssm.down = True
+    _assert_profile_denied(mesh_client, {"j": "alice", "k": "a" * 20 + "==", "dp": "/q"})
+    mesh_client.ssm.down = False
+    assert activity_row(mesh_client)["last_fetch"] is None
+
+
+def test_ssm_only_profile_uses_stored_settings_only_after_matching_import(mesh_client, frozen):
+    client = mesh_client
+    _live(client, "bob")
+    params = {"j": "bob", "k": "b" * 20 + "==", "dp": "/q"}
+    client.get("/help", params=params).raise_for_status()
+    profile = client.get("/c", params=params).raise_for_status()
+    assert all(value not in profile.text for value in ('"Full"', "ts-ep", "warp-ep"))
+    row = activity_row(client, "bob")
+    assert row["identity"] == "SSM-only" and row["last_fetch"] is None
+    _import(client, HEADER, f"bob,{params['k']},true,,false,,").raise_for_status()
+    assert '"Full"' in client.get("/c", params=params).raise_for_status().text
+    assert activity_row(client, "bob")["last_fetch"] == frozen.isoformat()
+
+
+@pytest.mark.parametrize("options", [{}, {"ts.via": ALIASES[0]}], ids=["profile", "mesh-validation-error"])
+def test_profile_in_progress_cannot_outlive_same_key_reimport(mesh_client, monkeypatch, frozen, options):
+    client = mesh_client
+    psk = "a" * 20 + "=="
+    store.update("alice", ts_auth_key="old-mesh-key")
+
+    def download_rules(url):
+        client.post("/ssm/delete", data={"username": "alice"}, headers=JSON).raise_for_status()
+        _import(client, HEADER, f"alice,{psk},false,,false,,").raise_for_status()
+        return {"domain_suffix": ["example.org"]}
+
+    monkeypatch.setattr(main, "build_profile", partial(main.build_profile, fetch_rules=download_rules))
+    params = {"j": "alice", "k": psk, "dp": "/q"}
+    response = client.get("/c", params={**params, **options, "r4": "https://raw.githubusercontent.com/rules.json"})
+    assert response.status_code == 400
+    assert response.json() == {"detail": "User verification failed or quota exceeded."}
+    assert activity_row(client)["last_fetch"] is None
+    fresh = client.get("/c", params=params)
+    assert fresh.status_code == 200 and "old-mesh-key" not in fresh.text
+    assert activity_row(client)["last_fetch"] == frozen.isoformat()
+
+
+def test_help_expires_while_rendering(client, monkeypatch, frozen):
+    from jinja2 import FunctionLoader
+
+    expiry = frozen + timedelta(seconds=1)
+    store.update("alice", expires_at=expiry.isoformat(), ts_exit_node="private-gateway")
+
+    def load_help(name):
+        monkeypatch.setattr(lifecycle, "now", lambda: expiry)
+        return Path("templates", name).read_text()
+
+    monkeypatch.setattr(main.templates.env, "loader", FunctionLoader(load_help))
+    monkeypatch.setattr(main.templates.env, "cache", None)
+    response = client.get("/help", params={"j": "alice", "k": "a" * 20 + "=="})
+    assert response.status_code == 404
+    assert response.json() == client.get("/no-such-page").json()
+
+
+def test_disputed_import_refuses_both_keys_without_revealing_settings(mesh_client):
+    client = mesh_client
+    _live(client, "bob")
+    stored = "x" * 20 + "=="
+    _import(client, HEADER, f"bob,{stored},true,,false,{WG_KEY},2606::1/128").raise_for_status()
+    store.update("bob", ts_auth_key="private-mesh", ts_exit_node="private-gateway")
+    for key in ("b" * 20 + "==", stored):
+        _assert_profile_denied(client, {"j": "bob", "k": key, "dp": "/q", "r6": "https://example.org/rules"})
+    row = activity_row(client, "bob")
+    assert row["identity"] == "Identity mismatch" and row["last_fetch"] is None
 
 
 def test_old_actions_rejected_after_same_key_reimport(client, frozen, monkeypatch):
