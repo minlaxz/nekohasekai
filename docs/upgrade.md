@@ -12,6 +12,12 @@ docker compose pull && docker compose up -d
 
 On every start, Init refreshes the client template from the image. It keeps `client/outbounds.json`, `server/` and `cache/` in the volume. New outbound tags are appended to `outbounds.json` without replacing existing entries.
 
+## Client profile changes
+
+Keep the volume for the client log level and outbound name update. The API migrates SQLite to `0009` on startup. Existing users inherit `APP_DEFAULT_LOG_LEVEL` until you save a level for them. Refresh client profiles to see the dated URL test and the admin-only **DNS Detour** selector. The API assigns these names at fetch time, so the stored template keeps its original tags.
+
+After editing `.env`, run `docker compose up -d` to recreate affected containers. A restart alone keeps the old environment. For a client logging change alone, `docker compose up -d sing-box-api` is enough. Avoid `docker compose down -v` for routine updates. It deletes the shared config volume, including cached users, counters and the native API credential. [Ports, SNI and transport passwords](#changing-ports-sni-or-passwords) are written during initialization and need separate handling.
+
 ## Server configuration and logging
 
 On each start, Init merges the deployed `/sing-box/server` directory with sing-box, removes any existing native API entries from the copy and checks the proxy configuration before and after applying protections. Fix configuration errors in the persistent directory. The temporary copy contains credentials. It lives in a private directory on Docker's in-memory `/dev/shm` mount and disappears when the container stops. The working directory stays `/sing-box` so the SSM cache, boot checkpoints and relative file paths still work.
@@ -27,7 +33,7 @@ docker compose up -d sing-box
 docker compose logs -f sing-box
 ```
 
-Debug logs can contain usernames and destinations. Restore `SING_BOX_LOG_LEVEL=warn` and run `docker compose up -d sing-box` again when finished. Each change briefly interrupts proxy connections. Client logging still uses `APP_DEFAULT_LOG_LEVEL`.
+Debug logs can contain usernames and destinations. Restore `SING_BOX_LOG_LEVEL=warn` and run `docker compose up -d sing-box` again when finished. Each change briefly interrupts proxy connections. Client logging uses the [per-user settings and URL overrides](users.md#client-log-level).
 
 ## Private native API
 
@@ -93,7 +99,7 @@ The existing Compose log rotation covers manual and automatic attempts. The appl
 
 Upgrading an existing SQLite store keeps Mesh settings. No CSV import is needed. To preserve complete User records, including Mesh keys, routing defaults and IPv4 host aliases, back up `./data/users.db` with SQLite's backup command or stop `sing-box-api` before copying `./data/`. Protect the backup like `.env`.
 
-[User export](api.md#user-export) now omits all Mesh settings and Last fetch. This supersedes the statement in [ADR 0006](adr/0006-sqlite-user-store-csv-import.md) that it exports every secret. CSV files still contain **PSKs and WARP keys in plain text**.
+[User export](api.md#user-export) omits client log levels, Mesh settings, Last fetch and Last activity. This supersedes the statement in [ADR 0006](adr/0006-sqlite-user-store-csv-import.md) that it exports every secret. CSV files still contain **PSKs and WARP keys in plain text**.
 
 To import an older export, edit a copy with a CSV-aware tool. Delete whole columns, including the header and all cells, even when blank.
 
@@ -131,7 +137,9 @@ This resets generated configs, cached users, and traffic counters. The host's `.
 
 Hysteria2 was retired because the operator observed delayed or failed connections when first opening the VPN and lower stability than ShadowTLS. The cause is still unknown; follow-up is tracked in [issue #65](https://github.com/minlaxz/nekohasekai/issues/65). All Hysteria2 docs and research are retained, including the [previous deployment instructions](research/hysteria2-deployment-before-retirement.md), for a possible return later.
 
-## Outbound naming cleanup
+## Legacy outbound naming cleanup
+
+This rebuild applies to older templates that still have the `Proxy` and `All` groups. Skip it if your template already has `All Outbounds` and no `Proxy` group.
 
 [Issue #67](https://github.com/minlaxz/nekohasekai/issues/67): set `APP_DEFAULT_DNS_DETOUR=shadowsocks-uot` in the existing `.env`, and change any profile URL using `dd=Proxy` to `dd=shadowsocks-uot`. The `Proxy` group is removed and `All` is now `All Outbounds`. Rebuild the config volume with the procedure above, then refresh cached client profiles. If deploying both the Hysteria2 retirement and naming cleanup together, rebuild once using images containing both changes. Init only appends outbound tags to existing volumes; without the rebuild, the old groups and Remote DNS Detour options remain.
 

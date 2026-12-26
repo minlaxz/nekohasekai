@@ -9,7 +9,7 @@ from app.activity import enabled as activity_enabled
 from app.auth import check_browser_request, require_admin, same_origin
 from app.ssm_api import SsmUnavailable
 from app.status import Snapshot
-from app.utils import MeshValidationError, mesh_defaults, profile_url
+from app.utils import MeshValidationError, default_log_level, mesh_defaults, profile_url
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.requests import Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -197,6 +197,7 @@ async def proxy_server_users(request: Request, response: Response):
         return templates.TemplateResponse(
             request, "users.html",
             {"users": stats, "entries": by_name, "counter_names": seen, "overview": overview(stats),
+             "log_levels": lifecycle.LOG_LEVELS, "default_log_level": default_log_level(),
              "as_of": now, "directory_ref": identity.directory_ref(stats), "show_connections": activity_enabled(),
              "show_activity": show_activity, "show_disconnect": disconnect.enabled()},
             headers={"Cache-Control": "no-store"},
@@ -408,6 +409,17 @@ async def set_expiry(request: Request, response: Response, username: Username,
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return ExpirySet(username=username, expires_at=entry["expires_at"])
+
+
+@router.post("/log-level", summary="Set or clear a Managed user's client log level")
+async def set_log_level(
+    request: Request, username: Username, log_level: Annotated[str, Form()] = "", identity_ref: IdentityRef = None,
+):
+    require_same_origin(request)
+    entry = lifecycle.set_log_level(username, log_level, identity_ref)
+    if wants_html(request):
+        return RedirectResponse("/ssm/server/v1/users", status_code=303)
+    return {"username": username, "log_level": entry["log_level"]}
 
 
 class WarpSet(BaseModel):

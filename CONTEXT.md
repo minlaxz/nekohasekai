@@ -18,22 +18,22 @@ Single bounded context. Glossary of domain terms as used in this repo. Mechanics
 - **ShadowTLS password** — the one handshake secret shared by all clients.
 - **Server PSK** — the SS-2022 identity PSK of the Shadowsocks inbound (`SHADOWSOCKS_PASSWORD`, 16 bytes). Shared by all clients; not the user's PSK.
 - **Shadowsocks UOT** — the `shadowsocks-uot` outbound: Shadowsocks over ShadowTLS with UDP-over-TCP.
-- **All Outbounds** — the client URL-test group over `direct` and `shadowsocks-uot`. Either may win, so it does not guarantee traffic goes through the proxy.
-- **Remote DNS Detour** — the client selector for reaching the remote DNS service, over `direct` and `shadowsocks-uot`. Defaults to `direct`.
+- **URL test** — the client group named `<SHADOWTLS_PORT>-DD/MM` on each profile fetch in Myanmar time (MMT, UTC+06:30). It tests `direct` and `shadowsocks-uot`. Either may win, so it does not guarantee traffic goes through the proxy.
+- **DNS Detour** — the admin-only client selector for reaching the remote DNS service, over `direct` and `shadowsocks-uot`. Defaults to `direct`.
 - **Hysteria2 transport** — retired UDP (QUIC) Transport, with its own shared passwords and a self-signed certificate. Kept in docs for a possible return (ADR 0001, ADR 0005, issue #65).
 
 ## Users
 
 - **ssm-api** — the sing-box service that holds the Managed users the Shadowsocks inbound accepts, and counts their traffic. Keeps both across restarts. A mirror of the User records, not their source: the API adds and removes users to match the store. Not "upstream", not "in memory".
 - **Managed user** — one Shadowsocks identity held by ssm-api; the only per-user identity. Called SSM user in the admin UI. Added or removed with no sing-box restart.
-- **User record** — the authoritative entry for a **Managed user**, including their name, **PSK**, **Admin flag**, optional Mesh and WARP settings, **Expiry**, Disabled flag, **Last fetch** and **Last activity**.
+- **User record** — the authoritative entry for a **Managed user**, including their name, **PSK**, **Admin flag**, optional client log level, Mesh and WARP settings, **Expiry**, Disabled flag, **Last fetch** and **Last activity**.
 - **SSM-only user** — a **Managed user** who can authenticate through **ssm-api** but has no **User record**, for example while awaiting **User import**.
 - **Identity mismatch** — a **User record** and a live Shadowsocks identity share a username but have different credentials.
 - **Users file** — retired. `users.json`, the store of User records before ADR 0006.
 - **User import** — the admin adding User records from CSV. Add-only and all-or-nothing (`docs/api.md`). The CSV excludes the Mesh key and Mesh routing defaults (ADR 0009).
 - **User export** — the admin downloading users in the **User import** format. The file contains plaintext credentials and must be protected like `.env`.
 - **Admin credential** — the single username/password pair that gates every admin route. Unset means the admin surface is closed, not open.
-- **Admin flag** — a setting on a **User record** that grants Full mode in the next **Profile config** and protects against manual **Disconnect**, disable and deletion. **Expiry** still applies. Dashboard access requires the separate **Admin credential**.
+- **Admin flag** — a setting on a **User record** that grants Full mode and DNS Detour in the next **Profile config** and protects against manual **Disconnect**, disable and deletion. **Expiry** still applies. Dashboard access requires the separate **Admin credential**.
 - **PSK** — the user's Shadowsocks password (`k`): 20 base64 characters plus `==`. Must be unique: SS-2022 identifies a user by key, so two Managed users with one PSK are one user to sing-box (last name wins, stats merge, Expiry on one does nothing).
 - **SSM key** — the SS-2022 user key ssm-api holds, derived from the PSK by the API, never stored (ADR 0002).
 - **Client key** — the 16-byte key a Profile config carries, derived from the SSM key; written as `<Server PSK>:<Client key>` (ADR 0002).

@@ -262,7 +262,7 @@ def read_config(
     j: str = "",  # Required
     k: str = "",  # Required
     # Common options
-    ll: str = os.getenv("APP_DEFAULT_LOG_LEVEL", ""),
+    ll: str = "",
     # DNS options
     dh: str = os.getenv("APP_DEFAULT_DNS_HOST", ""),
     dn: str = os.getenv("APP_DEFAULT_DNS_SNI", ""),
@@ -362,7 +362,7 @@ def read_config(
             user,
             username=j,  # Required
             psk=k,  # Required
-            log_level=ll,
+            log_level=ll or utils.default_log_level(user),
             dns_host=dh,
             dns_sni=dn,
             dns_path=dp,
@@ -406,7 +406,9 @@ def read_help(request: Request, j: str = "", k: str = ""):
     config_url = f"https://{APP_HOST}/c?" + urllib.parse.urlencode({"j": j, "k": k})
     try:
         with authorized_profile(j, k) as user:
+            defaults["ll"] = utils.default_log_level(user)
             return templates.TemplateResponse(request, "help.html", {
+                "log_levels": lifecycle.LOG_LEVELS,
                 "defaults": defaults, "mesh": mesh_defaults(user), "config_url": config_url,
                 "via": user.get("ts_via", []), "has_mesh_key": bool(user.get("ts_auth_key")),
             })

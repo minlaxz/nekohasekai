@@ -559,8 +559,16 @@ async def enable(username: str, ref: str | None = None) -> Dict[str, Any]:
         return await _set_access(_get(username), now(), disabled=False)
 
 
-# --- WARP key and Mesh key -------------------------------------------------------
-# Neither affects access: no Reconcile. Admin entries allowed.
+# --- Client profile settings -----------------------------------------------------
+# These do not affect access. Admin entries allowed.
+
+LOG_LEVELS = ("fatal", "error", "warn", "info", "debug", "trace")
+
+
+def set_log_level(username: str, level: str, ref: str | None = None) -> Dict[str, Any]:
+    if level and level not in LOG_LEVELS:
+        raise InvalidField("log_level", "expected an empty value or one of " + ", ".join(LOG_LEVELS))
+    return _update(username, ref=ref, log_level=level or None)
 
 
 def parse_warp_key(key: str, ipv6: str) -> tuple[Optional[str], Optional[str]]:
@@ -626,7 +634,7 @@ def set_mesh_routing(username: str, routing: MeshRouting, ref: str | None = None
 
 
 # --- User import and User export --------------------------------------------------
-# Mesh settings, Last fetch and Last activity stay in the user store.
+# Client log level, Mesh settings, Last fetch and Last activity stay in the user store.
 
 CSV_FIELDS = ["name", "password", "admin", "expires_at", "disabled", "warp_key", "warp_ipv6"]
 

@@ -21,7 +21,7 @@
     <h3>Optional</h3>
     <table border="1" cellpadding="4">
         <tr><th>Param</th><th>Meaning</th><th>Default</th></tr>
-        <tr><td><code>ll</code></td><td>Log level: <code>trace</code>, <code>debug</code>, <code>info</code>, <code>warn</code>, <code>error</code>.</td><td>{{ defaults.ll or "(none)" }}</td></tr>
+        <tr><td><code>ll</code></td><td>Client log level. Choose {% for level in log_levels %}<code>{{ level }}</code>{{ ", " if not loop.last else "." }}{% endfor %}</td><td>{{ defaults.ll or "Template default" }}</td></tr>
         <tr><td><code>dh</code></td><td>DoH server host or IP.</td><td>{{ defaults.dh or "(none)" }}</td></tr>
         <tr><td><code>dn</code></td><td>DoH TLS server name (SNI).</td><td>{{ defaults.dn or "(none)" }}</td></tr>
         <tr><td><code>dp</code></td><td>DoH path prefix. Must start with <code>/</code>.</td><td>{{ defaults.dp or "(none)" }}</td></tr>

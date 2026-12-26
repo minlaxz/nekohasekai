@@ -31,6 +31,19 @@
 {% if entry %}
   {{ mesh.saved(entry, routes) }}
   <details><summary>View PSK</summary><code>{{ entry.password }}</code></details>
+  <form method="post" action="/ssm/log-level" class="toolbar">
+    {{ username() }}
+    <label class="row">Client log level
+      <select name="log_level">
+        <option value=""{% if not entry.log_level %} selected{% endif %}>Default ({{ default_log_level or 'template' }})</option>
+        {% for level in log_levels %}
+          <option value="{{ level }}"{% if entry.log_level == level %} selected{% endif %}>{{ level }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button>Save log level</button>
+    <small class="muted">Applies on the next refresh. A profile URL with <code>ll</code> overrides this setting.</small>
+  </form>
   <div class="record-forms">
     <form method="post" action="/ssm/expiry">{{ username() }}
       <label>Expiry (UTC)<input type="datetime-local" name="expires_at" value="{{ user.expires_at|utc_input }}"></label>

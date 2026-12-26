@@ -738,11 +738,63 @@ def test_set_expiry_html_redirects_to_stats(client, frozen):
     assert _entry(client, "alice")["expires_at"] == "2027-01-01T00:00:00+00:00"
 
 
-@pytest.mark.parametrize("action", ["/ssm/admin", "/ssm/reset-all-usage"])
-def test_admin_actions_require_auth_and_same_origin(client, action):
-    data = {"username": "alice", "admin": "true"} if action == "/ssm/admin" else {}
+@pytest.mark.parametrize("action,data", [
+    ("/ssm/admin", {"username": "alice", "admin": "true"}),
+    ("/ssm/log-level", {"username": "alice", "log_level": "debug"}),
+    ("/ssm/reset-all-usage", {}),
+])
+def test_admin_actions_require_auth_and_same_origin(client, action, data):
     assert client.post(action, data=data).status_code == 401
     assert client.post(action, data=data, headers={**HTML, "origin": "https://other.example"}).status_code == 403
+
+
+def test_dashboard_log_level_and_profile_precedence(mesh_client, monkeypatch):
+    client = mesh_client
+    monkeypatch.setenv("APP_DEFAULT_LOG_LEVEL", "error")
+    action = "/ssm/log-level"
+    data = {"username": "alice", "identity_ref": store.get("alice")["identity_ref"]}
+
+    def level(**params):
+        return client.get("/c", params={**ALICE_PROFILE, **params}).json()["log"]["level"]
+
+    assert level() == "error"
+    saved = client.post(action, data={**data, "log_level": "debug"}, headers=HTML, follow_redirects=False)
+    assert saved.status_code == 303 and saved.headers["location"] == "/ssm/server/v1/users"
+    html = client.get(saved.headers["location"], headers=HTML).text
+    assert 'action="/ssm/log-level"' in html and '<option value="debug" selected>' in html
+    assert "Default (error)" in html
+    select = html.split('<select name="log_level">')[1].split('</select>')[0]
+    assert [option.split('"')[0] for option in select.split('<option value="')[1:]] == [
+        "", "fatal", "error", "warn", "info", "debug", "trace",
+    ]
+    assert level() == level(ll="") == "debug"
+    assert level(ll="fatal") == "fatal"
+    assert level(ll="trace") == "trace"
+    assert level() == "debug"
+    _add_entry(client, "bob")
+    _live(client, "bob")
+    assert level(j="bob", k="b" * 20 + "==") == "error"
+    help_page = client.get("/help", params=ALICE_PROFILE).text
+    assert "<td>debug</td>" in next(line for line in help_page.splitlines() if "<code>ll</code>" in line)
+    fatal = client.post(action, data={**data, "log_level": "fatal"}, headers=JSON)
+    assert fatal.json() == {"username": "alice", "log_level": "fatal"}
+    assert level() == "fatal"
+    assert level(ll="warn") == "warn"
+    cleared = client.post(action, data={**data, "log_level": ""}, headers=JSON)
+    assert cleared.json() == {"username": "alice", "log_level": None}
+    assert level() == "error"
+
+
+def test_invalid_log_level_and_stale_user_leave_default_unchanged(client):
+    before = store.get("alice")
+    for values, status in [
+        ({"log_level": "verbose"}, 400),
+        ({"log_level": "warn", "identity_ref": "old"}, 409),
+        ({"username": "missing", "log_level": "info"}, 404),
+    ]:
+        response = client.post("/ssm/log-level", data={"username": "alice", **values}, headers=JSON)
+        assert response.status_code == status
+    assert store.get("alice") == before
 
 
 def test_admin_flag_and_protections_follow_dashboard_changes(client):

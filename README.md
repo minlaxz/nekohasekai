@@ -19,11 +19,11 @@ GitHub Actions builds development images on relevant pushes to `dev` and release
 ## How it works
 
 - **Server** runs two inbounds: Shadowsocks (loopback only; per-user PSK, managed by sing-box's ssm-api) and ShadowTLS v3 (one shared handshake password, detours into Shadowsocks). ShadowTLS is transport only. All user identity lives in Shadowsocks.
-- **Client profile** (`/c`) is built from `scaffolds/client/*.json`. The API fills in log level, DNS, and the user's PSK. Everything else is served as-is. `/i` wraps that into a `sing-box://import-remote-profile` link.
+- **Client profile** (`/c`) is built from `scaffolds/client/*.json`. The API applies each user's [client log level](docs/users.md#client-log-level), DNS settings, routing and credentials. `/i` wraps that into a `sing-box://import-remote-profile` link.
 - **First start** seeds the config volume from the image and writes ports, SNI, and the ShadowTLS password once. Every start re-detects the public IPv4 and writes it into the client template.
-- **Users** live in the API's SQLite store (`./data/users.db` on the host). The API mirrors them into ssm-api at startup and every minute (expired and disabled users out, live users in). The admin changes them through the dashboard and `/ssm/*`. CSV transfers include plaintext PSKs and WARP keys but omit Mesh settings and Last fetch. [Back up the database](docs/upgrade.md#csv-compatibility-and-backups) to keep complete User records.
+- **Users** live in the API's SQLite store (`./data/users.db` on the host). The API mirrors them into ssm-api at startup and every minute (expired and disabled users out, live users in). The admin changes them through the dashboard and `/ssm/*`. CSV transfers include plaintext PSKs and WARP keys but omit client log levels, Mesh settings, Last fetch and Last activity. [Back up the database](docs/upgrade.md#csv-compatibility-and-backups) to keep complete User records.
 
-Client profiles keep the `shadowsocks-uot` outbound for Shadowsocks over ShadowTLS with UDP-over-TCP. They expose two groups: `All Outbounds`, a URL test over `direct` and `shadowsocks-uot`, and `Remote DNS Detour`, a selector over the same two options that defaults to `direct`. Proxied routes, rule-set downloads, Mesh, and WARP use `shadowsocks-uot` directly, so they cannot select the direct path through `All Outbounds`.
+Client profiles keep the `shadowsocks-uot` outbound for Shadowsocks over ShadowTLS with UDP-over-TCP. The URL test compares `direct` and `shadowsocks-uot`. Its name combines `SHADOWTLS_PORT` and the date of the profile fetch in Myanmar time (MMT, UTC+06:30), for example `8896-26/12`. Remote DNS uses the direct path by default. Only profiles with the Admin flag include the **DNS Detour** selector to switch it to `shadowsocks-uot`. Proxied routes, rule-set downloads, Mesh and WARP still use `shadowsocks-uot` directly.
 
 ## Deploy
 

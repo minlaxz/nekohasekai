@@ -8,6 +8,7 @@ import logging
 import os
 import time
 import urllib.parse
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, NamedTuple, TypedDict
 
 import httpx
@@ -32,6 +33,7 @@ MESH_ENDPOINT_TAG = "ts-ep"
 MESH_DNS_TAG = "dns-mesh"  # tailscale DNS server: resolves MagicDNS names via ts-ep
 WARP_ENDPOINT_TAG = "warp-ep"
 FULL_MODE = "Full"  # clash_mode that proxies everything; admin-only
+MMT = timezone(timedelta(hours=6, minutes=30), "MMT")
 # User rule set fetch limits: fixed hosts keep the API from reaching internal services (SSRF).
 USER_RULES_HOSTS = ("gist.githubusercontent.com", "raw.githubusercontent.com")
 USER_RULES_MAX_BYTES = 64 * 1024
@@ -455,6 +457,40 @@ def load_template(client_dir: str = APP_CLIENT_DIR) -> Dict[str, Any]:
     return {name: load_json(f"{client_dir}/{name}.json")[name] for name in TEMPLATE_SECTIONS}
 
 
+def default_log_level(user: dict | None = None) -> str:
+    return (user or {}).get("log_level") or os.getenv("APP_DEFAULT_LOG_LEVEL", "")
+
+
+def apply_profile_groups(config: Dict[str, Any], admin: bool) -> None:
+    # Init appends missing tags on startup. Keep the volume's tags stable and
+    # rename only in the per-request copy, so old volumes work without a reset.
+    outbounds = config["outbounds"]
+    port = os.getenv("SHADOWTLS_PORT") or next(
+        ob["server_port"] for ob in outbounds if ob["tag"] == "shadowtls"
+    )
+    test_tag = f"{port}-{datetime.fromtimestamp(time.time(), MMT):%d/%m}"
+    dns_tags = {"Remote DNS Detour", "DNS Detour"}
+    if not admin:
+        outbounds[:] = [ob for ob in outbounds if ob["tag"] not in dns_tags]
+    for ob in outbounds:
+        if ob["tag"] == "All Outbounds":
+            ob["tag"] = test_tag
+        elif ob["tag"] in dns_tags:
+            ob["tag"] = "DNS Detour"
+
+    for server in config["dns"].get("servers", []):
+        detour = server.get("detour")
+        if detour == "All Outbounds":
+            server["detour"] = test_tag
+        elif detour in dns_tags:
+            if admin:
+                server["detour"] = "DNS Detour"
+            elif server.get("tag") == "dns-remote":
+                del server["detour"]  # Direct, the selector's default.
+            else:
+                raise HTTPException(status_code=400, detail="dd: admin-only DNS selector")
+
+
 def build_profile(
     template: Dict[str, Any],
     user: Dict[str, Any],
@@ -509,7 +545,9 @@ def build_profile(
         # SIP022 `iPSK:uPSK`; Init wrote the server PSK into the template's `password`
         ob["password"] = f"{ob['password']}:{client_key(psk)}"
 
-    apply_full_mode(config["route"], bool(user.get("admin")))
+    admin = bool(user.get("admin"))
+    apply_profile_groups(config, admin)
+    apply_full_mode(config["route"], admin)
     if rules_url:
         apply_user_rules(config["route"], fetch_rules(rules_url))
     ip_cidrs = parse_user_ips(user_ips) if user_ips else []
