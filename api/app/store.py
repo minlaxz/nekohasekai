@@ -21,6 +21,7 @@ class User(SQLModel, table=True):
     identity_ref: str = Field(default_factory=lambda: secrets.token_hex(16))
     password: str = Field(unique=True)  # the PSK `k`; SS-2022 identifies a user by key
     admin: bool = False
+    log_level: Optional[str] = None  # Inherit the deployment default when unset.
     # ISO 8601 instant as given, zone kept; a SQLite DateTime would drop the zone.
     expires_at: Optional[str] = None
     disabled: bool = False

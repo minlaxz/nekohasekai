@@ -7,7 +7,7 @@ Two surfaces:
 | Surface | Routes | Auth |
 |---|---|---|
 | Profile | `GET /c`, `GET /i` | per-user: `j` username + `k` PSK |
-| Admin | `POST /ssm/disconnect`, `POST /ssm/create`, `POST /ssm/renew`, `POST /ssm/expiry`, `POST /ssm/mesh`, `POST /ssm/mesh-routing`, `POST /ssm/warp`, `POST /ssm/admin`, `POST /ssm/reset-usage`, `POST /ssm/reset-all-usage`, `POST /ssm/disable`, `POST /ssm/enable`, `POST /ssm/delete`, `GET /ssm/server/v1/users`, `GET /ssm/status` | HTTP Basic: `APP_ADMIN_USER` (default `admin`) / `APP_ADMIN_PASSWORD` |
+| Admin | `POST /ssm/disconnect`, `POST /ssm/create`, `POST /ssm/renew`, `POST /ssm/expiry`, `POST /ssm/log-level`, `POST /ssm/mesh`, `POST /ssm/mesh-routing`, `POST /ssm/warp`, `POST /ssm/admin`, `POST /ssm/reset-usage`, `POST /ssm/reset-all-usage`, `POST /ssm/disable`, `POST /ssm/enable`, `POST /ssm/delete`, `GET /ssm/server/v1/users`, `GET /ssm/status` | HTTP Basic: `APP_ADMIN_USER` (default `admin`) / `APP_ADMIN_PASSWORD` |
 
 Terms (`CONTEXT.md`): a **Managed user** is one Shadowsocks identity; the **PSK** is their password; the **Admin credential** gates every admin route. The PSK is what users hold and what `k` carries; ssm-api itself holds the derived **SSM key** (so the raw ssm-api proxy and stats show `uPSK` in that form, not `k`). **Expiry** ends profile and help access immediately. [Shadowsocks enforcement can lag](users.md#password-expiry-disabled).
 
@@ -158,6 +158,16 @@ curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
 
 `200 {"username": "alice", "warp_key": "<PrivateKey>", "warp_ipv6": "2606:4700:110:8000::1/128"}`. Both or neither: both empty clears the WARP key (`null`, `null`). `warp_key` must be base64 of exactly 32 bytes; `warp_ipv6` must be an IPv6 address, stored with `/128` added when bare. The user's next Profile config fetch uses it; no restart. Admin entries allowed. A browser form submit (the stats page has one per row with a User record) is answered with `303` to `/ssm/server/v1/users`. `400` only one of the two, bad key, bad address or a prefix other than `/128`; `404` if the name has no User record.
 
+### Set or clear the client log level
+
+```
+POST /ssm/log-level
+username=<name>
+log_level=fatal|error|warn|info|debug|trace|<empty>
+```
+
+The response is `200 {"username": "alice", "log_level": "info"}` or a `303` redirect to the dashboard. An empty value clears the setting and returns `null` for the level. The next profile fetch uses the deployment default. Invalid levels return `400` and a missing User record returns `404`.
+
 ### Set or clear the Admin flag
 
 ```
@@ -168,7 +178,7 @@ admin=true|false
 
 The response is `200 {"username": "alice", "admin": true}` or a `303` redirect to the dashboard. Repeating the same request leaves the flag unchanged. The API returns `404` for a missing User record and `400` for an invalid flag or an attempt to promote a Disabled user.
 
-The flag controls Full mode on the next Profile config fetch. While set, it blocks manual Disconnect, disable and delete. Expiry and quota still apply. Dashboard access always requires the separate Admin credential.
+The flag controls Full mode and the DNS Detour selector on the next Profile config fetch. While set, it blocks manual Disconnect, disable and delete. Expiry and quota still apply. Dashboard access always requires the separate Admin credential.
 
 ### Disable or enable a Managed user
 
@@ -237,7 +247,7 @@ curl -u admin:$APP_ADMIN_PASSWORD -o users.csv https://$APP_HOST/ssm/export
 name,password,admin,expires_at,disabled,warp_key,warp_ipv6
 ```
 
-Each User record has one row, sorted by name. Booleans are `true` or `false`. An empty cell means unset. The file contains **PSKs and WARP keys in plain text**. It omits Last fetch, Last activity, Mesh keys and all Mesh routing defaults, including IPv4 host aliases. [Back up the database](upgrade.md#csv-compatibility-and-backups) to keep those settings.
+Each User record has one row, sorted by name. Booleans are `true` or `false`. An empty cell means unset. The file contains **PSKs and WARP keys in plain text**. It omits client log levels, Last fetch, Last activity, Mesh keys and all Mesh routing defaults, including IPv4 host aliases. [Back up the database](upgrade.md#csv-compatibility-and-backups) to keep those settings.
 
 ### User import
 
@@ -367,7 +377,7 @@ Names can be reused immediately. A row with `ambiguous: true` may have tunnels b
 
 No admin credential. Identity is the `j`/`k` pair from the create response.
 
-Both `/c` and `/help` check the live SSM credential and Usage before rendering and again before delivery. Usage at the quota is allowed. Stored users must also have matching credentials in SQLite and be enabled and unexpired, even while SSM removal is pending. If the record changes ownership during rendering, retry with a fresh request. SSM-only users awaiting import can fetch without Mesh, WARP or Full mode.
+Both `/c` and `/help` check the live SSM credential and Usage before rendering and again before delivery. Usage at the quota is allowed. Stored users must also have matching credentials in SQLite and be enabled and unexpired, even while SSM removal is pending. If the record changes ownership during rendering, retry with a fresh request. SSM-only users awaiting import can fetch without Mesh, WARP, Full mode or the DNS Detour selector.
 
 Failed authorization, including an SSM outage, returns a generic HTTP 400 for `/c` and the usual HTTP 404 for `/help`. Only a successful `/c` delivery updates Last fetch on a stored record.
 
@@ -379,7 +389,7 @@ Failed authorization, including an SSM outage, returns a generic HTTP 400 for `/
 
 | Parameter | Meaning |
 | --- | --- |
-| `ll` | Log level |
+| `ll` | A nonempty client log level overrides the saved user setting. Users without a saved level inherit `APP_DEFAULT_LOG_LEVEL`, then the client template. |
 | `dh`, `dn`, `dp` | DoH host or IP, TLS server name when using an IP, and path prefix. The API appends the username to the path. |
 | `dr`, `dd`, `df` | Resolver IP, resolver detour and final DNS server |
 | `r4` | User rule set URL. Only `domain_suffix`, `domain_keyword` and `domain_regex` are supported. A bad or unreachable file fails the request. |

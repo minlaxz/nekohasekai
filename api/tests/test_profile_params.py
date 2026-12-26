@@ -97,6 +97,18 @@ def profile(monkeypatch):
     return fetch, user
 
 
+@pytest.mark.parametrize("selector", ["Remote DNS Detour", "DNS Detour"])
+def test_dd_cannot_reintroduce_admin_selector(profile, selector):
+    fetch, user = profile
+    config = fetch(f"dd={selector}")
+    resolver = next(s for s in config["dns"]["servers"] if s["tag"] == "dns-resolver")
+    assert resolver["detour"] == "DNS Detour"
+    user["admin"] = False
+    assert get(f"dd={selector}").status_code == 400
+    servers = fetch("dd=direct")["dns"]["servers"]
+    assert next(s for s in servers if s["tag"] == "dns-resolver")["detour"] == "direct"
+
+
 @pytest.mark.parametrize("rd", ["", "proxy", "direct"])
 def test_rule_download_client(profile, rd):
     fetch, _ = profile

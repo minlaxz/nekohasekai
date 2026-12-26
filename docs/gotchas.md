@@ -10,8 +10,8 @@
 - `clash_mode: Full` rules in client route.json are stripped by the API for users without `admin: true` (see `apply_full_mode`). Mesh (`ts-ep`) rules are stripped the same way for users without `ts_auth_key`, and WARP (`warp-ep`) rules, plus the DNS rule giving WARP domains AAAA answers, for users without `warp_key` or fetching without `r6`. The DNS rule is matched to the route rule by its `domain_suffix` list: keep both lists identical (both are `[]` in the template; `r6` fills them, and without `r6` the API strips both, since an empty rule matches everything).
 
 ### DNS: when NextDNS gets blocked
-- Today DoH to NextDNS goes direct (no `detour` on `dns-remote`): NextDNS dashboard shows each user's IP, CDNs resolve near the user.
-- `dns-remote` detours via the `DNS` selector group (`direct` default, or `Proxy`). If a network blocks `dns.nextdns.io` / `45.90.28.0`, switch the `DNS` group to `Proxy` in the app (same place as Clash mode / proxy groups), no config edit. `interrupt_exist_connections` drops the open DoH transport so the switch takes effect at once. Trade-off when on `Proxy`: NextDNS and CDNs see the VPS IP; dashboard still shows per-user device names (from the DoH path). Bootstrap `dns-resolver` already detours via `APP_DEFAULT_DNS_DETOUR` (`Proxy` group).
+- Remote DoH goes direct by default. Admins can switch **DNS Detour** to `shadowsocks-uot` if a network blocks NextDNS. The selector interrupts open connections so the change takes effect immediately. NextDNS and CDNs then see the VPS IP. The DoH path still identifies the user. Regular profiles have no selector.
+- The bootstrap resolver uses `APP_DEFAULT_DNS_DETOUR` (default `shadowsocks-uot`). The `dd` URL option controls that resolver separately.
 - Symptom (2026-09-15, cellular and wifi at once): every site dead, Slack/Telegram stuck connecting, yet urltest and direct outbounds healthy. Log is silent, no error line:
   ```
   inbound/tun[tun-in]: inbound DNS packet from 10.10.10.1:63715

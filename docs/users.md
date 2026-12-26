@@ -1,10 +1,10 @@
 # Users
 
-Each User record holds `name`, `password` (the PSK), `admin`, and optional Expiry, Disabled flag, Mesh key, Mesh routing defaults and WARP key. [Back up the SQLite store](upgrade.md#csv-compatibility-and-backups) at `./data/users.db` to preserve all settings.
+Each User record holds `name`, `password` (the PSK), `admin`, and optional client log level, Expiry, Disabled flag, Mesh key, Mesh routing defaults and WARP key. [Back up the SQLite store](upgrade.md#csv-compatibility-and-backups) at `./data/users.db` to preserve all settings.
 
-**Import or export CSV** transfers [seven fields](api.md#user-export), including PSKs and WARP keys in plain text. It excludes Mesh settings, Last fetch and Last activity. Remove Mesh columns from older files before import. After import, expand each user and use **Set Mesh key** and **Save Mesh routing** to restore their Mesh settings.
+**Import or export CSV** transfers [seven fields](api.md#user-export), including PSKs and WARP keys in plain text. It excludes client log levels, Mesh settings, Last fetch and Last activity. Remove Mesh columns from older files before import. After import, expand each user and use **Set Mesh key** and **Save Mesh routing** to restore their Mesh settings.
 
-Every admin route (create, renew, Expiry, Mesh key, Mesh routing, WARP key, Admin flag, disable, enable, delete, User export, User import, Reset usage, Reset all usage, stats) is in [api.md](api.md). Sign in at `/ssm/server/v1/users` with `APP_ADMIN_USER` and `APP_ADMIN_PASSWORD`. API clients use those same credentials with HTTP Basic. Every change made through the dashboard or `/ssm/*` takes effect immediately. No restart needed.
+Every admin route (create, renew, Expiry, client log level, Mesh key, Mesh routing, WARP key, Admin flag, disable, enable, delete, User export, User import, Reset usage, Reset all usage, stats) is in [api.md](api.md). Sign in at `/ssm/server/v1/users` with `APP_ADMIN_USER` and `APP_ADMIN_PASSWORD`. API clients use those same credentials with HTTP Basic. Every change made through the dashboard or `/ssm/*` takes effect immediately. No restart needed.
 
 - Import link: `https://<APP_HOST>/i?j=<name>&k=<password>`
 - Raw profile: `https://<APP_HOST>/c?j=<name>&k=<password>`
@@ -14,9 +14,13 @@ In **Managed users**, select **Copy import link** at the right end of the userâ€
 
 The button works for expired and disabled users, who can fetch their profile once access resumes. Copying requires a stored User record and a configured `APP_HOST`.
 
+## Client log level
+
+Expand a user and select `fatal`, `error`, `warn`, `info`, `debug` or `trace` under **Client log level**. Click **Save log level**. Devices pick up the change on their next profile refresh. Choose **Default** to follow `APP_DEFAULT_LOG_LEVEL` again. A device can override either setting by adding a nonempty `ll` to its profile URL, for example `&ll=debug`. Its help page shows the default for that user.
+
 ## Admin flag
 
-Expand a user and choose **Make admin** or **Remove admin**. The **Admin** badge marks users who receive Full mode on their next profile fetch. They cannot be disabled or deleted while the flag is set. Enable a disabled user before making them an admin. Dashboard sign-in always uses the separate Admin credential, even if no user has the Admin flag.
+Expand a user and choose **Make admin** or **Remove admin**. The **Admin** badge marks users who receive Full mode and the **DNS Detour** selector on their next profile fetch. They cannot be disabled or deleted while the flag is set. Enable a disabled user before making them an admin. Dashboard sign-in always uses the separate Admin credential, even if no user has the Admin flag.
 
 ## Last activity
 

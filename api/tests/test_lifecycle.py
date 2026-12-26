@@ -567,6 +567,7 @@ def test_alias_migration_preserves_existing_mesh_settings(tmp_path, monkeypatch)
     assert alice["ts_accept_routes"] and alice["ts_exit_node"] == "gateway"
     assert bob["ts_auth_key"] == "other-key" and bob["ts_advertise_exit_node"]
     assert alice["ts_via"] == bob["ts_via"] == carol["ts_via"] == []
+    assert alice["log_level"] is bob["log_level"] is carol["log_level"] is None
 
     command.downgrade(cfg, "0006")
     with engine.connect() as connection:

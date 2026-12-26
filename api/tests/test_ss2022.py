@@ -5,6 +5,8 @@ import csv
 import json
 import os
 import sys
+import time
+from datetime import datetime
 
 import pytest
 
@@ -77,18 +79,20 @@ def test_build_profile_leaves_the_template_unchanged():
     assert json.dumps(template) == before
 
 
-def test_profile_uses_shadowtls_only():
+@pytest.mark.parametrize("utc,tag", [
+    ("2026-12-31T17:29:59+00:00", "8896-31/12"),
+    ("2026-12-31T17:30:00+00:00", "8896-01/01"),
+])
+def test_profile_uses_shadowtls_only_and_dates_group_in_mmt(monkeypatch, utc, tag):
+    monkeypatch.setenv("SHADOWTLS_PORT", "8896")
+    instant = datetime.fromisoformat(utc).timestamp()
+    monkeypatch.setattr(time, "time", lambda: instant)
     obs = _outbounds()
     assert "hysteria2" not in obs and "shadowsocks-hy2" not in obs
     assert "Proxy" not in obs and "All" not in obs
-    assert {t for t, ob in obs.items() if ob["type"] in ("urltest", "selector")} == {
-        "All Outbounds", "Remote DNS Detour"
-    }
-    assert obs["All Outbounds"]["type"] == "urltest"
-    assert obs["All Outbounds"]["outbounds"] == ["direct", "shadowsocks-uot"]
-    assert obs["Remote DNS Detour"]["outbounds"] == ["direct", "shadowsocks-uot"]
-    assert obs["Remote DNS Detour"]["default"] == "direct"
-    assert obs["Remote DNS Detour"]["interrupt_exist_connections"] is True
+    assert {t for t, ob in obs.items() if ob["type"] in ("urltest", "selector")} == {tag}
+    assert obs[tag]["type"] == "urltest"
+    assert obs[tag]["outbounds"] == ["direct", "shadowsocks-uot"]
     assert [t for t, o in obs.items() if o["type"] == "shadowsocks"] == ["shadowsocks-uot"]
     assert obs["shadowsocks-uot"]["detour"] == "shadowtls"
     assert obs["shadowsocks-uot"]["udp_over_tcp"] == {"enabled": True, "version": 2}
@@ -97,6 +101,22 @@ def test_profile_uses_shadowtls_only():
         assert all(tag in obs for tag in ob.get("outbounds", []))
         if "detour" in ob:
             assert ob["detour"] in obs
+
+
+@pytest.mark.parametrize("admin", [False, True])
+def test_dns_selector_is_admin_only(admin):
+    config = _profile({"admin": admin})
+    obs = {ob["tag"]: ob for ob in config["outbounds"]}
+    remote = next(s for s in config["dns"]["servers"] if s["tag"] == "dns-remote")
+    assert "Remote DNS Detour" not in json.dumps(config)
+    if admin:
+        assert remote["detour"] == "DNS Detour"
+        selector = obs["DNS Detour"]
+        assert selector["outbounds"] == ["direct", "shadowsocks-uot"]
+        assert selector["default"] == "direct"
+        assert selector["interrupt_exist_connections"] is True
+    else:
+        assert "DNS Detour" not in obs and "detour" not in remote
 
 
 @pytest.mark.parametrize("with_endpoints", [False, True])

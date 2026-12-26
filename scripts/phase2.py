@@ -42,8 +42,10 @@ def database_state(path):
         assert tables <= {"alembic_version", "users", "usage_baselines", "admin_sessions", "ambiguous_names"}
         fields = [row[1] for row in db.execute("PRAGMA table_info(users)")]
         assert [field for field in fields if "activity" in field] in ([], ["last_activity"])
-        saved_fields = [field for field in fields if field not in ("last_activity", "identity_ref")]
+        saved_fields = [field for field in fields if field not in ("last_activity", "identity_ref", "log_level")]
         user = db.execute("SELECT * FROM users WHERE name='user0'").fetchone()
+        if "log_level" in fields:
+            assert user[fields.index("log_level")] is None
         return ({field: value for field, value in zip(fields, user) if field in saved_fields},
                 db.execute("SELECT * FROM usage_baselines ORDER BY name").fetchall())
 

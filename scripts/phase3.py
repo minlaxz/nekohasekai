@@ -38,7 +38,7 @@ from phase2 import (
     wait_until,
 )
 
-# Phase 2 release, 5e5192d. Both releases use schema 0008.
+# Phase 2 release, 5e5192d, schema 0008.
 PHASE2 = Path(__file__).with_name("phase2-images.txt").read_text().splitlines()
 
 
