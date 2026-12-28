@@ -87,7 +87,9 @@ The shipped Profile config uses Shadowsocks over ShadowTLS for TCP and UDP-over-
 
 If Init cannot identify the managed inbound, check that ssm-api's `/` endpoint maps to one Shadowsocks inbound. Control remains unavailable without this mapping. To restore the persisted multiplex setting for a custom client, first turn off control as described below. Set `SING_BOX_DISABLE_MULTIPLEX=false` and run `docker compose up -d --no-deps sing-box`. Recheck client compatibility before reverting this override.
 
-## Test manual Disconnect
+<a id="test-manual-disconnect"></a>
+
+## Test automatic connection termination
 
 [Disconnect user](api.md#disconnect-user) and termination after disable, Expiry or [deletion](api.md#delete-a-managed-user) default to on. Leave native monitoring and per-user activity enabled. Confirm that the running proxy has the multiplex restriction. With two test profiles transferring, disable one non-admin user and verify that the other transfer continues. Re-enable the user and verify that the selected profile can reconnect. Review the [outcome and retry guide](phase3.md#interpreting-a-report) before acting on a partial result.
 
