@@ -1132,8 +1132,8 @@ def test_disconnect_does_not_log_untrusted_request_values(control, browser, capl
     assert "private-request-value" not in caplog.text + invalid.text + response.text
 
 
-@pytest.mark.parametrize("read", ["profile", "directory"])
-def test_disconnect_cannot_reuse_confirmation_after_resolved_credential_dispute(
+@pytest.mark.parametrize("read", ["help", "directory"])
+def test_disconnect_cannot_reuse_confirmation_after_resolved_identity_mismatch(
     control, browser, fake_ssm, user_store, read,
 ):
     user_store.add(name="bob", password="b" * 20 + "==")
@@ -1141,7 +1141,7 @@ def test_disconnect_cannot_reuse_confirmation_after_resolved_credential_dispute(
     action = confirmation(browser)
     previous = wait_for_users(browser)
     fake_ssm.users["bob"]["uPSK"] = "c" * 24
-    if read == "profile":
+    if read == "help":
         assert browser.get("/help", params={"j": "bob", "k": "b" * 20 + "=="}).status_code == 404
     else:
         disputed = wait_for_users(browser, after=previous["observed_at"])

@@ -155,7 +155,7 @@ async def _exists(username: str) -> bool:
     boot = usage.confirmed_boot()
     live = {u["username"]: u for u in await ssm_api.client.list_users()}
     records = {u["name"]: u for u in store.records()}
-    identity.resolve(records, live, boot, admissions={username})
+    identity.resolve(records, live, usage.observation_boot(boot), admissions={username})
     return username in live
 
 
@@ -191,15 +191,15 @@ async def _target(username: str, ref: str | None):
 
 
 async def _checked_live(username: str, entry: dict | None,
-                        ref: str | None = None) -> tuple[dict | None, dict | None]:
+                        ref: str | None = None) -> tuple[dict | None, identity.Ownership | None]:
     boot = usage.confirmed_boot()
     live = await ssm_api.client.get_user(username)
     if live and live.get("username") != username:
         raise IdentityMismatch()
-    info = identity.resolve_one(username, entry, live, boot)
-    if info and info["identity"] == "Identity mismatch":
+    info = identity.resolve_one(username, entry, live, usage.observation_boot(boot))
+    if info and info.mismatch:
         raise IdentityMismatch()
-    if ref is not None and (not info or info["identity_ref"] != ref):
+    if ref is not None and (not info or not info.matches(ref)):
         raise StaleIdentity()
     return live, info
 
@@ -241,7 +241,7 @@ async def check_disconnect(username: str, ref: str, decision: "Revocation | Dele
         if entry and entry["admin"] and not decision:
             raise AdminEntry(username)
         live, info = await _checked_live(username, entry, ref)
-        if not info or info["ambiguous"]:
+        if not info or info.ambiguous:
             raise StaleIdentity()
         if decision:
             confirm_revoked(decision)
@@ -293,7 +293,7 @@ async def reset_all_usage(directory_ref: str | None = None) -> int:
         rows = await ssm_api.client.stats()
         users = {u["username"]: u for u in await ssm_api.client.list_users()}
         records = {u["name"]: u for u in store.records()}
-        identities = identity.resolve(records, users, boot)
+        identities = identity.resolve(records, users, usage.observation_boot(boot))
         if directory_ref is None:
             if not before.issubset(identity.known_refs(records.values())):
                 raise StaleIdentity()
@@ -347,18 +347,19 @@ async def delete(username: str, ref: str | None = None) -> Deletion:
         live, info = await _checked_live(username, entry, ref)
         if not info:
             raise UserNotFound(username)
-        original = info["identity_ref"]
+        original = info.ref
         # Check ownership before retiring the name. Its ambiguity marker protects
         # future owners, but does not by itself authorize any close.
         original_key = live.get("uPSK") if live else None
         trusted = bool(original_key) or bool(entry and is_out(entry, now()))
-        attributable = trusted and not info["ambiguous"]
+        attributable = trusted and not info.ambiguous
         if live:
             await _remove_live(username)
+            before_check = usage.confirmed_boot()
             remaining = await ssm_api.client.get_user(username)
             if remaining is not None:
-                current = identity.resolve_one(username, entry, remaining, usage.confirmed_boot())
-                if not current or current["identity"] == "Identity mismatch" or current["identity_ref"] != original:
+                current = identity.resolve_one(username, entry, remaining, usage.observation_boot(before_check))
+                if not current or not current.matches(original):
                     raise IdentityMismatch()
                 raise RemovalPending()
         # A boot during removal can leave flows from the newer instance too.
@@ -781,7 +782,7 @@ async def _reconcile(*, imported: set[str] | None = None) -> None:
     users = {u["name"]: u for u in store.records()}
     boot = usage.confirmed_boot()
     existing = {u["username"]: u for u in await ssm_api.client.list_users()}
-    identities = identity.resolve(users, existing, boot, admissions=imported or ())
+    identities = identity.resolve(users, existing, usage.observation_boot(boot), admissions=imported or ())
     failure = None
     added, removed = [], []
     for u in users.values():

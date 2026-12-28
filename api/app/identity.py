@@ -7,6 +7,7 @@ import hmac
 import re
 import secrets
 from collections.abc import Iterable
+from dataclasses import dataclass
 from weakref import WeakValueDictionary
 
 from app import store
@@ -59,6 +60,23 @@ class Attribution:
         # Only live deletion attempts hold the event strongly.
         self.deletions: WeakValueDictionary[str, asyncio.Event] = WeakValueDictionary()
 
+    def update_transient_identity(self, name: str, live: dict | None, *, stored: bool) -> bool:
+        """Rotate SSM-only references and report whether a known owner changed."""
+        previous = self.transient.get(name)
+        if not live:
+            self.transient.pop(name, None)
+            return previous is not None
+        if stored and not previous:
+            return False
+        fingerprint = hmac.digest(self.secret, (live.get("uPSK") or "").encode(), "sha256")
+        changed = previous is not None and previous[0] != fingerprint
+        if stored:
+            # A matching import changes the reference but keeps the same owner.
+            self.transient.pop(name, None)
+        elif not previous or changed:
+            self.transient[name] = (fingerprint, secrets.token_hex(16))
+        return changed
+
 
 worker = Attribution()
 
@@ -107,32 +125,28 @@ def transient_ref(name: str) -> str | None:
     return current[1] if current else None
 
 
-def _transient_changed(name: str, live: dict | None, *, stored: bool) -> bool:
-    previous = worker.transient.get(name)
-    if not live:
-        worker.transient.pop(name, None)
-        return previous is not None
-    if stored and not previous:
-        return False
-    fingerprint = hmac.digest(worker.secret, (live.get("uPSK") or "").encode(), "sha256")
-    changed = previous is not None and previous[0] != fingerprint
-    if stored:
-        # A matching import changes the reference but keeps the same owner.
-        worker.transient.pop(name, None)
-    elif not previous or changed:
-        worker.transient[name] = (fingerprint, secrets.token_hex(16))
-    return changed
-
-
 def _may_survive(previous: int | None, boot: int) -> bool:
     return previous is not None and (previous < 0 or boot <= previous)
 
 
-def resolve_one(name: str, entry: dict | None, live: dict | None, boot: int) -> dict | None:
+@dataclass(frozen=True)
+class Ownership:
+    ref: str
+    mismatch: bool
+    ambiguous: bool
+
+    def matches(self, ref: str) -> bool:
+        return not self.mismatch and self.ref == ref
+
+
+def resolve_one(name: str, entry: dict | None, live: dict | None, boot: int) -> Ownership | None:
     """A lookup is evidence only about the requested name."""
     records = {name: entry} if entry else {}
     users = {name: live} if live else {}
-    return _resolve(records, users, boot, only=name).get(name)
+    info = _resolve(records, users, boot, only=name).get(name)
+    if not info:
+        return None
+    return Ownership(info["identity_ref"], info["identity"] == "Identity mismatch", info["ambiguous"])
 
 
 def has_live_identity(info: dict) -> bool:
@@ -162,7 +176,7 @@ def _resolve(records: dict[str, dict], live: dict[str, dict], boot: int,
         entry, user = records.get(name), live.get(name)
         if entry or user:
             cancel_deletion(name)
-        if _transient_changed(name, user, stored=entry is not None):
+        if worker.update_transient_identity(name, user, stored=entry is not None):
             disputed.add(name)
         # A surviving flow for an absent name cannot belong to a new owner.
         # Existing records can still own flows after access was revoked.
