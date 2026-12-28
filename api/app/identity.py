@@ -7,6 +7,7 @@ import hmac
 import re
 import secrets
 from collections.abc import Iterable
+from dataclasses import dataclass
 from weakref import WeakValueDictionary
 
 from app import store
@@ -41,98 +42,111 @@ def matches_live(entry: dict, live: dict) -> bool:
         return False
 
 
-def disputes(records: dict[str, dict], live: dict[str, dict]) -> set[str]:
-    return {name for name in records.keys() & live.keys() if not matches_live(records[name], live[name])}
+class Attribution:
+    """Ownership evidence for one worker. Durable ambiguity markers live in SQLite."""
+
+    def __init__(self) -> None:
+        # Keep keyed fingerprints, never live credentials. A fresh reference on
+        # every change prevents an A -> B -> A transition reviving an old form.
+        self.secret = secrets.token_bytes(32)
+        self.transient: dict[str, tuple[bytes, str]] = {}
+        # NEW can arrive between snapshots. An overloaded stream may also have
+        # dropped names we couldn't retain before the next complete reset.
+        self.pending: dict[str, int] = {}
+        self.gap_boot: int | None = None
+        # A record survives disable and enable. Its raw SSM counters do not.
+        self.counter_generations: dict[str, object] = {}
+        self.counter_revision = 0
+        # Only live deletion attempts hold the event strongly.
+        self.deletions: WeakValueDictionary[str, asyncio.Event] = WeakValueDictionary()
+
+    def update_transient_identity(self, name: str, live: dict | None, *, stored: bool) -> bool:
+        """Rotate SSM-only references and report whether a known owner changed."""
+        previous = self.transient.get(name)
+        if not live:
+            self.transient.pop(name, None)
+            return previous is not None
+        if stored and not previous:
+            return False
+        fingerprint = hmac.digest(self.secret, (live.get("uPSK") or "").encode(), "sha256")
+        changed = previous is not None and previous[0] != fingerprint
+        if stored:
+            # A matching import changes the reference but keeps the same owner.
+            self.transient.pop(name, None)
+        elif not previous or changed:
+            self.transient[name] = (fingerprint, secrets.token_hex(16))
+        return changed
 
 
-# Only the current SSM-only set is retained. Never store a live credential.
-# A fresh random reference prevents an A -> B -> A transition reviving an old form.
-_secret = secrets.token_bytes(32)
-_transient: dict[str, tuple[bytes, str]] = {}
-# NEW can arrive between directory snapshots. Check these authenticated names
-# before admitting a new owner, even when the next full poll hasn't run yet.
-_pending: dict[str, int] = {}
-# A rejected frame may contain more names than we can retain. Until a complete
-# reset, a newly admitted name may already have a surviving flow on this boot.
-_gap_boot: int | None = None
-# A User record keeps its identity through disable and enable. Its SSM counters do not.
-_counter_generations: dict[str, object] = {}
-counter_revision = 0
+worker = Attribution()
 
 
-# Only live deletion attempts hold the event strongly. No history or restart
-# recovery by name, even for a replacement that disappears before the retry.
-_deletions: WeakValueDictionary[str, asyncio.Event] = WeakValueDictionary()
-
-
-def watch_reuse(name: str, cancelled: asyncio.Event) -> None:
+def retire(name: str, boot: int, cancelled: asyncio.Event) -> None:
+    """Retire the record and mark its name in one transaction before watching for reuse."""
+    store.delete(name, boot_offset=boot)
+    worker.transient.pop(name, None)
     cancel_deletion(name)
-    _deletions[name] = cancelled
+    worker.deletions[name] = cancelled
 
 
 def cancel_deletion(name: str) -> None:
-    if pending := _deletions.pop(name, None):
+    if pending := worker.deletions.pop(name, None):
         pending.set()
 
 
 def membership_revision() -> tuple[int, int]:
-    return counter_revision, store.ambiguity_revision
+    return worker.counter_revision, store.ambiguity_revision
 
 
 def counter_generation(name: str) -> object:
-    return _counter_generations.setdefault(name, object())
+    return worker.counter_generations.setdefault(name, object())
 
 
 def invalidate_counter_generation(name: str, *, changing_membership: bool = False) -> None:
-    global counter_revision
-    previous = _counter_generations.pop(name, None)
+    previous = worker.counter_generations.pop(name, None)
     if previous is not None or changing_membership:
-        counter_revision += 1
+        worker.counter_revision += 1
 
 
 def note_connection(name: str, boot: int) -> None:
     # Failed subscriptions can accumulate names before the next SSM resolution.
     # Never evict a pending identity to make room for a new observation.
-    if len(_pending) >= 4_096 and name not in _pending:
+    if len(worker.pending) >= 4_096 and name not in worker.pending:
         raise ConnectionError
-    _pending[name] = boot
+    worker.pending[name] = boot
 
 
 def connection_gap(boot: int | None) -> None:
-    global _gap_boot
-    _gap_boot = boot
-
-
-def uncertain_owner(boot: int) -> bool:
-    return _gap_boot is not None and (_gap_boot < 0 or boot <= _gap_boot)
-
-
-def _may_survive(name: str, boot: int) -> bool:
-    previous = _pending.get(name)
-    return previous is not None and (previous < 0 or boot <= previous)
-
-
-def forget(name: str) -> None:
-    _transient.pop(name, None)
+    worker.gap_boot = boot
 
 
 def transient_ref(name: str) -> str | None:
-    current = _transient.get(name)
+    current = worker.transient.get(name)
     return current[1] if current else None
 
 
-def observe(name: str, live: dict | None, boot: int) -> bool:
-    """Called under the membership lock. Return whether a known identity changed."""
-    previous = _transient.get(name)
-    if not live:
-        forget(name)
-        return previous is not None or _may_survive(name, boot)
-    cancel_deletion(name)
-    fingerprint = hmac.digest(_secret, (live.get("uPSK") or "").encode(), "sha256")
-    if previous and previous[0] == fingerprint:
-        return False
-    _transient[name] = (fingerprint, secrets.token_hex(16))
-    return previous is not None
+def _may_survive(previous: int | None, boot: int) -> bool:
+    return previous is not None and (previous < 0 or boot <= previous)
+
+
+@dataclass(frozen=True)
+class Ownership:
+    ref: str
+    mismatch: bool
+    ambiguous: bool
+
+    def matches(self, ref: str) -> bool:
+        return not self.mismatch and self.ref == ref
+
+
+def resolve_one(name: str, entry: dict | None, live: dict | None, boot: int) -> Ownership | None:
+    """A lookup is evidence only about the requested name."""
+    records = {name: entry} if entry else {}
+    users = {name: live} if live else {}
+    info = _resolve(records, users, boot, only=name).get(name)
+    if not info:
+        return None
+    return Ownership(info["identity_ref"], info["identity"] == "Identity mismatch", info["ambiguous"])
 
 
 def has_live_identity(info: dict) -> bool:
@@ -140,46 +154,65 @@ def has_live_identity(info: dict) -> bool:
 
 
 def resolve(records: dict[str, dict], live: dict[str, dict], boot: int,
-            *, imported: Iterable[str] = ()) -> dict[str, dict]:
+            *, admissions: Iterable[str] = ()) -> dict[str, dict]:
     """Resolve one SSM snapshot. Only references from the same generation can own an observation."""
-    disputed = disputes(records, live)
-    for name in _counter_generations.keys() - ((records.keys() & live.keys()) - disputed):
-        invalidate_counter_generation(name)
-    # A matching SSM-only import has an existing owner. An unknown name
-    # with a surviving flow needs the same boot marker as a deleted user.
-    pending = {name for name in _pending if _may_survive(name, boot)}
-    admissions = set(imported)
-    if uncertain_owner(boot):
-        pending.update(admissions)
-    changed = pending - live.keys() - (records.keys() - admissions)
-    for name in _transient.keys() | live.keys():
-        if name in records:
-            # A matching import changes the reference but keeps the same live user.
-            if name in _transient and observe(name, live.get(name), boot):
-                changed.add(name)
-            forget(name)
-        elif observe(name, live.get(name), boot):
-            changed.add(name)
-    changes = store.reconcile_ambiguity(disputed | changed, boot)
-    _pending.clear()
+    return _resolve(records, live, boot, admissions=admissions)
+
+
+def _resolve(records: dict[str, dict], live: dict[str, dict], boot: int,
+             *, only: str | None = None, admissions: Iterable[str] = ()) -> dict[str, dict]:
+    # Only a complete directory can retire absent owners and consume all
+    # pending connection names. Preserve the directory's live-first ordering.
+    admissions = set(admissions)
+    if only is None:
+        names = dict.fromkeys([*live, *records, *worker.transient, *worker.counter_generations,
+                               *worker.pending, *admissions])
+    else:
+        names = {only: None}
+
+    disputed: set[str] = set()
     result = {}
-    for name in dict.fromkeys([*live, *records]):
-        change = changes.get(name)
-        if name in records:
-            ref = records[name]["identity_ref"]
-            state = "Matched" if name in live else "Missing from SSM"
-            if name in disputed:
+    for name in names:
+        entry, user = records.get(name), live.get(name)
+        if entry or user:
+            cancel_deletion(name)
+        if worker.update_transient_identity(name, user, stored=entry is not None):
+            disputed.add(name)
+        # A surviving flow for an absent name cannot belong to a new owner.
+        # Existing records can still own flows after access was revoked.
+        if not user and (not entry or name in admissions):
+            if _may_survive(worker.pending.get(name), boot) or (
+                name in admissions and _may_survive(worker.gap_boot, boot)
+            ):
+                disputed.add(name)
+
+        mismatch = entry is not None and user is not None and not matches_live(entry, user)
+        if not entry or not user or mismatch:
+            invalidate_counter_generation(name)
+        if entry:
+            ref = entry["identity_ref"]
+            state = "Matched" if user else "Missing from SSM"
+            if mismatch:
                 state = "Identity mismatch"
-        else:
+                disputed.add(name)
+        elif user:
             ref = transient_ref(name)
             state = "SSM-only"
-        result[name] = {"username": name, "identity_ref": ref, "identity": state, "ambiguous": change is not None}
+        else:
+            continue
+        result[name] = {"username": name, "identity_ref": ref, "identity": state}
+
+    markers = store.reconcile_ambiguity(disputed, boot, only=only)
+    if only is None:
+        worker.pending.clear()
+    for name, info in result.items():
+        info["ambiguous"] = name in markers
     return result
 
 
 def known_refs(records: Iterable[dict]) -> set[str]:
     """Include already observed SSM-only users when queuing a name-only bulk reset."""
-    return {u["identity_ref"] for u in records} | {ref for _, ref in _transient.values()}
+    return {u["identity_ref"] for u in records} | {ref for _, ref in worker.transient.values()}
 
 
 def directory_ref(rows: Iterable[dict]) -> str:

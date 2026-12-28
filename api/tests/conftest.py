@@ -53,11 +53,7 @@ class InMemorySsm:
 @pytest.fixture(autouse=True)
 def fake_ssm(monkeypatch):
     """Every test talks to an in-memory ssm-api, never the network."""
-    monkeypatch.setattr(identity, "_transient", {})
-    monkeypatch.setattr(identity, "_pending", {})
-    monkeypatch.setattr(identity, "_gap_boot", None)
-    monkeypatch.setattr(identity, "_counter_generations", {})
-    monkeypatch.setattr(identity, "counter_revision", 0)
+    monkeypatch.setattr(identity, "worker", identity.Attribution())
     fake = InMemorySsm()
     monkeypatch.setattr(ssm_api, "client", fake)
     return fake

@@ -35,6 +35,11 @@ def confirmed_boot() -> int:
         return -1
 
 
+def observation_boot(started: int) -> int:
+    """A read spanning a restart cannot prove which instance supplied the credentials."""
+    return started if started == confirmed_boot() else -1
+
+
 def _next_boot(offset: int) -> str:
     try:
         with SSM_CACHE.with_name("ssm-boots").open("rb") as boots:
@@ -100,7 +105,7 @@ async def stats() -> list[dict]:
         live = {u["username"]: u for u in users}
         records = {u["name"]: u for u in store.records()}
         counters = {r["username"]: r for r in rows}
-        identities = identity.resolve(records, live, boot)
+        identities = identity.resolve(records, live, observation_boot(boot))
         result = []
         for name in dict.fromkeys([*counters, *identities]):
             if name not in identities:

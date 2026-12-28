@@ -1132,17 +1132,25 @@ def test_disconnect_does_not_log_untrusted_request_values(control, browser, capl
     assert "private-request-value" not in caplog.text + invalid.text + response.text
 
 
-def test_disconnect_cannot_reuse_confirmation_after_resolved_credential_dispute(
-    control, browser, fake_ssm, user_store,
+@pytest.mark.parametrize("read", ["help", "directory"])
+def test_disconnect_cannot_reuse_confirmation_after_resolved_identity_mismatch(
+    control, browser, fake_ssm, user_store, read,
 ):
     user_store.add(name="bob", password="b" * 20 + "==")
     control.batches.put(pb.ConnectionEvents(reset=True, events=[opened("survivor", "bob")]))
     action = confirmation(browser)
     previous = wait_for_users(browser)
     fake_ssm.users["bob"]["uPSK"] = "c" * 24
-    disputed = wait_for_users(browser, after=previous["observed_at"])
-    assert disputed["counts"][action["identity_ref"]] is None
+    if read == "help":
+        assert browser.get("/help", params={"j": "bob", "k": "b" * 20 + "=="}).status_code == 404
+    else:
+        disputed = wait_for_users(browser, after=previous["observed_at"])
+        assert disputed["counts"][action["identity_ref"]] is None
+        previous = disputed
     fake_ssm.users["bob"]["uPSK"] = "b" * 24
+    recovered = wait_for_users(browser, after=previous["observed_at"])
+    assert recovered["counts"][action["identity_ref"]] is None
+    assert action["identity_ref"] not in recovered["disconnect_tokens"]
     assert browser.post(DISCONNECT, auth=ADMIN, json=action).status_code == 409
     assert control.closes.empty()
 
@@ -1518,6 +1526,54 @@ def test_delete_verifies_only_original_connections_without_a_viewer(
     assert "reason=delete targets=1 result=gone" in caplog.text
     for value in ("private-target", "private-other", "b" * 24, form["identity_ref"]):
         assert value not in reply.text + caplog.text
+
+
+def test_name_reuse_during_delayed_observation_revokes_deletion_authority(
+    control, browser, fake_ssm, user_store, monkeypatch,
+):
+    user_store.add(name="bob", password="b" * 20 + "==")
+    old = directory(browser)["bob"]
+    reading, release, removed = Event(), Event(), Event()
+    list_users, remove_user = fake_ssm.list_users, fake_ssm.remove_user
+
+    async def delayed_snapshot():
+        rows = await list_users()
+        if not reading.is_set():
+            reading.set()
+            while not release.is_set():
+                await asyncio.sleep(0.01)
+        return rows
+
+    async def remove(name):
+        await remove_user(name)
+        removed.set()
+
+    monkeypatch.setattr(fake_ssm, "list_users", delayed_snapshot)
+    monkeypatch.setattr(fake_ssm, "remove_user", remove)
+    survivor = opened("survivor", "bob")
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[survivor]))
+    wait_for_users(browser, "Connecting")
+    with ThreadPoolExecutor() as pool:
+        try:
+            assert reading.wait(2)
+            pending = pool.submit(browser.post, "/ssm/delete", auth=ADMIN,
+                                  data={"username": "bob", "identity_ref": old})
+            assert removed.wait(1)
+            browser.post("/ssm/create", auth=ADMIN, data={"username": "bob"}).raise_for_status()
+            new = directory(browser)["bob"]
+            assert new != old
+        finally:
+            release.set()
+        assert pending.result(timeout=3).raise_for_status().json()["superseded"]
+
+    control.batches.put(pb.ConnectionEvents(reset=True, events=[survivor]))
+    control.batches.put(pb.ConnectionEvents(events=[
+        pb.ConnectionEvent(id="survivor", type=pb.CONNECTION_EVENT_UPDATE, uplinkDelta=100),
+    ]))
+    sample = wait_for_users(browser)
+    assert old not in sample["counts"] and sample["counts"][new] is None
+    assert new not in sample["last_activity"] and new not in sample["disconnect_tokens"]
+    assert control.closes.empty()
 
 
 @pytest.mark.parametrize("reuse", ["create", "import", "ssm", "other_create", "restart"])
