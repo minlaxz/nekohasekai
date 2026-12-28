@@ -1105,14 +1105,14 @@ def test_disconnect_rejects_changed_targets_even_when_count_is_unchanged(control
     assert control.closes.empty()
 
 
-def test_disconnect_session_is_same_origin_and_only_eligible_rows_have_controls(control, browser, monkeypatch):
+def test_disconnect_session_is_same_origin_and_dashboard_has_no_control(control, browser, monkeypatch):
     control.batches.put(pb.ConnectionEvents(reset=True))
     action = confirmation(browser)
     browser.post("/ssm/login", headers={"Origin": ORIGIN},
                  data={"username": "admin", "password": "secret"}, follow_redirects=False)
     html = browser.get(auth.OVERVIEW, headers={"Accept": "text/html"}).text
-    assert html.count("Disconnect user") == 1
-    assert f'data-disconnect-for="{action["identity_ref"]}"' in html
+    assert "Disconnect user" not in html
+    assert "data-disconnect-for" not in html
     for headers in ({}, {"Origin": "https://evil.example"}, {"Sec-Fetch-Site": "same-site"}):
         response = browser.post(DISCONNECT, json=action, headers=headers)
         assert response.status_code == 403 and response.headers["cache-control"] == "no-store"

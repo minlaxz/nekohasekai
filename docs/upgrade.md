@@ -89,7 +89,7 @@ If Init cannot identify the managed inbound, check that ssm-api's `/` endpoint m
 
 ## Test manual Disconnect
 
-[Disconnect user](api.md#disconnect-user) and termination after disable, Expiry or [deletion](api.md#delete-a-managed-user) default to on. Leave native monitoring and per-user activity enabled. Confirm that the running proxy has the multiplex restriction. With two test profiles transferring, expand a non-admin row and check the name and count before confirming. Verify that the other transfer continues and that the selected user can reconnect. Review the [outcome and retry guide](phase3.md#interpreting-a-report) before acting on a partial result.
+[Disconnect user](api.md#disconnect-user) and termination after disable, Expiry or [deletion](api.md#delete-a-managed-user) default to on. Leave native monitoring and per-user activity enabled. Confirm that the running proxy has the multiplex restriction. With two test profiles transferring, disable one non-admin user and verify that the other transfer continues. Re-enable the user and verify that the selected profile can reconnect. Review the [outcome and retry guide](phase3.md#interpreting-a-report) before acting on a partial result.
 
 To turn off manual and automatic connection control, set `SING_BOX_CONTROL_ENABLED=false` in `.env` and run `docker compose up -d --no-deps sing-box-api`. Do this before rolling back the proxy or restoring multiplexing. This opt-out preserves the server restriction, monitoring and normal authentication enforcement. Remove the override and recreate FastAPI to restore control after verifying the running pair.
 
