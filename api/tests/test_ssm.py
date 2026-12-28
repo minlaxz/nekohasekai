@@ -2041,6 +2041,48 @@ def test_failed_ssm_check_does_not_lose_disable_policy(mesh_client):
     assert mesh_client.get("/ssm/server/v1/users", headers=JSON).json()["users"][0]["disabled"]
 
 
+def test_profile_recovery_establishes_the_first_verified_boot_after_a_dispute(client, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.usage.SSM_CACHE", tmp_path / "ssm-cache.json")
+    boots = tmp_path / "ssm-boots"
+    client.ssm.users["alice"]["uPSK"] = "x" * 24
+    assert client.get("/help", params=ALICE_PROFILE).status_code == 404
+    client.ssm.users["alice"]["uPSK"] = "a" * 24
+    boots.write_text("a" * 64 + "\n")
+    assert client.get("/help", params=ALICE_PROFILE).status_code == 200
+    boots.write_text(boots.read_text() + "b" * 64 + "\n")
+    assert not activity_row(client)["ambiguous"]
+
+
+@pytest.mark.parametrize("lookup", ["profile dispute", "delete"])
+def test_single_user_lookup_leaves_other_owners_and_boot_markers_alone(client, tmp_path, monkeypatch, lookup):
+    monkeypatch.setattr("app.usage.SSM_CACHE", tmp_path / "ssm-cache.json")
+    _add_entry(client, "bob")
+    _live(client, "bob", "carol")
+    client.ssm.users["alice"]["uPSK"] = "x" * 24
+    assert activity_row(client)["ambiguous"]
+    carol = activity_row(client, "carol")["identity_ref"]
+    _live(client, "alice")
+
+    boots = tmp_path / "ssm-boots"
+    boots.write_text("a" * 64 + "\n")
+    if lookup == "profile dispute":
+        client.ssm.users["bob"]["uPSK"] = "x" * 24
+        assert client.get("/help", params={"j": "bob", "k": "b" * 20 + "=="}).status_code == 404
+    else:
+        client.post("/ssm/delete", headers=JSON, data={"username": "bob"}).raise_for_status()
+    boots.write_text(boots.read_text() + "b" * 64 + "\n")
+    assert activity_row(client)["ambiguous"]
+    assert activity_row(client, "carol")["identity_ref"] == carol
+
+
+def test_create_remembers_a_dispute_seen_only_in_its_directory_read(client):
+    client.ssm.users["alice"]["uPSK"] = "x" * 24
+    client.post("/ssm/create", headers=JSON, data={"username": "bob"}).raise_for_status()
+    _live(client, "alice")
+    row = activity_row(client)
+    assert row["identity"] == "Matched" and row["ambiguous"]
+
+
 def test_profile_check_alone_can_observe_a_dispute(client):
     client.ssm.users["alice"]["uPSK"] = "x" * 24
     assert client.get("/help", params={"j": "alice", "k": "a" * 20 + "=="}).status_code == 404
