@@ -199,7 +199,7 @@ async def proxy_server_users(request: Request, response: Response):
             {"users": stats, "entries": by_name, "counter_names": seen, "overview": overview(stats),
              "log_levels": lifecycle.LOG_LEVELS, "default_log_level": default_log_level(),
              "as_of": now, "directory_ref": identity.directory_ref(stats), "show_connections": activity_enabled(),
-             "show_activity": show_activity, "show_disconnect": disconnect.enabled()},
+             "show_activity": show_activity},
             headers={"Cache-Control": "no-store"},
         )
     return {"users": stats}

@@ -31,4 +31,4 @@ jobs:
             tests/test_ssm.py::test_session_lifetime_and_credential_rotation \
             tests/test_status.py::test_status_requires_admin_and_same_origin_even_for_allowed_cors_origins \
             tests/test_status.py::test_admin_session_rejects_conflicting_origin_evidence \
-            tests/test_status.py::test_disconnect_session_is_same_origin_and_only_eligible_rows_have_controls
+            tests/test_status.py::test_disconnect_session_is_same_origin_and_dashboard_has_no_control

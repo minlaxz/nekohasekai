@@ -330,7 +330,7 @@ FastAPI tracks open IDs, authenticated names and byte baselines in memory. It di
 
 ### Disconnect user
 
-[Connection control](phase3.md) defaults to on with a compatible, restricted proxy and both monitoring features enabled. In the expanded directory row, **Disconnect user** asks you to confirm the username and observed count. It leaves Access, credentials, settings, Usage and quota unchanged. An authorized user can reconnect immediately. Admin-marked users are protected. An unambiguous SSM-only user is eligible.
+[Connection control](phase3.md) defaults to on with a compatible, restricted proxy and both monitoring features enabled. The manual API action leaves Access, credentials, settings, Usage and quota unchanged. An authorized user can reconnect immediately. Admin-marked users are protected. An unambiguous SSM-only user is eligible.
 
 Use the Admin credential and the dashboard origin for browser actions. Basic automation can omit Origin. Read the username and `identity_ref` from the directory and the corresponding count and single-use `disconnect_tokens[identity_ref]` from the same live, complete `GET /ssm/status` observation. The map is empty when control is disabled. Send only these three JSON fields to `POST /ssm/disconnect`. The response uses `Cache-Control: no-store`.
 
