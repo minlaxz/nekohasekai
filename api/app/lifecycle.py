@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from app import identity, ssm_api, store, usage
 from app.utils import (
-    load_template, mesh_defaults, parse_host_alias_rows, parse_mesh_exit_node, parse_mesh_routes,
+    LOCAL_LOOPBACK, load_template, mesh_defaults, parse_host_alias_rows, parse_mesh_exit_node, parse_mesh_routes,
     ssm_key, validate_host_aliases,
 )
 
@@ -566,6 +566,12 @@ def set_log_level(username: str, level: str, ref: str | None = None) -> Dict[str
     return _update(username, ref=ref, log_level=level or None)
 
 
+def set_local_loopback(username: str, enabled: bool, ref: str | None = None) -> Dict[str, Any]:
+    if enabled and any(str(host.alias) == LOCAL_LOOPBACK for host in parse_host_alias_rows(_get(username)["ts_via"])):
+        raise InvalidField("local_loopback", f"Remove the Mesh alias at {LOCAL_LOOPBACK} first.")
+    return _update(username, ref=ref, local_loopback=enabled)
+
+
 def parse_warp_key(key: str, ipv6: str) -> tuple[Optional[str], Optional[str]]:
     """The WARP key as stored: both set, or both None to clear."""
     key, ipv6 = key.strip(), ipv6.strip()
@@ -624,12 +630,13 @@ def set_mesh_routing(username: str, routing: MeshRouting, ref: str | None = None
     fields = routing.record_fields()
     aliases = parse_host_alias_rows(routing.via)
     if aliases:
-        validate_host_aliases(aliases, load_template(), mesh_defaults(fields), [])
+        validate_host_aliases(aliases, load_template(), mesh_defaults(fields), [],
+                              local_loopback=_get(username)["local_loopback"])
     return _update(username, ref=ref, **fields)
 
 
 # --- User import and User export --------------------------------------------------
-# Client log level, Mesh settings, Last fetch and Last activity stay in the user store.
+# Client log level, local loopback, Mesh settings, Last fetch and Last activity stay in the user store.
 
 CSV_FIELDS = ["name", "password", "admin", "expires_at", "disabled", "warp_key", "warp_ipv6"]
 

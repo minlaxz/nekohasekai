@@ -26,7 +26,7 @@ Single bounded context. Glossary of domain terms as used in this repo. Mechanics
 
 - **ssm-api** — the sing-box service that holds the Managed users the Shadowsocks inbound accepts, and counts their traffic. Keeps both across restarts. A mirror of the User records, not their source: the API adds and removes users to match the store. Not "upstream", not "in memory".
 - **Managed user** — one Shadowsocks identity held by ssm-api; the only per-user identity. Called SSM user in the admin UI. Added or removed with no sing-box restart.
-- **User record** — the authoritative entry for a **Managed user**, including their name, **PSK**, **Admin flag**, optional client log level, Mesh and WARP settings, **Expiry**, Disabled flag, **Last fetch** and **Last activity**.
+- **User record** — the authoritative entry for a **Managed user**, including their name, **PSK**, **Admin flag**, optional client log level, local loopback setting, Mesh and WARP settings, **Expiry**, Disabled flag, **Last fetch** and **Last activity**.
 - **SSM-only user** — a **Managed user** who can authenticate through **ssm-api** but has no **User record**, for example while awaiting **User import**.
 - **Identity mismatch** — a **User record** and a live Shadowsocks identity share a username but have different credentials.
 - **Users file** — retired. `users.json`, the store of User records before ADR 0006.

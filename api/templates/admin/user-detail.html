@@ -44,6 +44,17 @@
     <button>Save log level</button>
     <small class="muted">Applies on the next refresh. A profile URL with <code>ll</code> overrides this setting.</small>
   </form>
+  <form method="post" action="/ssm/local-loopback" class="toolbar">
+    {{ username() }}
+    <label class="row">Local loopback
+      <select name="local_loopback">
+        <option value="false"{% if not entry.local_loopback %} selected{% endif %}>Off</option>
+        <option value="true"{% if entry.local_loopback %} selected{% endif %}>On</option>
+      </select>
+    </label>
+    <button>Save loopback</button>
+    <small class="muted">On the next refresh, TCP connections to <code>10.7.0.1</code> return to the same device.</small>
+  </form>
   <div class="record-forms">
     <form method="post" action="/ssm/expiry">{{ username() }}
       <label>Expiry (UTC)<input type="datetime-local" name="expires_at" value="{{ user.expires_at|utc_input }}"></label>

@@ -14,7 +14,7 @@ On every start, Init refreshes the client template from the image. It keeps `cli
 
 ## Client profile changes
 
-Keep the volume for the client log level and outbound name update. The API migrates SQLite to `0009` on startup. Existing users inherit `APP_DEFAULT_LOG_LEVEL` until you save a level for them. Refresh client profiles to see the dated URL test and the admin-only **DNS Detour** selector. The API assigns these names at fetch time, so the stored template keeps its original tags.
+Keep the volume for the client log level and outbound name update. The API migrates SQLite to `0010` on startup. [Local loopback](users.md#local-loopback) starts off for every user. Existing users inherit `APP_DEFAULT_LOG_LEVEL` until you save a level for them. Refresh client profiles to see the dated URL test and the admin-only **DNS Detour** selector. The API assigns these names at fetch time, so the stored template keeps its original tags.
 
 After editing `.env`, run `docker compose up -d` to recreate affected containers. A restart alone keeps the old environment. For a client logging change alone, `docker compose up -d sing-box-api` is enough. Avoid `docker compose down -v` for routine updates. It deletes the shared config volume, including cached users, counters and the native API credential. [Ports, SNI and transport passwords](#changing-ports-sni-or-passwords) are written during initialization and need separate handling.
 
@@ -101,7 +101,7 @@ The existing Compose log rotation covers manual and automatic attempts. The appl
 
 Upgrading an existing SQLite store keeps Mesh settings. No CSV import is needed. To preserve complete User records, including Mesh keys, routing defaults and IPv4 host aliases, back up `./data/users.db` with SQLite's backup command or stop `sing-box-api` before copying `./data/`. Protect the backup like `.env`.
 
-[User export](api.md#user-export) omits client log levels, Mesh settings, Last fetch and Last activity. This supersedes the statement in [ADR 0006](adr/0006-sqlite-user-store-csv-import.md) that it exports every secret. CSV files still contain **PSKs and WARP keys in plain text**.
+[User export](api.md#user-export) omits client log levels, local loopback settings, Mesh settings, Last fetch and Last activity. This supersedes the statement in [ADR 0006](adr/0006-sqlite-user-store-csv-import.md) that it exports every secret. CSV files still contain **PSKs and WARP keys in plain text**.
 
 To import an older export, edit a copy with a CSV-aware tool. Delete whole columns, including the header and all cells, even when blank.
 

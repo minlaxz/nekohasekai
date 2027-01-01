@@ -422,6 +422,18 @@ async def set_log_level(
     return {"username": username, "log_level": entry["log_level"]}
 
 
+@router.post("/local-loopback", summary="Set local TCP loopback for a Managed user")
+async def set_local_loopback(
+    request: Request, username: Username, local_loopback: Annotated[Literal["true", "false"], Form()],
+    identity_ref: IdentityRef = None,
+):
+    require_same_origin(request)
+    entry = lifecycle.set_local_loopback(username, local_loopback == "true", identity_ref)
+    if wants_html(request):
+        return RedirectResponse("/ssm/server/v1/users", status_code=303)
+    return {"username": username, "local_loopback": entry["local_loopback"]}
+
+
 class WarpSet(BaseModel):
     username: str
     warp_key: Optional[str]  # null = no WARP key

@@ -741,11 +741,63 @@ def test_set_expiry_html_redirects_to_stats(client, frozen):
 @pytest.mark.parametrize("action,data", [
     ("/ssm/admin", {"username": "alice", "admin": "true"}),
     ("/ssm/log-level", {"username": "alice", "log_level": "debug"}),
+    ("/ssm/local-loopback", {"username": "alice", "local_loopback": "true"}),
     ("/ssm/reset-all-usage", {}),
 ])
 def test_admin_actions_require_auth_and_same_origin(client, action, data):
     assert client.post(action, data=data).status_code == 401
     assert client.post(action, data=data, headers={**HTML, "origin": "https://other.example"}).status_code == 403
+
+
+def test_dashboard_local_loopback_is_opt_in(client):
+    action = "/ssm/local-loopback"
+    page = "/ssm/server/v1/users"
+    data = {"username": "alice", "identity_ref": store.get("alice")["identity_ref"]}
+    html = client.get(page, headers=HTML).text
+    assert f'action="{action}"' in html
+    assert '<option value="false" selected>Off</option>' in html
+    saved = client.post(action, data={**data, "local_loopback": "true"}, headers=HTML, follow_redirects=False)
+    assert saved.status_code == 303 and saved.headers["location"] == page
+    assert '<option value="true" selected>On</option>' in client.get(page, headers=HTML).text
+    cleared = client.post(action, data={**data, "local_loopback": "false"}, headers=JSON)
+    assert cleared.json() == {"username": "alice", "local_loopback": False}
+
+
+def test_local_loopback_only_changes_the_selected_users_tun(mesh_client):
+    client = mesh_client
+    _add_entry(client, "bob")
+    _live(client, "bob")
+    bob = {**ALICE_PROFILE, "j": "bob", "k": "b" * 20 + "=="}
+    before = client.get("/c", params=ALICE_PROFILE).json()
+    assert all("loopback_address" not in inbound for inbound in before["inbounds"])
+    action = "/ssm/local-loopback"
+    data = {"username": "alice", "local_loopback": "true"}
+    client.post(action, data=data, headers=JSON).raise_for_status()
+    enabled = client.get("/c", params=ALICE_PROFILE).json()
+    tun = next(inbound for inbound in enabled["inbounds"] if inbound["type"] == "tun")
+    assert tun.pop("loopback_address") == "10.7.0.1"
+    assert enabled == before
+    assert client.get("/c", params=bob).json()["inbounds"] == before["inbounds"]
+    client.post(action, data={**data, "local_loopback": "false"}, headers=JSON).raise_for_status()
+    assert client.get("/c", params=ALICE_PROFILE).json() == before
+
+
+def test_local_loopback_and_mesh_alias_cannot_claim_the_same_address(mesh_client):
+    client = mesh_client
+    _set_mesh(client, "key").raise_for_status()
+    alias = {"ts.accept_routes": "true", "ts.via": "7,192.168.0.101,10.7.0.1"}
+    loopback = {"username": "alice", "local_loopback": "true"}
+    client.post("/ssm/local-loopback", data=loopback, headers=JSON).raise_for_status()
+    conflict = client.get("/c", params={**ALICE_PROFILE, **alias})
+    assert conflict.status_code == 400 and "loopback" in conflict.text
+    routing = {"username": "alice", **alias}
+    saved = client.post("/ssm/mesh-routing", data=routing, headers=JSON)
+    assert saved.status_code == 400 and saved.json()["field"] == "ts.via"
+    client.post("/ssm/local-loopback", data={**loopback, "local_loopback": "false"}, headers=JSON).raise_for_status()
+    client.post("/ssm/mesh-routing", data=routing, headers=JSON).raise_for_status()
+    rejected = client.post("/ssm/local-loopback", data=loopback, headers=JSON)
+    assert rejected.status_code == 400 and "10.7.0.1" in rejected.text
+    client.get("/c", params=ALICE_PROFILE).raise_for_status()
 
 
 def test_dashboard_log_level_and_profile_precedence(mesh_client, monkeypatch):

@@ -22,6 +22,7 @@ class User(SQLModel, table=True):
     password: str = Field(unique=True)  # the PSK `k`; SS-2022 identifies a user by key
     admin: bool = False
     log_level: Optional[str] = None  # Inherit the deployment default when unset.
+    local_loopback: bool = False
     # ISO 8601 instant as given, zone kept; a SQLite DateTime would drop the zone.
     expires_at: Optional[str] = None
     disabled: bool = False
