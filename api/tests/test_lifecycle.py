@@ -223,7 +223,7 @@ def test_renew_does_not_enable(ssm, frozen):
         ("", None),  # never
     ],
 )
-def test_set_expiry_stores_the_instant(ssm, value, stored):
+def test_set_expiry_stores_the_instant(ssm, frozen, value, stored):
     entry = asyncio.run(lifecycle.set_expiry("alice", value))
     assert entry["expires_at"] == stored and store.get("alice") == entry
 
