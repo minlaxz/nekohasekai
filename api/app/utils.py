@@ -230,6 +230,10 @@ def _parse_host_alias(value: str, row: int) -> HostAlias:
     return HostAlias(int(site), real, alias)
 
 
+def loopback_alias_row(via: list[HostAlias]) -> int | None:
+    return next((row for row, host in enumerate(via, 1) if str(host.alias) == LOCAL_LOOPBACK), None)
+
+
 def validate_host_aliases(
     via: list[HostAlias], template: dict[str, Any], options: MeshOptions, user_ips: list[str],
     *, local_loopback: bool = False,
@@ -238,12 +242,13 @@ def validate_host_aliases(
         raise MeshValidationError("ts.accept_routes", "ts.via requires ts.accept_routes=true")
     if options.get("exit_node"):
         raise MeshValidationError("ts.exit_node", "ts.via cannot be used with ts.exit_node")
+    if local_loopback and (row := loopback_alias_row(via)):
+        raise MeshValidationError("ts.via", f"alias IPv4 conflicts with local loopback at {LOCAL_LOOPBACK}", row)
 
     tun = [a for ib in template["inbounds"] if ib["type"] == "tun" for a in ib["address"]]
     warp = [a for ep in template["endpoints"] if ep["tag"] == WARP_ENDPOINT_TAG for a in ep["address"]]
     for name, cidrs in (
         ("TUN subnet", tun), ("WARP interface", warp),
-        ("local loopback", [LOCAL_LOOPBACK] if local_loopback else []),
         ("rr.ip_cidr", user_ips), ("ts.advertise_routes", options.get("advertise_routes", [])),
     ):
         networks = [ipaddress.ip_network(cidr, strict=False) for cidr in cidrs]

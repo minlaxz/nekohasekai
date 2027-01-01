@@ -763,7 +763,9 @@ def test_dashboard_local_loopback_is_opt_in(client):
     assert cleared.json() == {"username": "alice", "local_loopback": False}
 
 
-def test_local_loopback_only_changes_the_selected_users_tun(mesh_client):
+def test_local_loopback_only_changes_the_selected_users_tun(mesh_client, monkeypatch, frozen):
+    # The URL test tag changes at midnight in Myanmar.
+    monkeypatch.setattr("time.time", frozen.timestamp)
     client = mesh_client
     _add_entry(client, "bob")
     _live(client, "bob")

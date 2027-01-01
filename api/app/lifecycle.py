@@ -20,8 +20,8 @@ from pydantic import BaseModel, Field
 
 from app import identity, ssm_api, store, usage
 from app.utils import (
-    LOCAL_LOOPBACK, load_template, mesh_defaults, parse_host_alias_rows, parse_mesh_exit_node, parse_mesh_routes,
-    ssm_key, validate_host_aliases,
+    LOCAL_LOOPBACK, load_template, loopback_alias_row, mesh_defaults, parse_host_alias_rows,
+    parse_mesh_exit_node, parse_mesh_routes, ssm_key, validate_host_aliases,
 )
 
 USERNAME_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"
@@ -567,7 +567,7 @@ def set_log_level(username: str, level: str, ref: str | None = None) -> Dict[str
 
 
 def set_local_loopback(username: str, enabled: bool, ref: str | None = None) -> Dict[str, Any]:
-    if enabled and any(str(host.alias) == LOCAL_LOOPBACK for host in parse_host_alias_rows(_get(username)["ts_via"])):
+    if enabled and loopback_alias_row(parse_host_alias_rows(_get(username)["ts_via"])):
         raise InvalidField("local_loopback", f"Remove the Mesh alias at {LOCAL_LOOPBACK} first.")
     return _update(username, ref=ref, local_loopback=enabled)
 
