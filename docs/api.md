@@ -7,7 +7,7 @@ Two surfaces:
 | Surface | Routes | Auth |
 |---|---|---|
 | Profile | `GET /c`, `GET /i` | per-user: `j` username + `k` PSK |
-| Admin | `POST /ssm/disconnect`, `POST /ssm/create`, `POST /ssm/renew`, `POST /ssm/expiry`, `POST /ssm/log-level`, `POST /ssm/mesh`, `POST /ssm/mesh-routing`, `POST /ssm/warp`, `POST /ssm/admin`, `POST /ssm/reset-usage`, `POST /ssm/reset-all-usage`, `POST /ssm/disable`, `POST /ssm/enable`, `POST /ssm/delete`, `GET /ssm/server/v1/users`, `GET /ssm/status` | HTTP Basic: `APP_ADMIN_USER` (default `admin`) / `APP_ADMIN_PASSWORD` |
+| Admin | `POST /ssm/disconnect`, `POST /ssm/create`, `POST /ssm/renew`, `POST /ssm/expiry`, `POST /ssm/log-level`, `POST /ssm/local-loopback`, `POST /ssm/mesh`, `POST /ssm/mesh-routing`, `POST /ssm/warp`, `POST /ssm/admin`, `POST /ssm/reset-usage`, `POST /ssm/reset-all-usage`, `POST /ssm/disable`, `POST /ssm/enable`, `POST /ssm/delete`, `GET /ssm/server/v1/users`, `GET /ssm/status` | HTTP Basic: `APP_ADMIN_USER` (default `admin`) / `APP_ADMIN_PASSWORD` |
 
 Terms (`CONTEXT.md`): a **Managed user** is one Shadowsocks identity; the **PSK** is their password; the **Admin credential** gates every admin route. The PSK is what users hold and what `k` carries; ssm-api itself holds the derived **SSM key** (so the raw ssm-api proxy and stats show `uPSK` in that form, not `k`). **Expiry** ends profile and help access immediately. [Shadowsocks enforcement can lag](users.md#password-expiry-disabled).
 
@@ -158,6 +158,16 @@ curl -u admin:$APP_ADMIN_PASSWORD -H 'Accept: application/json' \
 
 `200 {"username": "alice", "warp_key": "<PrivateKey>", "warp_ipv6": "2606:4700:110:8000::1/128"}`. Both or neither: both empty clears the WARP key (`null`, `null`). `warp_key` must be base64 of exactly 32 bytes; `warp_ipv6` must be an IPv6 address, stored with `/128` added when bare. The user's next Profile config fetch uses it; no restart. Admin entries allowed. A browser form submit (the stats page has one per row with a User record) is answered with `303` to `/ssm/server/v1/users`. `400` only one of the two, bad key, bad address or a prefix other than `/128`; `404` if the name has no User record.
 
+### Set local loopback
+
+```
+POST /ssm/local-loopback
+username=alice
+local_loopback=true|false
+```
+
+The response is `200 {"username": "alice", "local_loopback": true}` or a `303` redirect to the dashboard. When enabled, the next profile fetch sets `loopback_address` to `10.7.0.1` on the client TUN inbound. [Local loopback](users.md#local-loopback) defaults to off. The API omits the field when off.
+
 ### Set or clear the client log level
 
 ```
@@ -247,7 +257,7 @@ curl -u admin:$APP_ADMIN_PASSWORD -o users.csv https://$APP_HOST/ssm/export
 name,password,admin,expires_at,disabled,warp_key,warp_ipv6
 ```
 
-Each User record has one row, sorted by name. Booleans are `true` or `false`. An empty cell means unset. The file contains **PSKs and WARP keys in plain text**. It omits client log levels, Last fetch, Last activity, Mesh keys and all Mesh routing defaults, including IPv4 host aliases. [Back up the database](upgrade.md#csv-compatibility-and-backups) to keep those settings.
+Each User record has one row, sorted by name. Booleans are `true` or `false`. An empty cell means unset. The file contains **PSKs and WARP keys in plain text**. It omits client log levels, local loopback settings, Last fetch, Last activity, Mesh keys and all Mesh routing defaults, including IPv4 host aliases. [Back up the database](upgrade.md#csv-compatibility-and-backups) to keep those settings.
 
 ### User import
 
@@ -330,7 +340,7 @@ FastAPI tracks open IDs, authenticated names and byte baselines in memory. It di
 
 ### Disconnect user
 
-[Connection control](phase3.md) defaults to on with a compatible, restricted proxy and both monitoring features enabled. In the expanded directory row, **Disconnect user** asks you to confirm the username and observed count. It leaves Access, credentials, settings, Usage and quota unchanged. An authorized user can reconnect immediately. Admin-marked users are protected. An unambiguous SSM-only user is eligible.
+[Connection control](phase3.md) defaults to on with a compatible, restricted proxy and both monitoring features enabled. The manual API action leaves Access, credentials, settings, Usage and quota unchanged. An authorized user can reconnect immediately. Admin-marked users are protected. An unambiguous SSM-only user is eligible.
 
 Use the Admin credential and the dashboard origin for browser actions. Basic automation can omit Origin. Read the username and `identity_ref` from the directory and the corresponding count and single-use `disconnect_tokens[identity_ref]` from the same live, complete `GET /ssm/status` observation. The map is empty when control is disabled. Send only these three JSON fields to `POST /ssm/disconnect`. The response uses `Cache-Control: no-store`.
 

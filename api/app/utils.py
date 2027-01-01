@@ -32,6 +32,7 @@ TEMPLATE_SECTIONS = (
 MESH_ENDPOINT_TAG = "ts-ep"
 MESH_DNS_TAG = "dns-mesh"  # tailscale DNS server: resolves MagicDNS names via ts-ep
 WARP_ENDPOINT_TAG = "warp-ep"
+LOCAL_LOOPBACK = "10.7.0.1"
 FULL_MODE = "Full"  # clash_mode that proxies everything; admin-only
 MMT = timezone(timedelta(hours=6, minutes=30), "MMT")
 # User rule set fetch limits: fixed hosts keep the API from reaching internal services (SSRF).
@@ -229,13 +230,20 @@ def _parse_host_alias(value: str, row: int) -> HostAlias:
     return HostAlias(int(site), real, alias)
 
 
+def loopback_alias_row(via: list[HostAlias]) -> int | None:
+    return next((row for row, host in enumerate(via, 1) if str(host.alias) == LOCAL_LOOPBACK), None)
+
+
 def validate_host_aliases(
     via: list[HostAlias], template: dict[str, Any], options: MeshOptions, user_ips: list[str],
+    *, local_loopback: bool = False,
 ) -> None:
     if not options.get("accept_routes"):
         raise MeshValidationError("ts.accept_routes", "ts.via requires ts.accept_routes=true")
     if options.get("exit_node"):
         raise MeshValidationError("ts.exit_node", "ts.via cannot be used with ts.exit_node")
+    if local_loopback and (row := loopback_alias_row(via)):
+        raise MeshValidationError("ts.via", f"alias IPv4 conflicts with local loopback at {LOCAL_LOOPBACK}", row)
 
     tun = [a for ib in template["inbounds"] if ib["type"] == "tun" for a in ib["address"]]
     warp = [a for ep in template["endpoints"] if ep["tag"] == WARP_ENDPOINT_TAG for a in ep["address"]]
@@ -523,6 +531,12 @@ def build_profile(
     if log_level:
         config["log"]["level"] = log_level
 
+    local_loopback = bool(user.get("local_loopback"))
+    if local_loopback:
+        for inbound in config["inbounds"]:
+            if inbound.get("type") == "tun":
+                inbound["loopback_address"] = LOCAL_LOOPBACK
+
     dns = config["dns"]
     if dns_final:
         dns["final"] = dns_final
@@ -572,7 +586,7 @@ def build_profile(
         if via:
             if not key:
                 raise MeshValidationError("ts.via", "ts.via requires a Mesh key")
-            validate_host_aliases(via, template, options, ip_cidrs)
+            validate_host_aliases(via, template, options, ip_cidrs, local_loopback=local_loopback)
     except MeshValidationError as exc:
         raise HTTPException(status_code=400, detail=exc.public_message) from None
     if key and not control_url:

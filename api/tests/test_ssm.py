@@ -741,11 +741,65 @@ def test_set_expiry_html_redirects_to_stats(client, frozen):
 @pytest.mark.parametrize("action,data", [
     ("/ssm/admin", {"username": "alice", "admin": "true"}),
     ("/ssm/log-level", {"username": "alice", "log_level": "debug"}),
+    ("/ssm/local-loopback", {"username": "alice", "local_loopback": "true"}),
     ("/ssm/reset-all-usage", {}),
 ])
 def test_admin_actions_require_auth_and_same_origin(client, action, data):
     assert client.post(action, data=data).status_code == 401
     assert client.post(action, data=data, headers={**HTML, "origin": "https://other.example"}).status_code == 403
+
+
+def test_dashboard_local_loopback_is_opt_in(client):
+    action = "/ssm/local-loopback"
+    page = "/ssm/server/v1/users"
+    data = {"username": "alice", "identity_ref": store.get("alice")["identity_ref"]}
+    html = client.get(page, headers=HTML).text
+    assert f'action="{action}"' in html
+    assert '<option value="false" selected>Off</option>' in html
+    saved = client.post(action, data={**data, "local_loopback": "true"}, headers=HTML, follow_redirects=False)
+    assert saved.status_code == 303 and saved.headers["location"] == page
+    assert '<option value="true" selected>On</option>' in client.get(page, headers=HTML).text
+    cleared = client.post(action, data={**data, "local_loopback": "false"}, headers=JSON)
+    assert cleared.json() == {"username": "alice", "local_loopback": False}
+
+
+def test_local_loopback_only_changes_the_selected_users_tun(mesh_client, monkeypatch, frozen):
+    # The URL test tag changes at midnight in Myanmar.
+    monkeypatch.setattr("time.time", frozen.timestamp)
+    client = mesh_client
+    _add_entry(client, "bob")
+    _live(client, "bob")
+    bob = {**ALICE_PROFILE, "j": "bob", "k": "b" * 20 + "=="}
+    before = client.get("/c", params=ALICE_PROFILE).json()
+    assert all("loopback_address" not in inbound for inbound in before["inbounds"])
+    action = "/ssm/local-loopback"
+    data = {"username": "alice", "local_loopback": "true"}
+    client.post(action, data=data, headers=JSON).raise_for_status()
+    enabled = client.get("/c", params=ALICE_PROFILE).json()
+    tun = next(inbound for inbound in enabled["inbounds"] if inbound["type"] == "tun")
+    assert tun.pop("loopback_address") == "10.7.0.1"
+    assert enabled == before
+    assert client.get("/c", params=bob).json()["inbounds"] == before["inbounds"]
+    client.post(action, data={**data, "local_loopback": "false"}, headers=JSON).raise_for_status()
+    assert client.get("/c", params=ALICE_PROFILE).json() == before
+
+
+def test_local_loopback_and_mesh_alias_cannot_claim_the_same_address(mesh_client):
+    client = mesh_client
+    _set_mesh(client, "key").raise_for_status()
+    alias = {"ts.accept_routes": "true", "ts.via": "7,192.168.0.101,10.7.0.1"}
+    loopback = {"username": "alice", "local_loopback": "true"}
+    client.post("/ssm/local-loopback", data=loopback, headers=JSON).raise_for_status()
+    conflict = client.get("/c", params={**ALICE_PROFILE, **alias})
+    assert conflict.status_code == 400 and "loopback" in conflict.text
+    routing = {"username": "alice", **alias}
+    saved = client.post("/ssm/mesh-routing", data=routing, headers=JSON)
+    assert saved.status_code == 400 and saved.json()["field"] == "ts.via"
+    client.post("/ssm/local-loopback", data={**loopback, "local_loopback": "false"}, headers=JSON).raise_for_status()
+    client.post("/ssm/mesh-routing", data=routing, headers=JSON).raise_for_status()
+    rejected = client.post("/ssm/local-loopback", data=loopback, headers=JSON)
+    assert rejected.status_code == 400 and "10.7.0.1" in rejected.text
+    client.get("/c", params=ALICE_PROFILE).raise_for_status()
 
 
 def test_dashboard_log_level_and_profile_precedence(mesh_client, monkeypatch):
@@ -2039,6 +2093,81 @@ def test_failed_ssm_check_does_not_lose_disable_policy(mesh_client):
     assert mesh_client.get("/c", params=ALICE_PROFILE).status_code == 400
     assert mesh_client.get("/help", params=ALICE_PROFILE).status_code == 404
     assert mesh_client.get("/ssm/server/v1/users", headers=JSON).json()["users"][0]["disabled"]
+
+
+@pytest.fixture
+def proxy_boot(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.usage.SSM_CACHE", tmp_path / "ssm-cache.json")
+
+    def append_checkpoint():
+        with (tmp_path / "ssm-boots").open("a") as boots:
+            boots.write("a" * 64 + "\n")
+
+    return append_checkpoint
+
+
+@pytest.mark.parametrize("read", ["help", "create", "directory"])
+def test_identity_mismatch_during_restart_stays_ambiguous_on_the_new_boot(client, proxy_boot, monkeypatch, read):
+    proxy_boot()
+    client.ssm.users["alice"]["uPSK"] = "x" * 24
+    method = "get_user" if read == "help" else "list_users"
+    fetch = getattr(client.ssm, method)
+
+    async def restart_during_read(*args):
+        proxy_boot()
+        return await fetch(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(client.ssm, method, restart_during_read)
+        if read == "help":
+            assert client.get("/help", params=ALICE_PROFILE).status_code == 404
+        elif read == "create":
+            client.post("/ssm/create", headers=JSON, data={"username": "bob"}).raise_for_status()
+        else:
+            assert activity_row(client)["identity"] == "Identity mismatch"
+
+    _live(client, "alice")
+    assert activity_row(client)["ambiguous"]
+    proxy_boot()
+    assert not activity_row(client)["ambiguous"]
+
+
+def test_help_page_establishes_the_first_verified_boot_after_identity_mismatch(client, proxy_boot):
+    client.ssm.users["alice"]["uPSK"] = "x" * 24
+    assert client.get("/help", params=ALICE_PROFILE).status_code == 404
+    client.ssm.users["alice"]["uPSK"] = "a" * 24
+    proxy_boot()
+    assert client.get("/help", params=ALICE_PROFILE).status_code == 200
+    proxy_boot()
+    assert not activity_row(client)["ambiguous"]
+
+
+@pytest.mark.parametrize("lookup", ["Help page mismatch", "delete"])
+def test_single_user_lookup_leaves_other_owners_and_boot_markers_alone(client, proxy_boot, lookup):
+    _add_entry(client, "bob")
+    _live(client, "bob", "carol")
+    client.ssm.users["alice"]["uPSK"] = "x" * 24
+    assert activity_row(client)["ambiguous"]
+    carol = activity_row(client, "carol")["identity_ref"]
+    _live(client, "alice")
+
+    proxy_boot()
+    if lookup == "Help page mismatch":
+        client.ssm.users["bob"]["uPSK"] = "x" * 24
+        assert client.get("/help", params={"j": "bob", "k": "b" * 20 + "=="}).status_code == 404
+    else:
+        client.post("/ssm/delete", headers=JSON, data={"username": "bob"}).raise_for_status()
+    proxy_boot()
+    assert activity_row(client)["ambiguous"]
+    assert activity_row(client, "carol")["identity_ref"] == carol
+
+
+def test_create_remembers_an_identity_mismatch_seen_only_in_its_directory_read(client):
+    client.ssm.users["alice"]["uPSK"] = "x" * 24
+    client.post("/ssm/create", headers=JSON, data={"username": "bob"}).raise_for_status()
+    _live(client, "alice")
+    row = activity_row(client)
+    assert row["identity"] == "Matched" and row["ambiguous"]
 
 
 def test_profile_check_alone_can_observe_a_dispute(client):

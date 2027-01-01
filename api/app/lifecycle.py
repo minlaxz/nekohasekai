@@ -20,8 +20,8 @@ from pydantic import BaseModel, Field
 
 from app import identity, ssm_api, store, usage
 from app.utils import (
-    load_template, mesh_defaults, parse_host_alias_rows, parse_mesh_exit_node, parse_mesh_routes,
-    ssm_key, validate_host_aliases,
+    LOCAL_LOOPBACK, load_template, loopback_alias_row, mesh_defaults, parse_host_alias_rows,
+    parse_mesh_exit_node, parse_mesh_routes, ssm_key, validate_host_aliases,
 )
 
 USERNAME_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$"
@@ -153,11 +153,10 @@ async def _exists(username: str) -> bool:
     if store.get(username) is not None:
         return True
     boot = usage.confirmed_boot()
-    if username in await _ssm_usernames():
-        return True
-    if identity.observe(username, None, boot) or identity.uncertain_owner(boot):
-        store.reconcile_ambiguity({username}, boot)
-    return False
+    live = {u["username"]: u for u in await ssm_api.client.list_users()}
+    records = {u["name"]: u for u in store.records()}
+    identity.resolve(records, live, usage.observation_boot(boot), admissions={username})
+    return username in live
 
 
 async def _add_live(username: str, key: str) -> None:
@@ -191,23 +190,18 @@ async def _target(username: str, ref: str | None):
         yield entry
 
 
-async def _checked_live(username: str, entry: dict | None, ref: str | None = None) -> dict | None:
+async def _checked_live(username: str, entry: dict | None,
+                        ref: str | None = None) -> tuple[dict | None, identity.Ownership | None]:
     boot = usage.confirmed_boot()
     live = await ssm_api.client.get_user(username)
     if live and live.get("username") != username:
         raise IdentityMismatch()
-    if not entry:
-        if identity.observe(username, live, boot):
-            store.reconcile_ambiguity({username}, boot)
-        if ref is not None and identity.transient_ref(username) != ref:
-            raise StaleIdentity()
-    if live and entry and not identity.matches_live(entry, live):
-        identity.invalidate_counter_generation(username)
-        store.reconcile_ambiguity({username}, boot)
+    info = identity.resolve_one(username, entry, live, usage.observation_boot(boot))
+    if info and info.mismatch:
         raise IdentityMismatch()
-    if not live:
-        identity.invalidate_counter_generation(username)
-    return live
+    if ref is not None and (not info or not info.matches(ref)):
+        raise StaleIdentity()
+    return live, info
 
 
 @dataclass(frozen=True)
@@ -219,7 +213,7 @@ class ProfileDelivery:
 async def profile_record(username: str, psk: str, quota: int, delivery: ProfileDelivery | None = None) -> dict:
     """Return only the settings verified with the live credential. SSM-only users have none."""
     async with _target(username, None) as entry:
-        live = await _checked_live(username, entry)
+        live, _ = await _checked_live(username, entry)
         if not live or live.get("uPSK") != ssm_key(psk):
             raise UserNotFound(username)
         if entry and is_out(entry, now()):
@@ -240,13 +234,15 @@ async def check_disconnect(username: str, ref: str, decision: "Revocation | Dele
     async with _target(username, ref) as entry:
         if isinstance(decision, Deletion):
             confirm_revoked(decision)
-            if await ssm_api.client.get_user(username) is not None:
-                decision.cancelled.set()
+            live, _ = await _checked_live(username, entry)
+            if live is not None:
                 raise StaleIdentity()
             return identity.membership_revision()
         if entry and entry["admin"] and not decision:
             raise AdminEntry(username)
-        live = await _checked_live(username, entry, ref)
+        live, info = await _checked_live(username, entry, ref)
+        if not info or info.ambiguous:
+            raise StaleIdentity()
         if decision:
             confirm_revoked(decision)
             if live is not None:
@@ -274,7 +270,10 @@ def confirm_disconnect(username: str, ref: str, revision: tuple[int, int],
 async def reset_usage(username: str, ref: str | None = None) -> None:
     async with _target(username, ref) as entry:
         boot_offset = usage.boot_log_size()
-        if (entry and is_out(entry, now())) or not await _checked_live(username, entry, ref):
+        if entry and is_out(entry, now()):
+            raise UserNotFound(username)
+        live, _ = await _checked_live(username, entry, ref)
+        if not live:
             raise UserNotFound(username)
         rows = await ssm_api.client.stats()
         for row in rows:
@@ -294,7 +293,7 @@ async def reset_all_usage(directory_ref: str | None = None) -> int:
         rows = await ssm_api.client.stats()
         users = {u["username"]: u for u in await ssm_api.client.list_users()}
         records = {u["name"]: u for u in store.records()}
-        identities = identity.resolve(records, users, boot)
+        identities = identity.resolve(records, users, usage.observation_boot(boot))
         if directory_ref is None:
             if not before.issubset(identity.known_refs(records.values())):
                 raise StaleIdentity()
@@ -345,34 +344,30 @@ async def delete(username: str, ref: str | None = None) -> Deletion:
         if entry is not None and entry.get("admin"):
             raise AdminEntry(username)
         boot = usage.confirmed_boot()
-        live = await _checked_live(username, entry, ref)
-        if not live and not entry:
+        live, info = await _checked_live(username, entry, ref)
+        if not info:
             raise UserNotFound(username)
-        original = entry["identity_ref"] if entry else identity.transient_ref(username)
-        assert original is not None
+        original = info.ref
         # Check ownership before retiring the name. Its ambiguity marker protects
         # future owners, but does not by itself authorize any close.
         original_key = live.get("uPSK") if live else None
         trusted = bool(original_key) or bool(entry and is_out(entry, now()))
-        attributable = trusted and username not in store.reconcile_ambiguity(set(), boot)
+        attributable = trusted and not info.ambiguous
         if live:
             await _remove_live(username)
+            before_check = usage.confirmed_boot()
             remaining = await ssm_api.client.get_user(username)
             if remaining is not None:
-                if remaining.get("uPSK") != original_key:
-                    if not entry:
-                        identity.observe(username, remaining, boot)
-                    store.reconcile_ambiguity({username}, usage.confirmed_boot())
+                current = identity.resolve_one(username, entry, remaining, usage.observation_boot(before_check))
+                if not current or not current.matches(original):
                     raise IdentityMismatch()
                 raise RemovalPending()
         # A boot during removal can leave flows from the newer instance too.
         # Mark that boot ambiguous but keep the attempt pinned to the original.
-        store.delete(username, boot_offset=usage.confirmed_boot())
-        identity.forget(username)
+        decision = Deletion(username, original, boot, entry is not None, attributable)
+        identity.retire(username, usage.confirmed_boot(), decision.cancelled)
         _revoked_since.pop(username, None)
         _cancel_revocation(username)
-        decision = Deletion(username, original, boot, entry is not None, attributable)
-        identity.watch_reuse(username, decision.cancelled)
         return decision
 
 
@@ -410,7 +405,7 @@ async def _set_access(previous: Dict[str, Any], at: datetime, **fields: Any) -> 
     username = previous["name"]
     restoring = is_out(previous, at) and not is_out({**previous, **fields}, at)
     try:
-        live = await _checked_live(username, previous)
+        live, _ = await _checked_live(username, previous)
     except ssm_api.SsmUnavailable:
         # Keep the access decision for the next sweep. Restoration must first
         # retire any old live counters, as in the normal renewal path.
@@ -541,7 +536,7 @@ async def _check_removal(entry: dict, boot: int, reason: Reason) -> Revocation:
     _cancel_revocation(name)
     authentication: Authentication
     try:
-        live = await _checked_live(name, entry)
+        live, _ = await _checked_live(name, entry)
         authentication = "removed" if live is None else "pending"
     except ssm_api.SsmUnavailable:
         authentication = "uncertain"
@@ -569,6 +564,12 @@ def set_log_level(username: str, level: str, ref: str | None = None) -> Dict[str
     if level and level not in LOG_LEVELS:
         raise InvalidField("log_level", "expected an empty value or one of " + ", ".join(LOG_LEVELS))
     return _update(username, ref=ref, log_level=level or None)
+
+
+def set_local_loopback(username: str, enabled: bool, ref: str | None = None) -> Dict[str, Any]:
+    if enabled and loopback_alias_row(parse_host_alias_rows(_get(username)["ts_via"])):
+        raise InvalidField("local_loopback", f"Remove the Mesh alias at {LOCAL_LOOPBACK} first.")
+    return _update(username, ref=ref, local_loopback=enabled)
 
 
 def parse_warp_key(key: str, ipv6: str) -> tuple[Optional[str], Optional[str]]:
@@ -629,12 +630,13 @@ def set_mesh_routing(username: str, routing: MeshRouting, ref: str | None = None
     fields = routing.record_fields()
     aliases = parse_host_alias_rows(routing.via)
     if aliases:
-        validate_host_aliases(aliases, load_template(), mesh_defaults(fields), [])
+        validate_host_aliases(aliases, load_template(), mesh_defaults(fields), [],
+                              local_loopback=_get(username)["local_loopback"])
     return _update(username, ref=ref, **fields)
 
 
 # --- User import and User export --------------------------------------------------
-# Client log level, Mesh settings, Last fetch and Last activity stay in the user store.
+# Client log level, local loopback, Mesh settings, Last fetch and Last activity stay in the user store.
 
 CSV_FIELDS = ["name", "password", "admin", "expires_at", "disabled", "warp_key", "warp_ipv6"]
 
@@ -754,15 +756,6 @@ def record_fetch(entry: dict) -> None:
 # --- Reconcile --------------------------------------------------------------------
 
 
-async def _ssm_usernames() -> set[str]:
-    names = {u["username"] for u in await ssm_api.client.list_users()}
-    # Creation reads the whole directory without resolving it. Even a brief
-    # reappearance of another name invalidates its pending deletion.
-    for name in names:
-        identity.cancel_deletion(name)
-    return names
-
-
 async def reconcile(*, startup: bool = False) -> list[Revocation]:
     """Check stored revocations once per worker, even if SSM has already removed them."""
     async with usage.counter_lock:
@@ -796,7 +789,7 @@ async def _reconcile(*, imported: set[str] | None = None) -> None:
     users = {u["name"]: u for u in store.records()}
     boot = usage.confirmed_boot()
     existing = {u["username"]: u for u in await ssm_api.client.list_users()}
-    identities = identity.resolve(users, existing, boot, imported=imported or ())
+    identities = identity.resolve(users, existing, usage.observation_boot(boot), admissions=imported or ())
     failure = None
     added, removed = [], []
     for u in users.values():

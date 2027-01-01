@@ -1,10 +1,10 @@
 # Users
 
-Each User record holds `name`, `password` (the PSK), `admin`, and optional client log level, Expiry, Disabled flag, Mesh key, Mesh routing defaults and WARP key. [Back up the SQLite store](upgrade.md#csv-compatibility-and-backups) at `./data/users.db` to preserve all settings.
+Each User record holds `name`, `password` (the PSK), `admin`, local loopback setting, optional client log level, Expiry, Disabled flag, Mesh key, Mesh routing defaults and WARP key. [Back up the SQLite store](upgrade.md#csv-compatibility-and-backups) at `./data/users.db` to preserve all settings.
 
-**Import or export CSV** transfers [seven fields](api.md#user-export), including PSKs and WARP keys in plain text. It excludes client log levels, Mesh settings, Last fetch and Last activity. Remove Mesh columns from older files before import. After import, expand each user and use **Set Mesh key** and **Save Mesh routing** to restore their Mesh settings.
+**Import or export CSV** transfers [seven fields](api.md#user-export), including PSKs and WARP keys in plain text. It excludes client log levels, local loopback settings, Mesh settings, Last fetch and Last activity. Remove Mesh columns from older files before import. After import, expand each user and use **Set Mesh key** and **Save Mesh routing** to restore their Mesh settings.
 
-Every admin route (create, renew, Expiry, client log level, Mesh key, Mesh routing, WARP key, Admin flag, disable, enable, delete, User export, User import, Reset usage, Reset all usage, stats) is in [api.md](api.md). Sign in at `/ssm/server/v1/users` with `APP_ADMIN_USER` and `APP_ADMIN_PASSWORD`. API clients use those same credentials with HTTP Basic. Every change made through the dashboard or `/ssm/*` takes effect immediately. No restart needed.
+Every admin route (create, renew, Expiry, client log level, local loopback, Mesh key, Mesh routing, WARP key, Admin flag, disable, enable, delete, User export, User import, Reset usage, Reset all usage, stats) is in [api.md](api.md). Sign in at `/ssm/server/v1/users` with `APP_ADMIN_USER` and `APP_ADMIN_PASSWORD`. API clients use those same credentials with HTTP Basic. Every change made through the dashboard or `/ssm/*` takes effect immediately. No restart needed.
 
 - Import link: `https://<APP_HOST>/i?j=<name>&k=<password>`
 - Raw profile: `https://<APP_HOST>/c?j=<name>&k=<password>`
@@ -17,6 +17,14 @@ The button works for expired and disabled users, who can fetch their profile onc
 ## Client log level
 
 Expand a user and select `fatal`, `error`, `warn`, `info`, `debug` or `trace` under **Client log level**. Click **Save log level**. Devices pick up the change on their next profile refresh. Choose **Default** to follow `APP_DEFAULT_LOG_LEVEL` again. A device can override either setting by adding a nonempty `ll` to its profile URL, for example `&ll=debug`. Its help page shows the default for that user.
+
+## Local loopback
+
+In **Managed users**, expand a user, set **Local loopback** to **On** and click **Save loopback**. All devices using that profile pick up the change on their next refresh. The setting defaults to **Off** for new, imported and existing users.
+
+On sing-box 1.12 or later, [`loopback_address`](https://sing-box.sagernet.org/en/docs/configuration/inbound/tun/#loopback_address) sends TCP connections to `10.7.0.1` back to the originating device on the same port. This supports apps such as SideStore while keeping the usual proxy routes. Leave it off if a device needs to reach a real host at that address.
+
+If you use `10.7.0.1` as a Mesh alias, change the alias before enabling loopback. A device that still requests this alias through `ts.via` will get HTTP 400 on refresh.
 
 ## Admin flag
 

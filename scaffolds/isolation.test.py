@@ -471,7 +471,7 @@ def check_user_connections(root, admin, transfer, target, ssm, api_started):
             assert alice_peer.makefile("rb").read(len(payload)) == payload
             admin.post("/ssm/renew", data={"username": "bob", "months": 1}).raise_for_status()
             bob, bob_peer = connect(port)
-            reconnected = expect(2, 1)
+            expect(2, 1)
 
             # Observe Phase 2 traffic between natural expiry and the next minute sweep.
             # Leave time for several publications and the optional browser checks.
@@ -480,8 +480,9 @@ def check_user_connections(root, admin, transfer, target, ssm, api_started):
                 time.sleep(until_sweep + 1)
             expiry = datetime.now(UTC) + timedelta(seconds=1)
             admin.post("/ssm/expiry", data={"username": "bob", "expires_at": expiry.isoformat()}).raise_for_status()
-            time.sleep(1)
-            after_expiry = expect(2, 1, lambda sample: sample["observed_at"] != reconnected["observed_at"])
+            # The sweep wait may have produced several snapshots before expiry.
+            # Let a whole idle observation pass after expiry before sending bytes.
+            after_expiry = expect(2, 1, lambda sample: datetime.fromisoformat(sample["observed_at"]) >= expiry)
             idle = expect(2, 1, lambda sample: sample["observed_at"] != after_expiry["observed_at"]
                           and rate(sample, "bob", "upload") == 0)
             assert not idle["traffic_after_revocation"]

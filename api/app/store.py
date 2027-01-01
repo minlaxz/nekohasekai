@@ -22,6 +22,7 @@ class User(SQLModel, table=True):
     password: str = Field(unique=True)  # the PSK `k`; SS-2022 identifies a user by key
     admin: bool = False
     log_level: Optional[str] = None  # Inherit the deployment default when unset.
+    local_loopback: bool = False
     # ISO 8601 instant as given, zone kept; a SQLite DateTime would drop the zone.
     expires_at: Optional[str] = None
     disabled: bool = False
@@ -159,12 +160,15 @@ def save_activity(observations: Iterable[ActivityUpdate]) -> None:
 ambiguity_revision = 0
 
 
-def reconcile_ambiguity(disputed: set[str], boot_offset: int) -> dict[str, AmbiguousName]:
+def reconcile_ambiguity(disputed: set[str], boot_offset: int, *, only: str | None = None) -> dict[str, AmbiguousName]:
     """One marker per disputed or retired name, only for the current sing-box boot."""
     global ambiguity_revision
     with _session() as s:
         changes = {}
-        for row in s.exec(select(AmbiguousName)):
+        markers = select(AmbiguousName)
+        if only is not None:
+            markers = markers.where(AmbiguousName.name == only)
+        for row in s.exec(markers):
             if row.boot_offset < 0 or row.name in disputed:
                 # The first trustworthy boot after a gap establishes a baseline.
                 row.boot_offset = boot_offset

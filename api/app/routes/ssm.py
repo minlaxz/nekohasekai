@@ -199,7 +199,7 @@ async def proxy_server_users(request: Request, response: Response):
             {"users": stats, "entries": by_name, "counter_names": seen, "overview": overview(stats),
              "log_levels": lifecycle.LOG_LEVELS, "default_log_level": default_log_level(),
              "as_of": now, "directory_ref": identity.directory_ref(stats), "show_connections": activity_enabled(),
-             "show_activity": show_activity, "show_disconnect": disconnect.enabled()},
+             "show_activity": show_activity},
             headers={"Cache-Control": "no-store"},
         )
     return {"users": stats}
@@ -420,6 +420,18 @@ async def set_log_level(
     if wants_html(request):
         return RedirectResponse("/ssm/server/v1/users", status_code=303)
     return {"username": username, "log_level": entry["log_level"]}
+
+
+@router.post("/local-loopback", summary="Set local TCP loopback for a Managed user")
+async def set_local_loopback(
+    request: Request, username: Username, local_loopback: Annotated[Literal["true", "false"], Form()],
+    identity_ref: IdentityRef = None,
+):
+    require_same_origin(request)
+    entry = lifecycle.set_local_loopback(username, local_loopback == "true", identity_ref)
+    if wants_html(request):
+        return RedirectResponse("/ssm/server/v1/users", status_code=303)
+    return {"username": username, "local_loopback": entry["local_loopback"]}
 
 
 class WarpSet(BaseModel):
